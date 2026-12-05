@@ -518,6 +518,12 @@ function companionCoreFixture() {
         _coreSeekRevision: 0,
         _coreShakaTeardown: null,
         _playSession: 0,
+        // startCoreEngine reads the module-level player mode when it decides
+        // whether Auto may keep its native->hls.js fallback across a retry.
+        // Only the listed functions are transpiled into this fixture, so seed
+        // the mode and its default resolver the way the module initializes them.
+        playerMode: 0,
+        getDefaultPlayerMode: () => 0,
         $: () => ({ hide() {} }),
         cancelCoreAutoPlayback() {},
         cancelCoreCompat() {},
