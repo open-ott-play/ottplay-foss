@@ -48,6 +48,9 @@ function fixture(legacy = false) {
                 pathname: "/dist/home/index.html",
             },
             document: {
+                documentElement: {
+                    setAttribute() {},
+                },
                 createEvent() {
                     return { initEvent() {} };
                 },

@@ -228,6 +228,15 @@ export function installHomeIntegrationRuntime(w: any): any {
                     activityChild = child;
                     child.addEventListener("keydown", activity, true);
                 }
+                // Clear the standalone canvas only inside the player's list panel.
+                try {
+                    var childDoc = child.document;
+                    if (childDoc && childDoc.documentElement)
+                        childDoc.documentElement.setAttribute(
+                            "data-ott-embedded",
+                            ""
+                        );
+                } catch (_) {}
                 child.OTTHomeHost = {
                     close: function (done?: (ok: boolean) => void): void {
                         var active = owns();

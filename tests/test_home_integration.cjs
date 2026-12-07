@@ -186,6 +186,12 @@ function fixture(options = {}) {
                             : "") + "/dist/home/index.html",
                 },
                 document: {
+                    documentElement: {
+                        attributes: {},
+                        setAttribute(key, value) {
+                            this.attributes[key] = value;
+                        },
+                    },
                     createEvent: () => ({
                         initEvent(n) {
                             this.type = n;
@@ -295,6 +301,13 @@ test("lazy ES5 adapter opens one fixed local iframe only and returns via child c
     assert.equal(home.open(), true);
     assert.equal(f.counts().saved, 1);
     frame.onload();
+    assert.equal(
+        frame.contentWindow.document.documentElement.attributes[
+            "data-ott-embedded"
+        ],
+        "",
+        "the embedded sheet clears its standalone canvas"
+    );
     let accepted;
     frame.contentWindow.OTTHomeHost.close((ok) => (accepted = ok));
     assert.equal(accepted, true);
@@ -541,8 +554,23 @@ test("embedded page is a chrome-free list sheet without marketing copy or dark p
         "edf4fc",
     ])
         assert.doesNotMatch(css, new RegExp("#" + color, "i"));
-    assert.match(css, /background:\s*transparent/);
     assert.match(css, /color:\s*#e6e6ee/);
+    // Standalone copies stay readable on the browser's white canvas.
+    assert.match(
+        css,
+        /html\s*\{[^}]*background:\s*#14171c/,
+        "standalone Home keeps an opaque canvas"
+    );
+    assert.match(
+        css,
+        /html\[data-ott-embedded\][^{]*\{[^}]*background:\s*transparent/,
+        "only the embedded sheet is transparent"
+    );
+    const host = fs.readFileSync(
+        path.join(root, "src/plugins/home-integration-runtime.ts"),
+        "utf8"
+    );
+    assert.match(host, /setAttribute\(\s*"data-ott-embedded"/);
 });
 function assetFixture(run) {
     const root = fs.mkdtempSync(
