@@ -94,14 +94,14 @@ function ui(overrides, realClient = false, hidden = false, setup) {
               ? nav
               : selector === "[data-back]"
                 ? []
-              : descendants().filter((e) =>
-                    selector === "[data-item]"
-                        ? e.getAttribute("data-item")
-                        : e.tagName === "BUTTON" ||
-                          e.tagName === "INPUT" ||
-                          e.tagName === "SELECT" ||
-                          e.tagName === "TEXTAREA"
-                );
+                : descendants().filter((e) =>
+                      selector === "[data-item]"
+                          ? e.getAttribute("data-item")
+                          : e.tagName === "BUTTON" ||
+                            e.tagName === "INPUT" ||
+                            e.tagName === "SELECT" ||
+                            e.tagName === "TEXTAREA"
+                  );
     const client = {
         visible(value) {
             visibility.push(value);

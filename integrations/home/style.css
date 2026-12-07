@@ -92,8 +92,8 @@ main,
     max-width: 42%;
     margin-left: auto;
     overflow: hidden;
-    text-align: right;
     text-overflow: ellipsis;
+    text-align: right;
     white-space: nowrap;
 }
 .back-row .row-value {

@@ -152,11 +152,7 @@
             button = node("button", "row");
             button.appendChild(node("span", "row-label", row.label));
             button.appendChild(
-                node(
-                    "span",
-                    "row-value",
-                    row.kind === "hdmi" ? "HDMI ›" : "›"
-                )
+                node("span", "row-value", row.kind === "hdmi" ? "HDMI ›" : "›")
             );
             button.setAttribute("data-item", "app:" + row.id);
             (function (id, kind) {
