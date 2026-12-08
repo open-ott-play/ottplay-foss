@@ -1328,6 +1328,7 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
         PLAYER_PRESENCE_ENTRY_ALLOWANCE.bytes +
         EMBED_INSTANCE_ENTRY_ALLOWANCE.bytes,
     gzipBytes:
+        STATS_FOR_NERDS_ENTRY_ALLOWANCE.gzipBytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.gzipBytes +
         SEEK_PREVIEW_ENTRY_ALLOWANCE.gzipBytes +
         TIMEZONE_LOCAL_STARTUP_ALLOWANCE.entry.gzipBytes +
