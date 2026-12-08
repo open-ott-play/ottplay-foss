@@ -349,6 +349,7 @@ var keyStrings = {
     "Debug enabled. Restart to apply.":
         "Ukulungisa iimpazamo kuvuliwe. Qala kwakhona ukuze kusetyenziswe.",
     "Stats for nerds": "I-HUD yokulungisa iimpazamo",
+    "Toggle on-screen playback stats": "Vula/cima i-HUD yokulungisa iimpazamo esesikrinini",
     "Stats for nerds is not available": "I-HUD yokulungisa iimpazamo ayifumaneki",
     Delete: "Cima",
     "Delete category": "Cima udidi",

@@ -366,6 +366,7 @@ var keyStrings = {
     "Debug enabled. Restart to apply.":
         "Depuración activada. Reinicia para aplicar o cambio.",
     "Stats for nerds": "HUD de depuración",
+    "Toggle on-screen playback stats": "Mostrar/ocultar o HUD de depuración na pantalla",
     "Stats for nerds is not available": "O HUD de depuración non está dispoñible",
     Delete: "Eliminar",
     "Delete category": "Eliminar a categoría",
