@@ -501,8 +501,14 @@ function capsWithoutAllowances(names) {
     // measure it against the live caps instead of a projected baseline.
     const evidence = require("../docs/evidence/embed-instance-size-20261128.json");
     // Evidence was recorded before Stats-for-nerds; exclude only that allowance.
-    const capsForEmbedEvidence = projectCapsWithoutAllowances(["STATS_FOR_NERDS_ENTRY_ALLOWANCE"], true);
-    const capsBeforeEmbedEvidence = projectCapsWithoutAllowances(["STATS_FOR_NERDS_ENTRY_ALLOWANCE", "EMBED_INSTANCE_ENTRY_ALLOWANCE"], true);
+    const capsForEmbedEvidence = projectCapsWithoutAllowances(
+        ["STATS_FOR_NERDS_ENTRY_ALLOWANCE"],
+        true
+    );
+    const capsBeforeEmbedEvidence = projectCapsWithoutAllowances(
+        ["STATS_FOR_NERDS_ENTRY_ALLOWANCE", "EMBED_INSTANCE_ENTRY_ALLOWANCE"],
+        true
+    );
     assert(Object.isFrozen(EMBED_INSTANCE_ENTRY_ALLOWANCE));
     assert.deepEqual(
         EMBED_INSTANCE_ENTRY_ALLOWANCE,
@@ -529,7 +535,10 @@ function capsWithoutAllowances(names) {
         entry: "BUDGET",
         legacyTotal: "LEGACY_TOTAL_BUDGET",
     })) {
-        assert.deepEqual(capsForEmbedEvidence[name], evidence.budget_after[scope]);
+        assert.deepEqual(
+            capsForEmbedEvidence[name],
+            evidence.budget_after[scope]
+        );
         for (const metric of ["bytes", "gzipBytes"]) {
             assert.equal(
                 capsBeforeEmbedEvidence[name][metric],
