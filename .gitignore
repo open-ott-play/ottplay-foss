@@ -86,3 +86,5 @@ release-assets/
 .compatibility/
 browser-candidate/
 browser-candidate-web/
+
+AGENTS.md

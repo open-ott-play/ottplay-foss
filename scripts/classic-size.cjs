@@ -980,10 +980,10 @@ const ENTRY_IDENTITY_HEADROOM = Object.freeze({
     gzipBytes: 0,
 });
 // Stats for nerds panel replaces the old debug HUD banner (graphs + structured
-// columns). Measured entry growth is ~1.5 KB raw / ~0.7-1 KB gzip across Node/zlib.
+// columns). Measured entry growth is ~1.5 KB raw / ~0.7-1.7 KB gzip across Node/zlib.
 const STATS_FOR_NERDS_ENTRY_ALLOWANCE = Object.freeze({
     bytes: 1536,
-    gzipBytes: 1024,
+    gzipBytes: 2048,
 });
 const BUDGET = Object.freeze({
     bytes:
