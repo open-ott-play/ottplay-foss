@@ -980,10 +980,10 @@ const ENTRY_IDENTITY_HEADROOM = Object.freeze({
     gzipBytes: 0,
 });
 // Stats for nerds panel replaces the old debug HUD banner (graphs + structured
-// columns). Measured entry growth is ~1.1 KB raw; keep gzip cap unchanged.
+// columns). Measured entry growth is ~1.5 KB raw / ~0.7-1 KB gzip across Node/zlib.
 const STATS_FOR_NERDS_ENTRY_ALLOWANCE = Object.freeze({
     bytes: 1536,
-    gzipBytes: 512,
+    gzipBytes: 1024,
 });
 const BUDGET = Object.freeze({
     bytes:
@@ -2557,6 +2557,7 @@ module.exports = {
     SEEK_PREVIEW_ENTRY_ALLOWANCE,
     SHAKA_RETIREMENT_ENTRY_ALLOWANCE,
     SHAKA_TRACKS_ENTRY_ALLOWANCE,
+    STATS_FOR_NERDS_ENTRY_ALLOWANCE,
     STB_PLAYER_ENTRY_ALLOWANCE,
     STB_PLAYER_FAVORITES_ALLOWANCE,
     STB_PLAYER_STALKER_ALLOWANCE,

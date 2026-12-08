@@ -355,7 +355,8 @@ var keyStrings = {
         "Virheenkorjaus käytössä. Ota muutos käyttöön käynnistämällä uudelleen.",
     "Stats for nerds": "Virheenkorjausnäkymä",
     "Toggle on-screen playback stats": "Ota käyttöön näytön virheenkorjaus HUD",
-    "Stats for nerds is not available": "Virheenkorjausnäkymä ei ole käytettävissä",
+    "Stats for nerds is not available":
+        "Virheenkorjausnäkymä ei ole käytettävissä",
     Delete: "Poista",
     "Delete category": "Poista kategoria",
     "Delete channel": "Poista kanava",

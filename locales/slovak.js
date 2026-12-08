@@ -345,7 +345,8 @@ var keyStrings = {
         "Ladenie je zapnuté. Reštartujte na použitie zmeny.",
     "Stats for nerds": "Diagnostický panel",
     "Toggle on-screen playback stats": "Prepínajte na obrazovke HUD ladenia",
-    "Stats for nerds is not available": "Štatistiky pre expertov nie sú k dispozícii",
+    "Stats for nerds is not available":
+        "Štatistiky pre expertov nie sú k dispozícii",
     Delete: "Odstrániť",
     "Delete category": "Odstrániť kategóriu",
     "Delete channel": "Odstrániť kanál",
