@@ -17,13 +17,370 @@ function compile(source) {
         .outputText.replace(/^import .*\n/gm, "")
         .replace(/^export /gm, "");
 }
-const core = compile(read("src/core/index.ts"));
+const core = [
+    "src/utils/helpers.ts",
+    "src/core/buffer-policy.ts",
+    "src/core/native-hls.ts",
+    "src/plugins/access-media.ts",
+    "src/core/index.ts",
+]
+    .map((file) => compile(read(file)))
+    .join("\n");
 const entry = read("src/index.ts");
 const begin = entry.indexOf("// Capacitor Mode C: native media bridges");
 const end = entry.indexOf("// Tauri Mode B: OS MediaSession", begin);
 assert(begin >= 0 && end > begin);
-const wrapper = compile(entry.slice(begin, end));
+const nativeEnd = entry.indexOf("// Tauri Mode B: frameless window", end);
+assert(nativeEnd > end);
+const entryAst = ts.createSourceFile(
+    "index.ts",
+    entry,
+    ts.ScriptTarget.Latest,
+    true
+);
+const metadataDeclaration = entryAst.statements.find(
+    (node) =>
+        ts.isFunctionDeclaration(node) &&
+        node.name?.text === "nativeMediaMetadata"
+);
+assert(metadataDeclaration, "Exercise the actual shared metadata collector");
+const optionsDeclaration = entryAst.statements.find(
+    (node) =>
+        ts.isFunctionDeclaration(node) &&
+        node.name?.text === "nativeMediaSessionOptions"
+);
+assert(optionsDeclaration, "Exercise the actual native session options");
+const metadata = compile(
+    metadataDeclaration.getText(entryAst) + optionsDeclaration.getText(entryAst)
+);
+const wrapper =
+    compile(read("src/plugins/access-media.ts")) +
+    metadata +
+    compile(entry.slice(begin, end));
+const nativeWrappers =
+    compile(read("src/plugins/access-media.ts")) +
+    metadata +
+    compile(entry.slice(begin, nativeEnd));
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function metadataFixture(platform) {
+    const calls = [];
+    const reads = [];
+    const timers = new Map();
+    let nextTimer = 0;
+    let playing = false;
+    const values = {
+        channelText: "  News  ",
+        duration: 300,
+        fallbackText: "Fallback",
+        picon: "  https://example.invalid/picon.png  ",
+        position: 45,
+    };
+    const w = {
+        channels: {
+            news: { channel_name: "Channel name", icon: "fallback.png" },
+        },
+        clearInterval(id) {
+            timers.delete(id);
+        },
+        clearTimeout(id) {
+            timers.delete(id);
+        },
+        console: { warn() {} },
+        curList: ["news"],
+        document: {
+            getElementById(id) {
+                reads.push("element:" + id);
+                return {
+                    textContent:
+                        id === "channel"
+                            ? values.channelText
+                            : values.fallbackText,
+                };
+            },
+        },
+        getChannelPicon(id) {
+            reads.push("picon:" + id);
+            return values.picon;
+        },
+        playType: 1,
+        primaryIndex: 0,
+        setInterval(fn) {
+            timers.set(++nextTimer, fn);
+            return nextTimer;
+        },
+        setTimeout(fn) {
+            timers.set(++nextTimer, fn);
+            return nextTimer;
+        },
+        stbContinue() {
+            playing = !playing;
+        },
+        stbGetLen() {
+            reads.push("duration");
+            return values.duration;
+        },
+        stbGetPosTime() {
+            reads.push("position");
+            return values.position;
+        },
+        stbIsPlaying() {
+            return playing;
+        },
+        stbPause() {
+            playing = false;
+        },
+        stbPlay(url) {
+            reads.push("play:" + url);
+            playing = true;
+        },
+        stbStop() {
+            playing = false;
+        },
+    };
+    if (platform === "tauri") {
+        w.__TAURI__ = {};
+        w.tauriInvoke = (method, value) => {
+            calls.push([method, value]);
+            return Promise.resolve({ ok: true });
+        };
+    } else {
+        w.Capacitor = { getPlatform: () => platform };
+        w.MobileNativeMedia = new Proxy(
+            {},
+            {
+                get: (_, method) => (value) => {
+                    calls.push([method, value]);
+                    return Promise.resolve({ ok: true });
+                },
+            }
+        );
+    }
+    w.window = w;
+    vm.createContext(w);
+    require("./helpers/private-runtime.cjs")(w, "src/device/media-backend.ts");
+    require("./helpers/private-runtime.cjs")(w, "src/device/media-session.ts");
+    const backend = w.__ottMediaBackend.create({
+        clearInterval: w.clearInterval,
+        context: () => null,
+        emit() {},
+        open(request) {
+            reads.push("play:" + request.url);
+            playing = true;
+            return {
+                dispose() {
+                    playing = false;
+                },
+                pause() {
+                    playing = false;
+                },
+                resume() {
+                    playing = true;
+                },
+                sample: () => ({
+                    duration: values.duration,
+                    paused: !playing,
+                    position: values.position,
+                    ready: 2,
+                }),
+                seek() {},
+            };
+        },
+        setInterval: w.setInterval,
+    });
+    w.__ottCoreBackend = () => backend;
+    w.__ottCoreTransport = { configure() {} };
+    require("./helpers/private-runtime.cjs")(w, "src/device/native-pip.ts");
+    w.stbPlay = (url) => backend.open({ url });
+    w.stbStop = () => backend.stop();
+    w.stbPause = () => backend.current().pause();
+    w.stbContinue = () =>
+        playing ? backend.current().pause() : backend.current().resume();
+    vm.runInContext(nativeWrappers, w);
+    const startName =
+        platform === "tauri" ? "start_media_session" : "startBackgroundAudio";
+    const updateName =
+        platform === "tauri" ? "update_media_session" : "updateBackgroundAudio";
+    function play() {
+        w.stbPlay("fixture.mp4");
+        const value = calls.findLast(([method]) => method === startName)?.[1];
+        assert(value, platform + " starts its actual native metadata bridge");
+        return JSON.parse(JSON.stringify(value));
+    }
+    function update() {
+        for (const callback of [...timers.values()]) callback();
+        const value = calls.findLast(([method]) => method === updateName)?.[1];
+        assert(value, platform + " updates its actual native metadata bridge");
+        return JSON.parse(JSON.stringify(value));
+    }
+    return { play, reads, update, values, w };
+}
+
+function checkNativeMetadata() {
+    for (const platform of ["android", "ios", "tauri"]) {
+        {
+            const f = metadataFixture(platform);
+            const live = f.play();
+            let movie = {
+                payload: {
+                    logo_30x30: "https://example.invalid/movie.png",
+                    title: "Selected movie",
+                },
+            };
+            f.w.__ottMedia = { current: () => movie };
+            f.w.playType = -1;
+            const expected = {
+                ...live,
+                artworkUrl: "https://example.invalid/movie.png",
+                title: "Selected movie",
+            };
+            assert.deepEqual(f.play(), expected);
+            f.values.channelText = "Late TV programme";
+            f.values.position = 90;
+            assert.deepEqual(f.update(), { ...expected, positionSec: 90 });
+            movie = { payload: { title: "Movie without poster" } };
+            const withoutPoster = {
+                ...expected,
+                positionSec: 90,
+                title: movie.payload.title,
+            };
+            delete withoutPoster.artworkUrl;
+            assert.deepEqual(f.play(), withoutPoster);
+            movie = null;
+            assert.deepEqual(f.update(), {
+                ...withoutPoster,
+                title: "OTT-play FOSS",
+            });
+            f.w.playType = 0;
+            assert.deepEqual(f.play(), {
+                artist: "Now playing",
+                artworkUrl: live.artworkUrl,
+                seekable: false,
+                title: "Late TV programme",
+            });
+        }
+        {
+            const f = metadataFixture(platform);
+            const first = f.play();
+            assert.deepEqual(first, {
+                artist: "Now playing",
+                artworkUrl: "https://example.invalid/picon.png",
+                durationSec: 300,
+                positionSec: 45,
+                seekable: true,
+                title: "News",
+            });
+            assert.deepEqual(f.reads, [
+                "play:fixture.mp4",
+                "element:channel",
+                "picon:news",
+                "duration",
+                "position",
+            ]);
+            f.values.channelText = "Updated title";
+            f.values.position = 90;
+            assert.deepEqual(f.update(), {
+                ...first,
+                positionSec: 90,
+                title: "Updated title",
+            });
+            assert.equal(
+                first.title,
+                "News",
+                "Earlier payloads remain independent"
+            );
+        }
+        {
+            const f = metadataFixture(platform);
+            f.w.playType = 0;
+            assert.deepEqual(f.play(), {
+                artist: "Now playing",
+                artworkUrl: "https://example.invalid/picon.png",
+                seekable: false,
+                title: "News",
+            });
+            assert.deepEqual(
+                f.reads.slice(-2),
+                ["duration", "position"],
+                "Live still performs the existing reads"
+            );
+        }
+        {
+            const f = metadataFixture(platform);
+            f.values.channelText = "";
+            f.values.fallbackText = "";
+            f.values.picon = {};
+            f.values.duration = Infinity;
+            f.values.position = -1;
+            assert.deepEqual(f.play(), {
+                artist: "Now playing",
+                artworkUrl: "fallback.png",
+                seekable: false,
+                title: "Channel name",
+            });
+            assert.deepEqual(f.reads.slice(1, 3), [
+                "element:channel",
+                "element:cname",
+            ]);
+        }
+        {
+            const f = metadataFixture(platform);
+            f.values.channelText = "   ";
+            f.values.picon = "";
+            f.w.channels.news.icon = "";
+            f.values.position = NaN;
+            assert.deepEqual(
+                f.play(),
+                {
+                    artist: "Now playing",
+                    durationSec: 300,
+                    seekable: true,
+                    title: "OTT-play FOSS",
+                },
+                "Whitespace title and invalid position retain existing omission rules"
+            );
+        }
+        {
+            const f = metadataFixture(platform);
+            f.values.picon = "";
+            Object.defineProperty(f.w.channels.news, "icon", {
+                get() {
+                    f.reads.push("throwing-icon-getter");
+                    throw Error("Fixture bridge not ready");
+                },
+            });
+            assert.deepEqual(f.play(), {
+                artist: "Now playing",
+                seekable: false,
+                title: "News",
+            });
+            assert.deepEqual(
+                f.reads,
+                [
+                    "play:fixture.mp4",
+                    "element:channel",
+                    "picon:news",
+                    "throwing-icon-getter",
+                ],
+                "A thrown getter stops subsequent metadata reads without stopping playback"
+            );
+        }
+        {
+            const f = metadataFixture(platform);
+            f.w.stbGetLen = () => {
+                f.reads.push("throwing-duration");
+                throw Error("Fixture duration unavailable");
+            };
+            assert.deepEqual(f.play(), {
+                artist: "Now playing",
+                artworkUrl: "https://example.invalid/picon.png",
+                seekable: false,
+                title: "News",
+            });
+            assert.equal(f.reads.includes("position"), false);
+        }
+    }
+}
 
 function fixture(platform = "android") {
     const nativeCalls = [];
@@ -39,24 +396,44 @@ function fixture(platform = "android") {
         });
     }
     function media(id) {
+        const events = new Map();
         return Object.assign(element(id), {
+            addEventListener(name, callback) {
+                if (!events.has(name)) events.set(name, new Set());
+                events.get(name).add(callback);
+            },
             audioTracks: [{ enabled: true }, { enabled: false }],
             canPlayType: () => "probably",
+            currentSrc: "",
             currentTime: 0,
             duration: 600,
+            getAttribute(name) {
+                return name === "src" ? this.src || null : null;
+            },
+            load() {
+                this.currentSrc = "";
+                this.networkState = 0;
+            },
             muted: id === "videopip",
+            networkState: 0,
             pause() {
                 this.paused = true;
+                for (const callback of events.get("pause") || []) callback();
             },
             paused: true,
             play() {
                 this.paused = false;
                 this.playCalls++;
+                for (const callback of events.get("playing") || []) callback();
                 return Promise.resolve();
             },
             playCalls: 0,
+            readyState: 2,
             removeAttribute(name) {
                 delete this[name];
+            },
+            removeEventListener(name, callback) {
+                events.get(name)?.delete(callback);
             },
             textTracks: [
                 { kind: "subtitles", label: "English", mode: "disabled" },
@@ -101,11 +478,20 @@ function fixture(platform = "android") {
             this.video.currentTime = position || 0;
         });
     };
+    Shaka.prototype.getMediaElement = function () {
+        return this.video;
+    };
     Shaka.prototype.destroy = function () {
         this.destroyed = true;
-        return Promise.resolve();
+        return Promise.resolve().then(() => {
+            this.video.removeAttribute("src");
+            this.video.load();
+            this.video = null;
+        });
     };
     const w = {
+        _: (key) =>
+            key === "Picture in Picture" ? "Картинка в картинке" : key,
         $: (selector) => {
             const el = element(selector.slice(1));
             return {
@@ -126,6 +512,7 @@ function fixture(platform = "android") {
                 },
             };
         },
+        applyChannelPreference() {},
         Capacitor: { getPlatform: () => platform },
         clearInterval(id) {
             timers.delete(id);
@@ -148,7 +535,6 @@ function fixture(platform = "android") {
             body: { classList: { add() {}, remove() {} }, style: {} },
             getElementById: (id) => elements[id] || null,
         },
-        execCHarr() {},
         Hls,
         innerHeight: 720,
         innerWidth: 1280,
@@ -176,6 +562,7 @@ function fixture(platform = "android") {
     };
     w.window = w;
     vm.createContext(w);
+    require("./helpers/shared-core-runtime.cjs")(w);
     vm.runInContext(core, w);
     w.video = media("video");
     w.videoPip = media("videopip");
@@ -191,6 +578,7 @@ function fixture(platform = "android") {
 }
 
 async function run() {
+    checkNativeMetadata();
     {
         const { w, streams, original, nativeCalls, elements } = fixture();
         w.setPlayerMode(2);
@@ -239,6 +627,7 @@ async function run() {
         assert.equal(streams[0].destroyed, true);
         assert.equal(streams.length, 1, "new engine waits for Shaka detach");
         await settle();
+        assert.equal(streams[0].getMediaElement(), null);
         const hls = streams.at(-1);
         hls.events.manifest();
         assert.equal(
@@ -321,6 +710,7 @@ async function run() {
         w.stbPlayPip("https://example.invalid/second.m3u8");
         await settle();
         assert.equal(nativeCalls[0][0], "playPip");
+        assert.equal(nativeCalls[0][1].subtitle, "Картинка в картинке");
         assert.equal(
             nativeCalls[0][1].url,
             "https://example.invalid/second.m3u8"
@@ -331,7 +721,7 @@ async function run() {
         assert.equal(nativeCalls.at(-1)[0], "stopPip");
     }
     console.log(
-        "OK: Capacitor shares TS playback/control/layout, cancels stale callbacks, and opens the requested Android second channel"
+        "OK: Capacitor shares TS playback/control/layout and cancels stale callbacks; both native shells preserve shared metadata and exception behavior"
     );
 }
 run().catch((error) => {

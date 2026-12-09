@@ -20,14 +20,14 @@ const root = path.resolve(__dirname, "..");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 
 const bundles = {
-    capacitor: "dist-mobile/dist/stbPlayer.js",
-    server: "dist/stbPlayer.js",
-    tauri: "src-tauri/frontend/dist/stbPlayer.js",
+    capacitor: "dist-mobile/dist/player.js",
+    server: "dist/player.js",
+    tauri: "src-tauri/frontend/dist/player.js",
 };
 const styles = {
-    capacitor: "dist-mobile/stbPlayer/1280.css",
-    server: "stbPlayer/1280.css",
-    tauri: "src-tauri/frontend/stbPlayer/1280.css",
+    capacitor: "dist-mobile/styles/player.css",
+    server: "styles/player.css",
+    tauri: "src-tauri/frontend/styles/player.css",
 };
 for (const profile of ["tauri", "capacitor"]) {
     assert.equal(
@@ -50,7 +50,7 @@ assert.equal(
 
 // Exercise the shipped classic script with real DOM/CSS and bundled jQuery.
 // Network, media, and asynchronous boot are deliberately not started.
-for (const profile of ["server", "tauri", "capacitor"]) {
+async function checkRendering(profile) {
     const dom = new JSDOM(
         "<!doctype html><html><head></head><body>" +
             [
@@ -59,12 +59,14 @@ for (const profile of ["server", "tauri", "capacitor"]) {
                 "listCaption",
                 "listPodval",
                 "listDetail",
+                "listAbout",
                 "listPopUp",
                 "info1",
                 "numprog",
                 "testFont",
                 "list_osd",
                 "list_window",
+                "dialogbox",
             ]
                 .map((id) => '<div id="' + id + '"></div>')
                 .join("") +
@@ -76,24 +78,52 @@ for (const profile of ["server", "tauri", "capacitor"]) {
     w.confirm = () => false;
     w.console = { debug() {}, error() {}, info() {}, log() {}, warn() {} };
     const nativeSleep = [];
+    let nativeStandby = false;
+    const nativeStatus = () => ({
+        pending: 0,
+        quiescent: nativeStandby,
+        standby: nativeStandby,
+    });
     const media = {
         allowSleep: async () => {
             nativeSleep.push("allow");
             return { ok: true };
         },
         getVolume: async () => ({ ok: true, volume: 37 }),
+        pauseBackgroundAudio: async () => ({ ok: true }),
         preventSleep: async () => {
             nativeSleep.push("prevent");
             return { ok: true };
         },
+        resumeBackgroundAudio: async () => ({ ok: true }),
+        startBackgroundAudio: async () => ({ ok: true }),
         stopBackgroundAudio: async () => ({ ok: true }),
+        updateBackgroundAudio: async () => ({ ok: true }),
     };
     if (profile === "capacitor")
-        w.Capacitor = { Plugins: { MobileNativeMedia: media } };
+        w.Capacitor = {
+            isNativePlatform: () => true,
+            Plugins: {
+                MobileNativeMedia: media,
+                NativeBackground: {
+                    setStandby: async ({ standby }) => {
+                        nativeStandby = standby;
+                        return nativeStatus();
+                    },
+                    status: async () => nativeStatus(),
+                },
+            },
+        };
     if (profile === "tauri")
         w.__TAURI__ = {
             core: {
-                invoke: async (command) => {
+                invoke: async (command, args) => {
+                    if (command === "background_standby_status")
+                        return nativeStatus();
+                    if (command === "set_background_standby") {
+                        nativeStandby = args.standby;
+                        return nativeStatus();
+                    }
                     if (command === "allow_sleep") nativeSleep.push("allow");
                     if (command === "prevent_sleep")
                         nativeSleep.push("prevent");
@@ -101,42 +131,84 @@ for (const profile of ["server", "tauri", "capacitor"]) {
                 },
             },
         };
-    if (profile === "server") w.eval(read("js/jquery-1.11.1.min.js"));
-    else {
+    if (profile === "server") {
+        w.eval(read("js/runtime-polyfills.js"));
+        w.eval(read("js/jquery-1.11.1.min.js"));
+    } else {
         const stage =
             profile === "tauri" ? "src-tauri/frontend" : "dist-mobile";
+        w.eval(read(stage + "/js/runtime-polyfills.js"));
         w.eval(read(stage + "/js/native-environment.js"));
         w.eval(read(stage + "/js/jquery.min.js"));
     }
+    require("./helpers/shared-core-runtime.cjs")(dom.getInternalVMContext(), {
+        vendorOnly: true,
+    });
     vm.runInContext(read(bundles[profile]), dom.getInternalVMContext(), {
         timeout: 10000,
     });
+    await new Promise((resolve) => w.__ottStandby.ready(resolve));
+    assert.equal(
+        w.__ottStandby.blocked(),
+        false,
+        profile + ": native startup ready"
+    );
     const style = w.document.createElement("style");
     style.textContent = read(styles[profile]);
     w.document.head.appendChild(style);
     w.uiInit();
+    function renderWithoutSettingsWrites(cat, channel) {
+        const store = w.settingsStore;
+        const observe = store.observe;
+        const attempts = [];
+        const before = JSON.stringify(w.settings);
+        store.observe = function (id, value) {
+            attempts.push(id);
+            return observe(id, value);
+        };
+        try {
+            w._channelsList(cat, channel);
+            w.detailProg();
+        } finally {
+            store.observe = observe;
+        }
+        assert.deepEqual(
+            attempts,
+            [],
+            profile + ": list/detail rendering never copies preferences back"
+        );
+        assert.equal(JSON.stringify(w.settings), before);
+    }
     vm.runInContext(
         `
         listDetail = document.getElementById('listDetail'); listPodval = document.getElementById('listPodval');
         catsArray = ['Test']; cats = { Test: ['one', 'two'] };
-        channels = { one: {channel_name: 'News', name: 'Current bulletin', rec: 1,
+        channels = { one: {channel_name: 'News', name: 'Current bulletin', rec: 1, icon: 'https://images.example/live-poster.png',
             time: Date.now()/1000 - 60, time_to: Date.now()/1000 + 60},
             two: {channel_name: 'Films', name: 'Current film', rec: 0,
             time: Date.now()/1000 - 60, time_to: Date.now()/1000 + 60} };
         window.channels = window.chanels = channels;
         getCurProgData = function() { return true; };
         getChannelPicon = function() { return 'https://images.example/logo.png'; };
-        settings.pageSize = 25; settings.noSmall = 1;
+        settings.pageSize = 25; settings.noSmall = 1; settings.interfaceTheme = 0;
         sShowNum = sShowName = sShowPikon = sShowProgress = sShowProgram = sShowArchive = 1;
         sPSchannels = 1; parentPIN = ''; parentalArray = ['two'];
         sSHLcolor = '120,100'; sSHLcolSel = '240,100'; sSHLcolorB = '255,0';
         window.sSHLcolor = sSHLcolor; window.sSHLcolSel = sSHLcolSel;
         window.sSHLcolorB = sSHLcolorB;
-        setColor(); _channelsList(0, 0);
+        setColor();
     `,
         dom.getInternalVMContext(),
         { timeout: 10000 }
     );
+    w.sThumbnail = 1;
+    renderWithoutSettingsWrites(0, 0);
+    const liveThumbnail = w.document.querySelector(
+        "#listDetail .ott-channel-thumbnail"
+    );
+    assert.equal(liveThumbnail.tagName, "DIV");
+    assert.match(liveThumbnail.style.backgroundImage, /live-poster\.png/);
+    assert(w.document.querySelector("#listDetail .ott-channel-detail-time"));
     const row = w.document.getElementById("it0");
     assert.ok(row, profile + ": provider populated visible channel row");
     assert.match(row.textContent, /News.*Current bulletin/);
@@ -150,13 +222,18 @@ for (const profile of ["server", "tauri", "capacitor"]) {
     );
     assert.equal(row.style.backgroundColor, "rgb(0, 0, 128)");
     assert.ok(row.querySelector(".img"));
-    assert.ok(row.querySelector('[style*="background-color:lime"]'));
+    assert.equal(
+        w.getComputedStyle(row.querySelector(".ott-channel-archive"))
+            .backgroundColor,
+        "rgb(0, 255, 0)"
+    );
     assert.equal(
         w.document.getElementById("it1").firstElementChild.style.color,
         "rgb(170, 0, 0)"
     );
     if (profile === "capacitor") assert.equal(w.MobileNativeMedia, media);
-    w.eval("window.sSHLcolor = '0,100'; setColor(); _channelsList(0, 1);");
+    w.eval("window.sSHLcolor = '0,100'; setColor();");
+    renderWithoutSettingsWrites(0, 1);
     assert.equal(
         w.document.getElementById("pntwo").style.color,
         "rgb(255, 0, 0)"
@@ -167,11 +244,12 @@ for (const profile of ["server", "tauri", "capacitor"]) {
         "rgb(0, 0, 128)"
     );
     w.eval(
-        "window.sShowName = window.sShowPikon = window.sShowProgram = window.sShowProgress = window.sShowArchive = 0; _channelsList(0, 0);"
+        "window.sShowName = window.sShowPikon = window.sShowProgram = window.sShowProgress = window.sShowArchive = 0;"
     );
+    renderWithoutSettingsWrites(0, 0);
     assert.equal(w.document.querySelector("#listIn .img"), null);
     assert.equal(
-        w.document.querySelector('#listIn [style*="background-color\:lime"]'),
+        w.document.querySelector("#listIn .ott-channel-archive"),
         null
     );
     assert.equal(w.document.querySelector("#listIn .progress_div"), null);
@@ -180,6 +258,39 @@ for (const profile of ["server", "tauri", "capacitor"]) {
         w.document.getElementById("it0").textContent,
         /News|Current bulletin/
     );
+    // List/data legacy properties remain the same live ScreenPort projection.
+    // Populated data rows win; an empty data projection falls back to items.
+    w.listArray = ["Unused item projection"];
+    w.listDataArray = Array.from({ length: 26 }, (_, index) => "Data " + index);
+    w.getListItemFn = (item) => item;
+    w.detailListActionFn = null;
+    w.listKeyHandlerFn = () => false;
+    w.selIndex = 0;
+    w.settings.showScroll = 1;
+    w.showPage();
+    assert.equal(w.document.getElementById("it0").textContent, "Data 0");
+    assert.equal(w.document.querySelectorAll("#listIn .item").length, 25);
+    assert.ok(w.document.querySelector("#listIn .list-scroll"));
+    w.sShowScroll = 0;
+    w.showPage();
+    assert.equal(w.document.querySelector("#listIn .list-scroll"), null);
+    w.sShowScroll = "1";
+    assert.equal(w.settings.showScroll, 0, "the store rejects invalid types");
+    w.sShowScroll = 1;
+    w.showPage();
+    assert.ok(w.document.querySelector("#listIn .list-scroll"));
+    w.listDataArray = [];
+    w.listArray = ["Fallback item projection"];
+    w.showPage();
+    assert.equal(
+        w.document.getElementById("it0").textContent,
+        "Fallback item projection"
+    );
+    assert.equal(w.document.querySelector("#listIn .list-scroll"), null);
+    w.listArray = [];
+    w.showPage();
+    assert.equal(w.document.querySelectorAll("#listIn .item").length, 0);
+    assert.equal(w.document.querySelector("#listIn .list-scroll"), null);
     // Exercise new Settings functions through the linked, emitted global ABI.
     w.optionsList = () => {};
     w.showShift = () => {};
@@ -200,7 +311,7 @@ for (const profile of ["server", "tauri", "capacitor"]) {
     w.setPlayerMode(2);
     assert.equal(w.playerMode, 2);
 
-    // Real native wrapper bodies must use the shared standby state. A timeout
+    // Real native effects must use the shared standby state. A timeout
     // captured before POWER may run after cancellation but must never wake it.
     const playback = w.document.createElement("video");
     playback.id = "video";
@@ -212,6 +323,11 @@ for (const profile of ["server", "tauri", "capacitor"]) {
     };
     w.document.body.appendChild(playback);
     w.video = playback;
+    playback.play = () => Promise.resolve();
+    playback.load = () => {};
+    w.setPlayerMode(0);
+    w.stbPlay("https://media.example/channel.mp4");
+    pauses = 0;
     const timers = new Map();
     let timerId = 0;
     let starts = 0;
@@ -235,8 +351,11 @@ for (const profile of ["server", "tauri", "capacitor"]) {
     assert.equal(starts, 0);
     assert.equal(pauses, 1);
     assert.equal(playback.hasAttribute("src"), false);
+    await new Promise(setImmediate); // Native teardown acknowledges asynchronously.
+    assert.equal(w.__ottStandby.snapshot().state, "suspended");
     assert.equal(timers.size, 0);
     w.stbToggleStandby();
+    await new Promise(setImmediate); // Sleep is rearmed only after successful native wake.
     assert.equal(w.stbIsStandby(), false);
     assert.equal(starts, 1);
     const rearmed = [...timers.values()].find(
@@ -244,12 +363,145 @@ for (const profile of ["server", "tauri", "capacitor"]) {
     );
     assert.ok(rearmed);
     rearmed.callback();
+    await new Promise(setImmediate);
     assert.equal(w.stbIsStandby(), true);
     assert.equal(starts, 1);
     assert.deepEqual(
         nativeSleep,
         profile === "server" ? [] : ["allow", "prevent", "allow"]
     );
+
+    // Rendering actions are allowed only after an explicit successful wake.
+    w.stbToggleStandby();
+    await new Promise(setImmediate);
+    assert.equal(w.__ottStandby.blocked(), false);
+
+    // Flat VPortal/Plex items use their own metadata, never a fabricated TV schedule.
+    for (const provider of ["vportal", "plex"]) {
+        w.catsArray = ["Media"];
+        w.cats = { Media: ["media-one", "media-two"] };
+        w.channels = w.chanels = {
+            "media-one": {
+                __ottMediaItem: {
+                    description:
+                        "A selected <b>movie</b> description.<script>window.injected=true</script>",
+                    logo_30x30: "https://images.example/poster.png",
+                    title: "Selected movie",
+                },
+                __ottMediaProvider: provider,
+                channel_name: "Selected movie",
+                name: "",
+                outdated: true,
+                time: 0,
+                time_to: 0,
+            },
+            "media-two": {
+                __ottMediaItem: { title: "No description" },
+                __ottMediaProvider: provider,
+                channel_name: "No description",
+                name: "",
+                time: 0,
+                time_to: 0,
+            },
+        };
+        w.sShowDescr = w.sThumbnail = 1;
+        renderWithoutSettingsWrites(0, 0);
+        const detail = w.document.getElementById("listDetail");
+        assert.match(detail.textContent, /Selected movie/);
+        assert.match(detail.textContent, /A selected movie description/);
+        assert.equal(detail.querySelector(".ott-channel-detail-time"), null);
+        assert.equal(detail.querySelector("script"), null);
+        const thumbnail = detail.querySelector(".ott-channel-thumbnail");
+        assert.equal(thumbnail.tagName, "IMG");
+        assert.equal(
+            thumbnail.getAttribute("src"),
+            "https://images.example/poster.png"
+        );
+        thumbnail.dispatchEvent(new w.Event("error"));
+        assert.equal(thumbnail.style.display, "none");
+        assert.doesNotMatch(
+            w.document.getElementById("listIn").textContent,
+            /no epg at current time/i
+        );
+        w.channelsKeyHandler(w.keys.N2);
+        assert.match(
+            w.document.getElementById("listAbout").textContent,
+            /Selected movie/
+        );
+        assert.match(
+            w.document.getElementById("listAbout").textContent,
+            /A selected movie description/
+        );
+        w.aboutKeyHandler(w.keys.RETURN);
+        renderWithoutSettingsWrites(0, 1);
+        assert.match(detail.textContent, /No description/);
+        assert.doesNotMatch(detail.textContent, /selected movie/i);
+        assert.equal(detail.querySelector(".ott-channel-thumbnail"), null);
+    }
+
+    // Both missing-category entry points must use the current language pack
+    // in each shipped frontend, including after a language switch.
+    const localeRoot =
+        profile === "tauri"
+            ? "src-tauri/frontend"
+            : profile === "capacitor"
+              ? "dist-mobile"
+              : "dist";
+    w.sendClientFeedback = () => {};
+    w.catsArray = [];
+    w.cats = {};
+    for (const [locale, expected] of [
+        [
+            "russian",
+            "Ошибка: категория №%1 не существует!Выберите другую категорию.",
+        ],
+        [
+            "english",
+            "ERROR: Category #%1 does not exist!Please select another category.",
+        ],
+        [
+            "ukrainian",
+            "Помилка: категорія №%1 не існує!Виберіть іншу категорію.",
+        ],
+    ]) {
+        w.eval(read(localeRoot + "/locales/" + locale + ".js"));
+        w.stbToggleAspectRatio();
+        assert.deepEqual(
+            [...w.document.querySelectorAll("#numprog [role=button]")].map(
+                (row) => row.textContent.trim()
+            ),
+            [w._("Fit to screen"), w._("Fill screen")],
+            profile + ": aspect picker uses the current " + locale + " catalog"
+        );
+        assert.ok(
+            ["contain", "cover"].includes(playback.style.objectFit),
+            "Localized labels retain CSS fit values"
+        );
+        w.__ottClassicScreenPort.close("picker");
+        if (profile === "tauri") {
+            const strip = w.document.getElementById("ott-tauri-drag-strip");
+            strip.dispatchEvent(new w.MouseEvent("mouseenter"));
+            assert.equal(
+                strip.title,
+                w._("Drag window"),
+                "Tooltip follows language changes after native chrome was created"
+            );
+        }
+        for (const entrypoint of ["_playChannel", "_channelsList"]) {
+            for (const category of [0, 42]) {
+                const dialog = w.document.getElementById("dialogbox");
+                dialog.innerHTML = "";
+                w[entrypoint](category, 0);
+                assert.ok(
+                    dialog.textContent.startsWith(
+                        expected.replace("%1", category)
+                    ),
+                    profile + ": " + entrypoint + " uses " + locale
+                );
+                assert.equal(dialog.querySelectorAll("br").length, 3);
+            }
+        }
+    }
     dom.window.close();
     console.log(
         "OK: " +
@@ -257,3 +509,11 @@ for (const profile of ["server", "tauri", "capacitor"]) {
             " classic channel renderer theme, selection and content settings"
     );
 }
+async function main() {
+    for (const profile of ["server", "tauri", "capacitor"]) {
+        await checkRendering(profile);
+    }
+}
+main().catch((error) => {
+    throw error;
+});

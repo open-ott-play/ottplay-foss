@@ -1,3 +1,15 @@
+import {
+    translate as _,
+    formatLocaleNumber,
+    normalizeSearchText,
+} from "../localization";
+import { checkProviderUrl, selectProviderByIndex } from "../provider";
+import { type Command, validPlayerCommand } from "../shared/wire-contracts";
+import { createNotificationBanners } from "../ui/notification-banners";
+import { randomChannels } from "./random-channel";
+
+export type { Command } from "../shared/wire-contracts";
+
 /**
  * Command handler — dispatches push commands received via webhook poll.
  *
@@ -22,48 +34,12 @@ declare let window: any;
 
 // ─── Command interface ─────────────────────────────────────────────────────────
 
-export interface Command {
-    channel_name?: string;
-    channel_number?: number;
-    command: string;
-    message?: string;
-    playlist?: string;
-    popup_duration?: number;
-    provider?: number;
-    provider_settings?: string;
-    random_range?: [number, number];
-    volume?: number; // 0-100, absolute volume level
-    volume_step?: number; // relative change, e.g. +5 or -5
-}
-
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 
-/**
- * Show a popup notification in the top-right corner.
- * Creates a <div class="notify"> element, appends it to #notifications,
- * and auto-removes it after `durationSec` seconds.
- *
- * @param text     - Message text to display.
- * @param durationSec — How long (seconds) the popup stays visible. Default 5.
- */
+/** Show plain text through the shared local/remote banner renderer. */
 export function showPopup(text: string, durationSec = 5) {
-    if (!text) {
-        return;
-    }
-    const container = document.getElementById("notifications");
-    if (!container) {
-        return;
-    }
-    const el = document.createElement("div");
-    el.className = "notify";
-    el.textContent = text;
-    container.appendChild(el);
-    setTimeout(function () {
-        el.classList.add("notify-out");
-        setTimeout(function () {
-            el.remove();
-        }, 300);
-    }, durationSec * 1000);
+    if (!text) return;
+    createNotificationBanners(window).showLocal(text, durationSec * 1000);
 }
 
 /**
@@ -75,14 +51,36 @@ export function showPopup(text: string, durationSec = 5) {
  */
 function findChannelIndices(chId: number): [number, number] {
     var w = window;
-    for (var ci = 0; ci < w.catsArray.length; ci++) {
+    for (var ci = 0; w.catsArray && w.cats && ci < w.catsArray.length; ci++) {
         var cat = w.catsArray[ci];
-        var list = w.cats[cat];
+        var list = w.cats[cat] || [];
         for (var i = 0; i < list.length; i++) {
             if (list[i] === chId) return [ci, i];
         }
     }
     return [-1, -1];
+}
+
+/** Numbered commands retain their existing category lookup and feedback. */
+function playListedChannel(index: number): void {
+    var w = window;
+    var chId = w.curList[index];
+    var indices = findChannelIndices(chId);
+    if (indices[0] === -1) {
+        showPopup(
+            _("Channel #%1 not in any category", formatLocaleNumber(index + 1))
+        );
+        return;
+    }
+    if (typeof w.playChannel === "function") {
+        w.playChannel(indices[0], indices[1], true);
+    }
+    var chName =
+        w.channels && w.channels[chId] ? w.channels[chId].channel_name : "";
+    showPopup(
+        _("Channel #%1", formatLocaleNumber(index + 1)) +
+            (chName ? ": " + chName : "")
+    );
 }
 
 // ─── Command implementations ───────────────────────────────────────────────────
@@ -96,29 +94,22 @@ function findChannelIndices(chId: number): [number, number] {
 function channelByNumber(num: number): void {
     var w = window;
     if (!(w.curList && w.curList.length)) {
-        showPopup("No channels loaded");
+        showPopup(_("No channels loaded"));
         return;
     }
     // Channel numbers are 1-based
     var idx = num - 1;
     if (idx < 0 || idx >= w.curList.length) {
         showPopup(
-            "Channel #" + num + " not found (total: " + w.curList.length + ")"
+            _(
+                "Channel #%1 not found (total: %2)",
+                formatLocaleNumber(num),
+                formatLocaleNumber(w.curList.length)
+            )
         );
         return;
     }
-    var chId = w.curList[idx];
-    var indices = findChannelIndices(chId);
-    if (indices[0] === -1) {
-        showPopup("Channel #" + num + " not in any category");
-        return;
-    }
-    if (typeof w.playChannel === "function") {
-        w.playChannel(indices[0], indices[1]);
-    }
-    var chName =
-        w.channels && w.channels[chId] ? w.channels[chId].channel_name : "";
-    showPopup("Channel #" + num + (chName ? ": " + chName : ""));
+    playListedChannel(idx);
 }
 
 /**
@@ -130,45 +121,35 @@ function channelByNumber(num: number): void {
 function channelByName(name: string): void {
     if (!name) return;
     var w = window;
-    var needle = name.toLowerCase();
-    var bestChId = -1;
-    var bestCatIdx = -1;
-    var bestChIdx = -1;
+    var needle = normalizeSearchText(name);
 
     // Search all categories
-    for (var ci = 0; ci < w.catsArray.length; ci++) {
+    for (var ci = 0; w.catsArray && w.cats && ci < w.catsArray.length; ci++) {
         var cat = w.catsArray[ci];
-        var list = w.cats[cat];
+        var list = w.cats[cat] || [];
         for (var i = 0; i < list.length; i++) {
             var chId = list[i];
             var ch = w.channels && w.channels[chId];
             if (
                 ch &&
                 ch.channel_name &&
-                ch.channel_name.toLowerCase().indexOf(needle) !== -1
+                normalizeSearchText(ch.channel_name).indexOf(needle) !== -1
             ) {
-                bestChId = chId;
-                bestCatIdx = ci;
-                bestChIdx = i;
-                break;
+                // Preserve the legacy null-ID sentinel; channel IDs are strings/numbers.
+                if (chId === null) break;
+                if (typeof w.playChannel === "function") {
+                    w.playChannel(ci, i, true);
+                }
+                var chName =
+                    w.channels && w.channels[chId]
+                        ? w.channels[chId].channel_name
+                        : "";
+                showPopup(_("Playing: %1", chName));
+                return;
             }
         }
-        if (bestChId !== null) break;
     }
-
-    if (bestChId === null) {
-        showPopup('Channel "' + name + '" not found');
-        return;
-    }
-
-    if (typeof w.playChannel === "function") {
-        w.playChannel(bestCatIdx, bestChIdx);
-    }
-    var chName =
-        w.channels && w.channels[bestChId]
-            ? w.channels[bestChId].channel_name
-            : "";
-    showPopup("Playing: " + chName);
+    showPopup(_('Channel "%1" not found', name));
 }
 
 /**
@@ -179,100 +160,105 @@ function channelByName(name: string): void {
  * @param rangeStart - Optional 1-based start of range.
  * @param rangeEnd   - Optional 1-based end of range.
  */
-function randomChannel(rangeStart?: number, rangeEnd?: number): void {
+function randomChannel(rangeStart?: number, rangeEnd?: number): boolean {
     var w = window;
     if (!(w.curList && w.curList.length)) {
-        showPopup("No channels loaded");
-        return;
+        showPopup(_("No channels loaded"));
+        return false;
     }
 
-    var total = w.curList.length;
-    var startIdx: number;
-    var endIdx: number;
-
-    if (rangeStart !== undefined && rangeEnd !== undefined) {
-        // Convert 1-based to 0-based, clamp to valid range
-        startIdx = Math.max(0, rangeStart - 1);
-        endIdx = Math.min(total - 1, rangeEnd - 1);
-        if (startIdx > endIdx) {
-            showPopup("Invalid range: " + rangeStart + "-" + rangeEnd);
-            return;
+    var ids = w.curList,
+        channels = w.channels,
+        load = w.__ottCommandChannelLoad;
+    return !!randomChannels.play(
+        w,
+        ids,
+        rangeStart === undefined ? {} : { range: [rangeStart, rangeEnd] },
+        function () {
+            return true;
+        },
+        function () {
+            return (
+                w.curList === ids &&
+                w.channels === channels &&
+                w.__ottCommandChannelLoad === load
+            );
         }
-    } else {
-        startIdx = 0;
-        endIdx = total - 1;
-    }
-
-    var pickIdx =
-        startIdx + Math.floor(Math.random() * (endIdx - startIdx + 1));
-    var chId = w.curList[pickIdx];
-    var indices = findChannelIndices(chId);
-    if (indices[0] === -1) {
-        showPopup("Random channel not in any category");
-        return;
-    }
-
-    if (typeof w.playChannel === "function") {
-        w.playChannel(indices[0], indices[1]);
-    }
-    var chName =
-        w.channels && w.channels[chId] ? w.channels[chId].channel_name : "";
-    showPopup("Random #" + (pickIdx + 1) + (chName ? ": " + chName : ""));
+    );
 }
 
 /**
  * Switch IPTV provider by index in the provider array.
  *
- * @param providerIdx - Index in window.arrayProvaiders.
+ * @param providerIdx - Index in window.providerIds.
  */
 function changeProvider(providerIdx: number): void {
-    var w = window;
-    if (typeof w.selectProvaider === "function") {
-        w.selectProvaider(providerIdx);
-        showPopup("Switching provider...");
+    if (selectProviderByIndex(providerIdx)) {
+        showPopup(_("Switching provider..."));
     } else {
-        showPopup("Provider switching not available");
+        showPopup(_("Provider switching not available"));
     }
 }
 
-/**
- * Update provider settings (e.g., portal URL, credentials).
- * The settings string is stored and the provider is reloaded.
- *
- * @param settingsJson - JSON string with provider configuration.
- */
-function changeProviderSettings(settingsJson: string): void {
+/** Provider configuration schemas differ; no generic remote replacement is supported. */
+function changeProviderSettings(): string {
+    showPopup(
+        _(
+            "Remote provider settings are not supported. Use the player's provider settings."
+        )
+    );
+    return "unsupported";
+}
+
+/** Update only the active M3U entry through the provider's existing persistence/reload contract. */
+function changePlaylist(url: string): string {
     var w = window;
-    if (!settingsJson) return;
+    if (
+        w.p_pref !== "m3u" ||
+        typeof w.providerSetItem !== "function" ||
+        typeof w.loadPlaylist !== "function" ||
+        !w.m3uArr ||
+        !Array.isArray(w.m3uArr.M3Us)
+    ) {
+        showPopup(_("Remote playlist changes require the M3U provider."));
+        return "unsupported";
+    }
+    if (
+        (w.sPSprovs || w.sPSoptions) &&
+        w.parentPIN !== "*" &&
+        !w.parentAccess
+    ) {
+        showPopup(
+            _("Unlock the player's settings before changing its playlist.")
+        );
+        return "rejected";
+    }
     try {
-        // Store the raw settings string; provider scripts read from storage
-        if (typeof w.providerSetItem === "function") {
-            w.providerSetItem("provider_settings", settingsJson);
-        }
-        if (typeof w.restart === "function") {
-            w.restart();
-        }
-        showPopup("Provider settings updated");
-    } catch (e) {
-        showPopup("Failed to update provider settings");
+        var parsed = new URL(url);
+        if (
+            !/^https?:$/.test(parsed.protocol) ||
+            !parsed.hostname ||
+            !checkProviderUrl(url)
+        )
+            return "rejected";
+        var active = Number(w.m3uArr.active);
+        if (
+            !isFinite(active) ||
+            active < 0 ||
+            Math.floor(active) !== active ||
+            !w.m3uArr.M3Us[active]
+        )
+            return "rejected";
+        var next = JSON.parse(JSON.stringify(w.m3uArr));
+        next.M3Us[active].www = url;
+        w.providerSetItem("m3uArr", JSON.stringify(next));
+        w.loadPlaylist();
+        showPopup(_("Loading the new playlist..."));
+        return "accepted";
+    } catch (_error) {
+        showPopup(_("Could not change the playlist."));
+        return "rejected";
     }
-}
-
-/**
- * Load a new M3U playlist URL.
- *
- * @param url - M3U playlist URL.
- */
-function changePlaylist(url: string): void {
-    var w = window;
-    if (!url) return;
-    if (typeof w.providerSetItem === "function") {
-        w.providerSetItem("m3u_url", url);
-    }
-    if (typeof w.restart === "function") {
-        w.restart();
-    }
-    showPopup("Playlist changed, restarting...");
 }
 
 /**
@@ -290,38 +276,17 @@ function setVolume(level?: number, step?: number): void {
         typeof w.stbGetVolume === "function";
     if (!supported) return; // silently ignore on clients without volume control
 
-    if (level !== undefined) {
-        var clamped = Math.max(0, Math.min(100, level));
-        w.stbSetVolume(clamped);
-        showPopup("Volume: " + clamped + "%");
-    } else if (step !== undefined) {
+    var next: number;
+    if (level !== undefined) next = level;
+    else {
+        if (step === undefined) return;
         var current = w.stbGetVolume();
         if (current === undefined || current === null) return;
-        var next = Math.max(0, Math.min(100, current + step));
-        w.stbSetVolume(next);
-        showPopup("Volume: " + next + "%");
+        next = current + step;
     }
-}
-
-/**
- * Exit / shutdown the player.
- * Tries stbToggleStandby first (if supported), then exitPortal.
- */
-function exitPlayer(): void {
-    var w = window;
-    var didSomething = false;
-    if (typeof w.stbToggleStandby === "function") {
-        w.stbToggleStandby();
-        didSomething = true;
-    }
-    if (didSomething) {
-        showPopup("Standby mode");
-    } else {
-        showPopup("Exiting player...");
-        if (typeof w.stbExit === "function") {
-            w.stbExit();
-        }
-    }
+    next = Math.max(0, Math.min(100, next));
+    w.stbSetVolume(next);
+    showPopup(_("volume") + ": " + formatLocaleNumber(next) + "%");
 }
 
 // ─── Main dispatcher ──────────────────────────────────────────────────────────
@@ -332,9 +297,42 @@ function exitPlayer(): void {
  *
  * @param cmd - Command object with a "command" field.
  */
-export function handleCommand(cmd: Command): void {
-    if (!(cmd && cmd.command)) return;
+export function handleCommand(cmd: Command): string {
+    if (!validPlayerCommand(cmd)) return "rejected";
+    if (
+        cmd.command === "channel_by_name" &&
+        cmd.channel_name &&
+        !cmd.channel_name.trim()
+    )
+        return "rejected";
+    if (
+        window.__ottKiosk &&
+        window.__ottKiosk.enabled() &&
+        cmd.command !== "set_volume" &&
+        cmd.command !== "popup_message"
+    )
+        return "rejected";
 
+    if (
+        cmd.command === "channel_by_number" ||
+        cmd.command === "channel_by_name" ||
+        cmd.command === "random_channel"
+    ) {
+        var w = window;
+        if (typeof w.stbIsStandby === "function" && w.stbIsStandby())
+            return "rejected";
+        if (
+            w.commandChannelsReady === false ||
+            (w.commandChannelsReady !== true &&
+                !(
+                    w.catsArray &&
+                    w.catsArray.length &&
+                    w.curList &&
+                    w.curList.length
+                ))
+        )
+            return "deferred";
+    }
     switch (cmd.command) {
         case "popup_message":
             showPopup(cmd.message || "", cmd.popup_duration || 5);
@@ -353,11 +351,12 @@ export function handleCommand(cmd: Command): void {
             break;
 
         case "random_channel":
-            if (cmd.random_range && cmd.random_range.length === 2) {
-                randomChannel(cmd.random_range[0], cmd.random_range[1]);
-            } else {
-                randomChannel();
-            }
+            if (
+                !(cmd.random_range
+                    ? randomChannel(cmd.random_range[0], cmd.random_range[1])
+                    : randomChannel())
+            )
+                return "rejected";
             break;
 
         case "change_provider":
@@ -368,13 +367,13 @@ export function handleCommand(cmd: Command): void {
 
         case "change_provider_settings":
             if (cmd.provider_settings) {
-                changeProviderSettings(cmd.provider_settings);
+                return changeProviderSettings();
             }
             break;
 
         case "change_playlist":
             if (cmd.playlist) {
-                changePlaylist(cmd.playlist);
+                return changePlaylist(cmd.playlist);
             }
             break;
 
@@ -383,12 +382,12 @@ export function handleCommand(cmd: Command): void {
             break;
 
         case "exit_player":
-            exitPlayer();
-            break;
+            // Only the modern request/result lane can acknowledge an unloading effect.
+            return "unsupported";
 
         default:
-            // Unknown command — ignore silently
-            console.log("[CMD] Unknown command: " + cmd.command);
-            break;
+            showPopup(_("This remote command is not supported by the player."));
+            return "unsupported";
     }
+    return "accepted";
 }

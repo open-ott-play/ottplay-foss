@@ -3,7 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { JSDOM } from "jsdom";
 import ts from "typescript";
+import numericKeyState from "./helpers/numeric-key-state.cjs";
+import sharedCoreRuntime from "./helpers/shared-core-runtime.cjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -64,7 +67,11 @@ function fixture() {
         _: (s: string) => s,
         $: () => chain,
         $i1: chain,
+        applyChannelPreference() {},
         catIndex: 1,
+        cats: { source: [101, 202, 303] },
+        catsArray: ["unused", "source"],
+        channels: { 303: { rec: 24 } },
         clearInterval(n: number) {
             intervals.delete(n);
         },
@@ -78,7 +85,6 @@ function fixture() {
                 return { innerHTML: "" };
             },
         },
-        execCHarr() {},
         fileArchive: false,
         keys: {
             DOWN: 40,
@@ -99,7 +105,8 @@ function fixture() {
             RIGHT: 39,
             UP: 38,
         },
-        nProg: "",
+        nativeListInertia: null,
+        nativeListTouch: null,
         playTime: 0,
         playType: 0,
         primaryIndex: 2,
@@ -120,6 +127,7 @@ function fixture() {
         touch_locked: false,
         touch_min_sensX: 100,
         touch_min_sensY: 50,
+        touchMaxDistance: 0,
         xDown: 100,
         xMove1: 100,
         xUp: 100,
@@ -129,16 +137,28 @@ function fixture() {
     };
     w.window = w;
     vm.createContext(w);
-    vm.runInContext(source("core/index.ts"), w);
+    vm.runInContext(numericKeyState(), w);
+    sharedCoreRuntime(w);
+    vm.runInContext(
+        source("core/buffer-policy.ts") +
+            source("core/native-hls.ts") +
+            source("core/index.ts"),
+        w
+    );
     vm.runInContext(
         source("ui/index.ts", ["initBackgroundIntervals", "_t2"]),
         w
     );
     vm.runInContext(
-        source("keyhandler/index.ts", [
+        source("key-handler/index.ts", [
             "toggleMainPlayback",
             "handleMainKey",
             "handleTouchMove",
+            "updateTouchPosition",
+            "moveNativeListTouch",
+            "cancelNativeListInertia",
+            "startNativeListInertia",
+            "resetNativeListTouch",
             "getDirection",
             "keyHandler",
             "body_handleTouchEnd",
@@ -147,29 +167,40 @@ function fixture() {
         ]),
         w
     );
+    const mediaEvents = new Map<string, Set<() => void>>();
     w.video = {
+        addEventListener(name: string, callback: () => void) {
+            if (!mediaEvents.has(name)) mediaEvents.set(name, new Set());
+            mediaEvents.get(name)!.add(callback);
+        },
         canPlayType() {
             return "probably";
         },
         currentTime: 0,
         pause() {
             this.paused = true;
+            for (const callback of mediaEvents.get("pause") || []) callback();
         },
         paused: true,
         play() {
             this.paused = false;
             this.playCalls++;
+            for (const callback of mediaEvents.get("playing") || []) callback();
             return Promise.resolve();
         },
         playCalls: 0,
+        readyState: 2,
         removeAttribute() {
             this.src = "";
+        },
+        removeEventListener(name: string, callback: () => void) {
+            mediaEvents.get(name)?.delete(callback);
         },
         src: "",
     };
     for (const name of [
         "showShift",
-        "showChanelInfo",
+        "showChannelInfo",
         "playArchive",
         "shiftArchive",
         "numberProg",
@@ -206,18 +237,90 @@ function fixture() {
     f.w.initBackgroundIntervals();
     f.w.playType = 1700000000;
     f.w.stbPlay("archive.m3u8");
+    f.w.video.currentTime = 1;
     f.tick();
-    assert.equal(f.w.playTime, 1, "archive time must advance once per second");
+    assert.equal(
+        f.w.playTime,
+        1,
+        "archive time follows the backend media timeline"
+    );
     f.w.stbPause();
     f.tick();
     assert.equal(f.w.playTime, 1, "paused archive must not advance");
     f.w.stbPlay("other-archive.m3u8");
+    f.w.video.currentTime = 2;
     f.tick();
     assert.equal(
         f.w.playTime,
         2,
         "switching stream must not create a second clock"
     );
+}
+
+{
+    const f = fixture();
+    const ids = ["current_t", "current_s", "list_t", "list_s", "permanentTime"];
+    const dom = new JSDOM(
+        ids.map((id) => '<div id="' + id + '"></div>').join("")
+    );
+    const document = dom.window.document;
+    f.w.document = document;
+    let now = new Date(2026, 0, 1, 12, 0, 0).getTime();
+    f.w.Date = class extends Date {
+        constructor() {
+            super(now);
+        }
+    };
+    const changes = new dom.window.MutationObserver(() => {});
+    changes.observe(document.body, { childList: true, subtree: true });
+    f.w.initBackgroundIntervals();
+    for (let second = 0; second < 60; second++) {
+        f.tick();
+        now += 1000;
+    }
+    assert.equal(document.getElementById("current_t")!.textContent, "12:00");
+    assert.equal(document.getElementById("current_s")!.textContent, ":59");
+    assert.equal(
+        changes.takeRecords().length,
+        123,
+        "minute labels remain mounted while seconds advance"
+    );
+    f.tick();
+    assert.equal(
+        document.getElementById("permanentTime")!.textContent,
+        "12:01"
+    );
+    assert.equal(document.getElementById("list_s")!.textContent, ":00");
+    assert.equal(
+        changes.takeRecords().length,
+        5,
+        "minute rollover updates all clocks"
+    );
+    const replacement = document.createElement("div");
+    replacement.id = "list_t";
+    document.getElementById("list_t")!.replaceWith(replacement);
+    changes.takeRecords();
+    f.tick();
+    assert.equal(
+        replacement.textContent,
+        "12:01",
+        "a remounted clock is refreshed"
+    );
+    assert.equal(
+        changes.takeRecords().length,
+        1,
+        "same-second tick repairs only the new node"
+    );
+    f.w.initBackgroundIntervals();
+    f.tick();
+    assert.equal(
+        f.intervals.size,
+        2,
+        "timer restart retains one clock and one guide timer"
+    );
+    assert.equal(changes.takeRecords().length, 0);
+    changes.disconnect();
+    dom.window.close();
 }
 
 for (const supported of [false, undefined]) {
@@ -252,7 +355,7 @@ function installHls(w: any) {
         url = "";
         levels: any[] = [];
         destroyed = false;
-        constructor() {
+        constructor(public config: Record<string, any>) {
             players.push(this);
         }
         loadSource(url: string) {
@@ -260,6 +363,7 @@ function installHls(w: any) {
         }
         attachMedia() {}
         recoverMediaError() {}
+        startLoad() {}
         on(event: string, callback: (...args: any[]) => void) {
             this.events[event] = callback;
         }
@@ -337,7 +441,8 @@ for (const action of ["switch", "stop"]) {
     assert.equal(f.w.video.playCalls, 0);
     players[0].events.manifest();
     assert.equal(f.w.video.playCalls, 1);
-    assert.equal(f.w.video.currentTime, 35);
+    assert.equal(players[0].config.startPosition, 35);
+    assert.equal(f.w.video.currentTime, 0, "HLS controls its buffered seek");
 }
 
 {
@@ -352,6 +457,9 @@ for (const action of ["switch", "stop"]) {
     assert.deepEqual(f.calls.at(-1), ["playArchive", 1700000120]);
     f.calls.length = 0;
     f.w.fileArchive = true;
+    f.w.stbPlay("file-archive.m3u8");
+    f.w.stbPause();
+    f.w.video.playCalls = 0;
     f.key(f.w.keys.PLAY);
     assert.equal(
         f.w.video.playCalls,
@@ -420,9 +528,9 @@ for (const route of ["manifest", "native recovery"]) {
     if (route === "manifest") {
         players[0].events.manifest();
         assert.equal(
-            f.w.video.currentTime,
+            players[0].config.startPosition,
             35,
-            "void play() must not interrupt the seek"
+            "void play() must preserve the HLS buffered-start seek"
         );
     } else {
         const fatal = {
@@ -440,7 +548,7 @@ for (const route of ["manifest", "native recovery"]) {
 {
     const f = fixture();
     f.w.$ = (selector: string) => ({ is: () => selector === "#listEdit" });
-    f.w.handleEditKey = (code: number) => f.calls.push(["edit", code]);
+    f.w.editKey = (code: number) => f.calls.push(["edit", code]);
     for (const key of [{ keyCode: 13 }, { which: 27 }]) {
         f.w.keyHandler({
             ...key,
@@ -477,7 +585,9 @@ for (const route of ["manifest", "native recovery"]) {
     };
     let dispatched: any;
     f.w.body_handleTouchEnd({
-        changedTouches: [{ clientX: 25, clientY: 45 }],
+        changedTouches: [
+            { clientX: 25, clientY: 45, screenX: 100, screenY: 100 },
+        ],
         preventDefault() {},
         target: {
             dispatchEvent(event: any) {

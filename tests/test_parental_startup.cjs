@@ -1,13 +1,19 @@
+const {
+    attachSourceAliases,
+    sourceNames,
+} = require("./helpers/english-source-fixture.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const ts = require("typescript");
 const { JSDOM } = require("jsdom");
+const { localizationRuntime } = require("./helpers/localization-runtime.cjs");
 
 const root = path.resolve(__dirname, "..");
 const bundle = process.argv.includes("--bundle");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 function functions(file, names) {
+    names = sourceNames(file, names);
     const ast = ts.createSourceFile(
         file,
         read(file),
@@ -17,16 +23,27 @@ function functions(file, names) {
     const selected = new Map();
     function include(name) {
         if (selected.has(name)) return;
-        const declarations = ast.statements.filter(
-            (node) => ts.isFunctionDeclaration(node) && node.name?.text === name
-        );
+        const declarations = ast.statements.flatMap((node) => {
+            if (ts.isFunctionDeclaration(node) && node.name?.text === name)
+                return [node];
+            if (ts.isVariableStatement(node))
+                return [...node.declarationList.declarations].filter(
+                    (item) => item.name.getText(ast) === name
+                );
+            return [];
+        });
         assert.equal(
             declarations.length,
             1,
             `${file}: actual ${name} declaration`
         );
         const declaration = declarations[0];
-        selected.set(name, declaration.getText(ast));
+        selected.set(
+            name,
+            ts.isVariableDeclaration(declaration)
+                ? "var " + declaration.getText(ast) + ";"
+                : declaration.getText(ast)
+        );
         function visit(node) {
             if (ts.isIdentifier(node) && /^__ottReadImport\d+$/.test(node.text))
                 include(node.text);
@@ -47,6 +64,12 @@ function functions(file, names) {
               })
               .outputText.replace(/^export /gm, "");
 }
+const bundleAliases = bundle
+    ? functions("dist/player.js", [
+          "legacyPlayerBindings",
+          "installEnglishPlayerAliases",
+      ])
+    : "";
 const modules = {
     "src/channels/index.ts": [
         "onChanelsLoaded",
@@ -62,12 +85,25 @@ const modules = {
     ],
     "src/core/index.ts": ["stbEventToKeyCode"],
     "src/index.ts": ["_playChannel"],
-    "src/keyhandler/index.ts": ["dispatchKey", "keyHandler"],
+    "src/key-handler/index.ts": [
+        "cancelNativeListInertia",
+        "dispatchKey",
+        "keyHandler",
+    ],
     "src/localization/index.ts": ["translate"],
-    "src/ui/index.ts": ["confirmBox", "escapeHtml"],
+    "src/ui/index.ts": [
+        "confirmBox",
+        "localizedTextHtml",
+        "setInfoInteraction",
+    ],
+    "src/utils/helpers.ts": [
+        "metadataText",
+        "metadataHtml",
+        "metadataImageUrl",
+    ],
 };
 const code = bundle
-    ? functions("dist/stbPlayer.js", Object.values(modules).flat())
+    ? functions("dist/player.js", Object.values(modules).flat())
     : Object.entries(modules)
           .map(([file, names]) => functions(file, names))
           .join("\n");
@@ -77,6 +113,7 @@ function fixture({
     archive = false,
     enabled = true,
     authorized = false,
+    resumeArchiveAfterRestart,
 } = {}) {
     const dom = new JSDOM(
         '<div id="dialogbox">Loading</div><div id="launch">Starting</div><div id="buffering"></div>',
@@ -86,6 +123,7 @@ function fixture({
         }
     );
     const w = dom.window;
+    require("./helpers/shared-core-runtime.cjs")(dom.getInternalVMContext());
     const played = [],
         stopped = [],
         archives = [],
@@ -109,6 +147,10 @@ function fixture({
             v: 1,
         });
     w.eval(read("js/jquery-1.11.1.min.js"));
+    if (bundle) {
+        w.eval(bundleAliases);
+        w.installEnglishPlayerAliases(w);
+    } else attachSourceAliases(w);
     w.$.expr.filters.visible = (element) => element.style.display !== "none";
     let prompts = 0;
     const html = w.$.fn.html;
@@ -129,7 +171,9 @@ function fixture({
         checkMedia() {},
         cList: [101, 202],
         clearBootHide() {},
-        clearTimeout() {},
+        clearTimeout(id) {
+            if (timers[id - 1]) timers[id - 1].cancelled = true;
+        },
         console: { error: (error) => errors.push(String(error)), log() {} },
         curList: [],
         getChannelUrl: (id) => `https://example.invalid/channel/${id}`,
@@ -151,8 +195,8 @@ function fixture({
         loadEpgTimers() {},
         loadFavoritesLists() {},
         medHistory: [],
+        nativeListInertia: null,
         p_pref: "test-provider",
-        parentAccess: authorized,
         // Synthetic fixture secret only; no persisted/user settings are accessed.
         parentPIN: "2468",
         playArchive: (time) => {
@@ -164,20 +208,30 @@ function fixture({
         prevArr: [],
         primaryIndex: 1,
         providerGetItem: (key) =>
-            stored.has(key) ? JSON.stringify(stored.get(key)) : null,
+            stored.has(key)
+                ? typeof stored.get(key) === "string"
+                    ? stored.get(key)
+                    : JSON.stringify(stored.get(key))
+                : null,
         providerGetJson: (key, fallback) =>
             stored.has(key)
                 ? JSON.parse(JSON.stringify(stored.get(key)))
                 : fallback,
-        providerSetItem: (key, value) => stored.set(key, JSON.parse(value)),
+        providerSetItem: (key, value) => stored.set(key, value),
         setPlayer() {},
         setTimeout: (callback, delay) => {
             timers.push({ callback, delay });
             return timers.length;
         },
-        settings: { prevCount: 1, psChannels: enabled },
+        settings: {
+            prevCount: 1,
+            psChannels: enabled,
+            resumeArchiveAfterRestart,
+        },
         sFavorites: 0,
-        showShift: (text) => notices.push(text),
+        showShift: (text) => {
+            if (text !== "Loading. Please wait...") notices.push(text);
+        },
         sInfoSwitch: false,
         sStopPlay: true,
         stbPlay: (url) => played.push(url),
@@ -189,7 +243,9 @@ function fixture({
         updateChanelInfo() {},
         useGraphicIcons: false,
     });
+    w.eval(localizationRuntime(bundle ? "dist/player.js" : undefined));
     w.eval(code);
+    if (!process.argv.includes("--bundle")) attachSourceAliases(w);
     w._ = w.translate;
     assert.equal(
         w.translate("Fixture %1", "ready"),
@@ -231,9 +287,23 @@ function fixture({
             "buffering overlay cleaned up"
         );
     };
-    const enter = (pin) => {
+    const settlePin = require("./helpers/protected-pin-fixture.cjs")(
+        w,
+        "2468",
+        () => {
+            for (const timer of timers) {
+                if (timer.delay !== 0 || timer.cancelled) continue;
+                timer.cancelled = true;
+                timer.callback();
+            }
+        }
+    );
+    // Grant only after the fixture has installed its protected credential.
+    w.parentAccess = authorized;
+    const enter = async (pin) => {
         for (const digit of pin)
             w.document.querySelector(`#k${digit} .btn`).click();
+        await settlePin();
     };
     return {
         archives,
@@ -241,6 +311,9 @@ function fixture({
         enter,
         errors,
         notices,
+        pendingTimers: (delay) =>
+            timers.filter((timer) => timer.delay === delay && !timer.cancelled)
+                .length,
         played,
         prompts: () => prompts,
         runSeek: () => {
@@ -259,338 +332,376 @@ function fixture({
     };
 }
 
-for (const answer of ["correct", "wrong", "cancel"]) {
-    const f = fixture();
-    try {
-        f.start();
-        assert.equal(
-            f.prompts(),
-            1,
-            `${answer}: protected startup opens one PIN prompt`
-        );
-        assert.deepEqual(
-            f.played,
-            [],
-            `${answer}: no playback before authorization`
-        );
-        assert.deepEqual(
-            f.stopped,
-            [],
-            `${answer}: blocked restore does not begin channel transition`
-        );
-        assert.equal(
-            f.w.$("#dialogbox").is(":visible"),
-            true,
-            `${answer}: PIN remains visible after complete startup cleanup`
-        );
-        if (answer === "correct") {
-            f.enter("24");
-            assert.deepEqual(f.played, [], "partial PIN cannot start playback");
-            f.enter("68");
+(async () => {
+    for (const answer of ["correct", "wrong", "cancel"]) {
+        const f = fixture();
+        try {
+            f.start();
+            assert.equal(
+                f.prompts(),
+                1,
+                `${answer}: protected startup opens one PIN prompt`
+            );
+            assert.deepEqual(
+                f.played,
+                [],
+                `${answer}: no playback before authorization`
+            );
+            assert.deepEqual(
+                f.stopped,
+                [],
+                `${answer}: blocked restore does not begin channel transition`
+            );
+            assert.equal(
+                f.w.$("#dialogbox").is(":visible"),
+                true,
+                `${answer}: PIN remains visible after complete startup cleanup`
+            );
+            if (answer === "correct") {
+                await f.enter("24");
+                assert.deepEqual(
+                    f.played,
+                    [],
+                    "partial PIN cannot start playback"
+                );
+                await f.enter("68");
+                assert.deepEqual(
+                    f.played,
+                    ["https://example.invalid/channel/202"],
+                    "correct PIN resumes the selected protected channel once"
+                );
+                assert.equal(f.w.primaryIndex, 1);
+                assert.equal(f.w.catIndex, 1);
+                assert.equal(f.w.parentAccess, true);
+                assert.equal(
+                    f.prompts(),
+                    1,
+                    "resume does not ask again after authorization"
+                );
+            } else if (answer === "wrong") {
+                await f.enter("1357");
+                assert.deepEqual(f.played, [], "wrong PIN never plays");
+                assert.equal(f.w.parentAccess, false);
+                assert.equal(f.notices.length, 1, "wrong PIN explained");
+            } else {
+                f.w._doKey(f.w.keys.RETURN);
+                assert.deepEqual(f.played, [], "cancel never plays");
+                assert.equal(f.w.parentAccess, false);
+            }
+            assert.equal(
+                f.w.$("#dialogbox").is(":visible"),
+                false,
+                `${answer}: completed or cancelled prompt closes`
+            );
+            assert.deepEqual(
+                f.errors,
+                [],
+                `${answer}: no caught runtime errors`
+            );
+        } finally {
+            f.close();
+        }
+    }
+    for (const favorites of [0, 1]) {
+        const f = fixture({ protectedChannel: false });
+        try {
+            const opened = [];
+            const notices = [];
+            f.w.sFavorites = favorites;
+            f.w.favoritesArray = [];
+            f.w.__ottActiveProviderDriver = {
+                capabilities: { mediaPlaylist: true },
+                id: "vportal",
+            };
+            f.w.__ottMissingCatalogSelection = true;
+            f.w.channelsList = (category, index) => {
+                opened.push({ category, index });
+                assert.equal(f.w.$("#launch").is(":visible"), false);
+                assert.equal(f.w.$("#buffering").is(":visible"), false);
+                assert.equal(
+                    f.w.__ottChannels.group(category),
+                    "system:all",
+                    "missing saved media opens All even when Favorites is first"
+                );
+                assert.deepEqual(
+                    Array.from(f.w.cats[f.w.catsArray[category]]),
+                    [101, 202],
+                    "recovery exposes the available files"
+                );
+            };
+            f.w.infoBox = (message) => notices.push(message);
+            f.start();
+            assert.deepEqual(opened, [
+                { category: favorites ? 1 : 0, index: 0 },
+            ]);
+            assert.deepEqual(
+                f.played,
+                [],
+                "missing media never starts a replacement file silently"
+            );
+            assert.deepEqual(notices, [f.w._("Channel is not available!!!")]);
+            assert.equal(f.prompts(), 0);
+        } finally {
+            f.close();
+        }
+    }
+    for (const options of [
+        { protectedChannel: false },
+        { enabled: false },
+        { authorized: true },
+    ]) {
+        const f = fixture(options);
+        try {
+            f.start();
+            assert.equal(f.prompts(), 0, "unblocked startup does not prompt");
             assert.deepEqual(
                 f.played,
                 ["https://example.invalid/channel/202"],
-                "correct PIN resumes the selected protected channel once"
+                "normal startup preserves selected live channel"
             );
-            assert.equal(f.w.primaryIndex, 1);
-            assert.equal(f.w.catIndex, 1);
-            assert.equal(f.w.parentAccess, true);
             assert.equal(
-                f.prompts(),
-                1,
-                "resume does not ask again after authorization"
+                f.w.$("#dialogbox").is(":visible"),
+                false,
+                "old loading dialog is removed"
             );
-        } else if (answer === "wrong") {
-            f.enter("1357");
-            assert.deepEqual(f.played, [], "wrong PIN never plays");
-            assert.equal(f.w.parentAccess, false);
-            assert.equal(f.notices.length, 1, "wrong PIN explained");
-        } else {
-            f.w._doKey(f.w.keys.RETURN);
-            assert.deepEqual(f.played, [], "cancel never plays");
-            assert.equal(f.w.parentAccess, false);
+        } finally {
+            f.close();
         }
-        assert.equal(
-            f.w.$("#dialogbox").is(":visible"),
-            false,
-            `${answer}: completed or cancelled prompt closes`
-        );
-        assert.deepEqual(f.errors, [], `${answer}: no caught runtime errors`);
-    } finally {
-        f.close();
     }
-}
-for (const options of [
-    { protectedChannel: false },
-    { enabled: false },
-    { authorized: true },
-]) {
-    const f = fixture(options);
-    try {
-        f.start();
-        assert.equal(f.prompts(), 0, "unblocked startup does not prompt");
-        assert.deepEqual(
-            f.played,
-            ["https://example.invalid/channel/202"],
-            "normal startup preserves selected live channel"
-        );
-        assert.equal(
-            f.w.$("#dialogbox").is(":visible"),
-            false,
-            "old loading dialog is removed"
-        );
-    } finally {
-        f.close();
+    for (const resumeArchiveAfterRestart of [undefined, 0]) {
+        for (const protectedChannel of [false, true]) {
+            const f = fixture({
+                archive: true,
+                protectedChannel,
+                resumeArchiveAfterRestart,
+            });
+            try {
+                f.start();
+                assert.deepEqual(f.archives, [], "Archive resume is opt-in");
+                assert.equal(
+                    f.pendingTimers(10000),
+                    0,
+                    "Disabled or absent preference must not schedule an archive prompt"
+                );
+                assert.doesNotMatch(
+                    f.w.document.getElementById("dialogbox").textContent,
+                    /Resume from archive/
+                );
+                if (protectedChannel) {
+                    assert.equal(
+                        f.prompts(),
+                        1,
+                        "Normal live startup keeps PIN protection"
+                    );
+                    assert.deepEqual(f.played, []);
+                    await f.enter("2468");
+                }
+                assert.deepEqual(f.played, [
+                    "https://example.invalid/channel/202",
+                ]);
+                assert.equal(f.pendingTimers(500), 0);
+            } finally {
+                f.close();
+            }
+        }
     }
-}
-for (const answer of ["correct", "wrong", "cancel"]) {
-    const f = fixture({ archive: true });
-    try {
-        f.start();
-        assert.equal(
-            f.prompts(),
-            0,
-            `${answer}: archive choice is offered before requesting access`
-        );
-        assert.equal(
-            f.w.$("#dialogbox").is(":visible"),
-            true,
-            `${answer}: archive choice remains visible`
-        );
-        assert.deepEqual(
-            f.archives,
-            [],
-            `${answer}: no archive before confirmation`
-        );
-        f.w._doKey(f.w.keys.ENTER);
-        assert.equal(
-            f.prompts(),
-            1,
-            `${answer}: protected archive asks for PIN after Yes`
-        );
-        assert.equal(
-            f.w.$("#dialogbox").is(":visible"),
-            true,
-            `${answer}: archive PIN remains visible`
-        );
-        assert.deepEqual(
-            f.archives,
-            [],
-            `${answer}: Yes does not bypass parental protection`
-        );
-        assert.deepEqual(f.played, [], `${answer}: no premature live fallback`);
-        if (answer === "correct") {
-            f.enter("2468");
-            assert.deepEqual(
-                f.archives,
-                [1700000000],
-                "correct PIN resumes the intended protected archive once"
-            );
+    {
+        const f = fixture({
+            archive: true,
+            protectedChannel: false,
+            resumeArchiveAfterRestart: 1,
+        });
+        try {
+            f.start();
+            assert.deepEqual(f.archives, [1700000000]);
+            assert.deepEqual(f.played, []);
+            assert.deepEqual(f.seeks, [], "Saved seek keeps its decoder delay");
             assert.equal(
-                f.w.curList[f.w.primaryIndex],
-                202,
-                "archive resumes on the bookmarked channel"
+                f.pendingTimers(10000),
+                0,
+                "No hidden resume countdown"
             );
-            assert.equal(
-                f.prompts(),
-                1,
-                "archive resume does not duplicate PIN dialog"
+            assert.doesNotMatch(
+                f.w.document.getElementById("dialogbox").textContent,
+                /Resume from archive/
             );
             f.runSeek();
-            assert.deepEqual(
-                f.seeks,
-                [25],
-                "authorized archive restores the saved position"
-            );
-        } else if (answer === "wrong") {
-            f.enter("1357");
-            assert.deepEqual(
-                f.archives,
-                [],
-                "wrong PIN never starts protected archive"
-            );
-            assert.equal(f.notices.length, 1);
-        } else {
-            f.w._doKey(f.w.keys.RETURN);
-            assert.deepEqual(
-                f.archives,
-                [],
-                "cancel never starts protected archive"
-            );
+            assert.deepEqual(f.seeks, [25]);
+        } finally {
+            f.close();
         }
-        assert.deepEqual(
-            f.played,
-            [],
-            `${answer}: protected archive path never starts live unexpectedly`
-        );
-        assert.deepEqual(
-            f.errors,
-            [],
-            `${answer}: archive path has no caught runtime errors`
-        );
-    } finally {
-        f.close();
     }
-}
-for (const change of ["provider", "playlist", "channel"]) {
-    const f = fixture({ archive: true });
-    try {
-        f.start();
-        f.w._doKey(f.w.keys.ENTER);
-        assert.equal(
-            f.prompts(),
-            1,
-            `${change}: PIN is pending before context changes`
-        );
-        if (change === "provider") f.w.p_pref = "other-test-provider";
-        else if (change === "playlist") f.w.cats[f.w.catsArray[1]] = [101, 303];
-        else f.w.channels[202] = { category: { name: "Replacement channel" } };
-        f.enter("2468");
-        assert.deepEqual(
-            f.archives,
-            [],
-            `${change}: old PIN callback cannot resume a changed playback context`
-        );
-        assert.deepEqual(
-            f.played,
-            [],
-            `${change}: stale callback cannot silently start live instead`
-        );
-    } finally {
-        f.close();
+    for (const answer of ["correct", "wrong", "cancel"]) {
+        const f = fixture({ archive: true, resumeArchiveAfterRestart: 1 });
+        try {
+            f.start();
+            assert.equal(f.prompts(), 1, "Automatic archive still needs a PIN");
+            assert.equal(f.w.$("#dialogbox").is(":visible"), true);
+            assert.deepEqual(f.archives, []);
+            assert.equal(f.pendingTimers(10000), 0);
+            if (answer === "cancel") f.w._doKey(f.w.keys.RETURN);
+            else await f.enter(answer === "correct" ? "2468" : "1357");
+            if (answer === "correct") {
+                assert.deepEqual(f.archives, [1700000000]);
+                assert.equal(f.w.curList[f.w.primaryIndex], 202);
+                f.runSeek();
+                assert.deepEqual(f.seeks, [25]);
+            } else {
+                assert.deepEqual(f.archives, []);
+                assert.equal(f.pendingTimers(500), 0);
+            }
+            assert.deepEqual(f.played, [], "PIN refusal must not start live");
+            assert.equal(f.prompts(), 1);
+        } finally {
+            f.close();
+        }
     }
-}
-{
-    const f = fixture({ archive: true });
-    try {
-        f.start();
-        f.w.p_pref = "other-test-provider";
-        f.w._doKey(f.w.keys.ENTER);
-        assert.equal(
-            f.prompts(),
-            0,
-            "stale archive confirmation must not open a PIN for another provider"
-        );
-        assert.deepEqual(f.archives, []);
-        assert.deepEqual(f.played, []);
-    } finally {
-        f.close();
+    for (const change of ["provider", "playlist", "channel", "playback"]) {
+        const f = fixture({ archive: true, resumeArchiveAfterRestart: 1 });
+        try {
+            f.start();
+            assert.equal(f.prompts(), 1);
+            if (change === "provider") f.w.p_pref = "other-test-provider";
+            else if (change === "playlist")
+                f.w.cats[f.w.catsArray[1]] = [101, 303];
+            else if (change === "channel")
+                f.w.channels[202] = {
+                    category: { name: "Replacement channel" },
+                };
+            else
+                f.w.__ottClassicPlayback.command({
+                    channelId: "78777",
+                    item: {
+                        stream_url: "https://example.invalid/plex-film.mp4",
+                    },
+                    sourceId: "plex-synthetic",
+                    type: "vod",
+                });
+            await f.enter("2468");
+            assert.deepEqual(
+                f.archives,
+                [],
+                `${change}: stale PIN cannot resume`
+            );
+            assert.deepEqual(f.played, []);
+            assert.equal(f.pendingTimers(500), 0);
+        } finally {
+            f.close();
+        }
     }
-}
-{
-    const f = fixture({ archive: true });
-    try {
-        f.start();
-        f.w._doKey(f.w.keys.ENTER);
-        f.w.cats[f.w.catsArray[1]].reverse();
-        f.enter("2468");
-        assert.deepEqual(
-            f.archives,
-            [1700000000],
-            "same-list reorder still resumes the authorized bookmark"
-        );
-        assert.equal(
-            f.w.primaryIndex,
-            0,
-            "resume resolves the moved channel by ID"
-        );
-        assert.equal(f.w.curList[f.w.primaryIndex], 202);
-        f.runSeek();
-        assert.deepEqual(f.seeks, [25]);
-    } finally {
-        f.close();
+    {
+        const f = fixture({ archive: true, resumeArchiveAfterRestart: 1 });
+        try {
+            f.start();
+            f.w.cats[f.w.catsArray[1]].reverse();
+            await f.enter("2468");
+            assert.deepEqual(f.archives, [1700000000]);
+            assert.equal(
+                f.w.primaryIndex,
+                0,
+                "Resume resolves the moved channel by ID"
+            );
+            assert.equal(f.w.curList[f.w.primaryIndex], 202);
+            f.runSeek();
+            assert.deepEqual(f.seeks, [25]);
+        } finally {
+            f.close();
+        }
     }
-}
-{
-    const f = fixture({ archive: true });
-    try {
-        f.start();
-        f.w._doKey(f.w.keys.ENTER);
-        f.enter("2468");
-        assert.deepEqual(f.archives, [1700000000]);
-        f.w.primaryIndex = 0;
-        f.runSeek();
-        assert.deepEqual(
-            f.seeks,
-            [],
-            "delayed archive seek must not alter a newly selected channel"
-        );
-    } finally {
-        f.close();
+    for (const change of ["provider", "selection", "stop"]) {
+        const f = fixture({
+            archive: true,
+            protectedChannel: false,
+            resumeArchiveAfterRestart: 1,
+        });
+        try {
+            f.start();
+            assert.deepEqual(f.archives, [1700000000]);
+            if (change === "provider") f.w.p_pref = "other-test-provider";
+            else if (change === "selection") f.w.primaryIndex = 0;
+            else f.w.__ottClassicPlayback.cancel();
+            f.runSeek();
+            assert.deepEqual(f.seeks, [], `${change}: stale seek cannot run`);
+        } finally {
+            f.close();
+        }
     }
-}
-{
-    const f = fixture({ archive: true });
-    try {
-        f.start();
-        f.w._doKey(f.w.keys.RETURN);
-        assert.equal(
-            f.prompts(),
-            1,
-            "declining archive still requires PIN for protected live channel"
-        );
-        assert.equal(
-            f.w.$("#dialogbox").is(":visible"),
-            true,
-            "live fallback PIN is visible"
-        );
-        assert.deepEqual(
-            f.played,
-            [],
-            "archive No cannot bypass live protection"
-        );
-        assert.deepEqual(f.archives, []);
-        f.enter("2468");
-        assert.deepEqual(
-            f.played,
-            ["https://example.invalid/channel/202"],
-            "authorized fallback resumes the bookmarked live channel"
-        );
-        assert.deepEqual(f.archives, []);
-    } finally {
-        f.close();
+    for (const resumeArchiveAfterRestart of [0, 1]) {
+        for (const mode of ["live", "vod"]) {
+            const f = fixture({
+                protectedChannel: false,
+                resumeArchiveAfterRestart,
+            });
+            try {
+                f.start();
+                f.w.__ottClassicPlayback.bookmark = () => ({
+                    channelId: 202,
+                    mode,
+                    playTime: 25,
+                    playType: -1,
+                    updatedAt: Date.now(),
+                    v: 1,
+                });
+                const resumed = [];
+                f.w.playChannel = (...args) => resumed.push(args);
+                assert.equal(
+                    f.w.restoreContinueWatch(),
+                    false,
+                    `${mode}: remote non-archive bookmark keeps its existing path`
+                );
+                assert.deepEqual(resumed, []);
+                f.w.__ottActiveProviderDriver = { id: "offline" };
+                assert.equal(f.w.restoreContinueWatch(), true);
+                assert.equal(resumed.length, 1);
+                assert.equal(resumed[0][4].channelId, "202");
+                assert.equal(resumed[0][4].position, 25);
+                assert.equal(
+                    resumed[0][4].sourceId,
+                    f.w.__ottClassicPlayback.sourceId(),
+                    "Local resume remains bound to the selected source"
+                );
+                assert.deepEqual(f.archives, []);
+            } finally {
+                f.close();
+            }
+        }
     }
-}
-{
-    const f = fixture({ archive: true, protectedChannel: false });
-    try {
-        f.start();
-        assert.equal(
-            f.w.$("#dialogbox").is(":visible"),
-            true,
-            "archive resume confirmation survives startup cleanup"
-        );
-        assert.match(
-            f.w.document.getElementById("dialogbox").textContent,
-            /Resume from archive/
-        );
-        assert.deepEqual(
-            f.played,
-            [],
-            "archive confirmation blocks live fallback until choice"
-        );
-        assert.deepEqual(
-            f.archives,
-            [],
-            "archive does not start before confirmation"
-        );
-        f.w._doKey(f.w.keys.ENTER);
-        assert.deepEqual(
-            f.archives,
-            [1700000000],
-            "archive confirmation retains its callback"
-        );
-        f.runSeek();
-        assert.deepEqual(
-            f.seeks,
-            [25],
-            "normal unprotected archive retains the saved position"
-        );
-        assert.deepEqual(f.played, []);
-    } finally {
-        f.close();
+    for (const changedBookmark of [
+        { updatedAt: Date.now() - 8 * 86400000 },
+        { updatedAt: Date.now() + 600000 },
+        { channelId: 303 },
+        { playType: -1 },
+    ]) {
+        const f = fixture({
+            protectedChannel: false,
+            resumeArchiveAfterRestart: 1,
+        });
+        try {
+            f.start();
+            f.w.__ottClassicPlayback.bookmark = () => ({
+                channelId: 202,
+                mode: "archive",
+                playTime: 25,
+                playType: 1700000000,
+                updatedAt: Date.now(),
+                v: 1,
+                ...changedBookmark,
+            });
+            assert.equal(
+                f.w.restoreContinueWatch(),
+                false,
+                "Invalid archive cannot auto-resume"
+            );
+            assert.deepEqual(f.archives, []);
+            assert.equal(f.pendingTimers(500), 0);
+        } finally {
+            f.close();
+        }
     }
-}
-console.log(
-    `PASS parental startup (${bundle ? "classic bundle" : "source"}): visible one-shot PIN, guarded live/archive resume, cancel/wrong PIN, normal startup, and archive confirmation`
-);
+    console.log(
+        `PASS parental startup (${bundle ? "classic bundle" : "source"}): visible one-shot PIN, guarded live/archive resume, cancel/wrong PIN, normal startup, and opt-in archive resume`
+    );
+})().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

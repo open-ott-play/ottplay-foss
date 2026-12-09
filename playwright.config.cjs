@@ -1,4 +1,4 @@
-const { defineConfig } = require("@playwright/test");
+const { defineConfig } = require("./tests/helpers/browser-test.cjs");
 
 const port = Number(process.env.OTTP_DEVICE_TEST_PORT || 4179);
 
@@ -16,7 +16,31 @@ module.exports = defineConfig({
     ],
     retries: 0,
     testDir: "./tests/browser",
-    testMatch: "device-detection.spec.cjs",
+    testMatch: [
+        "device-detection.spec.cjs",
+        "media-runtime.spec.cjs",
+        "media-companion.spec.cjs",
+        "torznab-provider-settings.spec.cjs",
+        "playback-runtime.spec.cjs",
+        "plex-provider.spec.cjs",
+        "media-channel-playlists.spec.cjs",
+        "vportal-provider.spec.cjs",
+        "strict-kiosk.spec.cjs",
+        "stalker-profiles.spec.cjs",
+        "pc2-playback.spec.cjs",
+        "pc-random.spec.cjs",
+        "window-controls.spec.cjs",
+        "remote-diagnostics.spec.cjs",
+        "remote-screenshot.spec.cjs",
+        "remote-notifications.spec.cjs",
+        "notification-persistence.spec.cjs",
+        "home-focus.spec.cjs",
+        "remote-plex.spec.cjs",
+        "remote-favorites.spec.cjs",
+        "global-favorites-mixed.spec.cjs",
+        "remote-doctor.spec.cjs",
+        "standby-native.spec.cjs",
+    ],
     timeout: 30000,
     use: {
         baseURL: "http://127.0.0.1:" + port,

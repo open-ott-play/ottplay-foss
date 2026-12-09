@@ -4,7 +4,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const ts = require("typescript");
+const { JSDOM } = require("jsdom");
+const { settingsSource } = require("./helpers/settings-source-fixture.cjs");
+const { localizationRuntime } = require("./helpers/localization-runtime.cjs");
+const localizationCode = localizationRuntime();
 const root = path.resolve(__dirname, "..");
+const selectorDocument = new JSDOM("").window.document;
 
 function sourceFunctions(file, names) {
     const source = fs.readFileSync(path.join(root, file), "utf8");
@@ -38,8 +43,28 @@ function fixture() {
     const calls = [];
     const stored = {};
     const timers = [];
-    const element = (id) =>
-        (elements[id] ||= { innerHTML: "", style: {}, textContent: "" });
+    function element(id) {
+        if (!elements[id]) {
+            const classes = new Set();
+            elements[id] = {
+                classList: {
+                    add(...names) {
+                        names.forEach((name) => classes.add(name));
+                    },
+                    contains(name) {
+                        return classes.has(name);
+                    },
+                    remove(...names) {
+                        names.forEach((name) => classes.delete(name));
+                    },
+                },
+                innerHTML: "",
+                style: {},
+                textContent: "",
+            };
+        }
+        return elements[id];
+    }
     function $(selector) {
         const el = typeof selector === "string" ? element(selector) : selector;
         return {
@@ -82,11 +107,11 @@ function fixture() {
         _: (text) => text,
         _prog100: { name: "Live" },
         $,
-        btnDiv: (key, icon, text) => text,
         calls,
         catIndex: 0,
         cats: { All: [1] },
         catsArray: ["All"],
+        channelNumberElement: selectorDocument.createElement("div"),
         clearTimeout() {},
         closeList() {
             calls.push(["close"]);
@@ -100,16 +125,20 @@ function fixture() {
         curColorB: "black",
         curList: [1],
         Date,
-        document: { getElementById: (id) => element(`#${id}`) },
+        document: {
+            createElement: (tag) => selectorDocument.createElement(tag),
+            getElementById: (id) => element(`#${id}`),
+        },
         elements,
         encodeURIComponent,
         enterPinAndSetAccess(next) {
             calls.push(["pin"]);
             c.unlock = next;
         },
-        getHeightK: () => 1,
+        formatSeekOffset: String,
         getThumbnail: () => "",
-        getWidthK: () => 1,
+        getViewportHeightScale: () => 1,
+        getViewportWidthScale: () => 1,
         infoBox(text) {
             calls.push(["message", text]);
         },
@@ -120,6 +149,7 @@ function fixture() {
         isFinite,
         JSON,
         keys: {
+            BLUE: 406,
             DOWN: 40,
             ENTER: 13,
             EXIT: 27,
@@ -128,8 +158,11 @@ function fixture() {
             LEFT: 37,
             N0: 48,
             N2: 50,
+            N5: 53,
             N8: 56,
+            N9: 57,
             NEXT: 35,
+            PLAY: 415,
             PRECH: 191,
             PREV: 36,
             RED: 403,
@@ -142,6 +175,7 @@ function fixture() {
         },
         listArray: [],
         listDataArray: [],
+        listElement: element("#list_window"),
         Math,
         medFavorites: [],
         medHistory: [],
@@ -153,7 +187,6 @@ function fixture() {
         mediaSelects: [],
         mediaUrls: null,
         Number,
-        numprogElement: element("#numprog"),
         parentAccess: false,
         parentPIN: "1234",
         playTime: 0,
@@ -163,8 +196,10 @@ function fixture() {
         },
         prevArr: [],
         primaryIndex: 0,
+        providerGetItem: (key) => stored[key] ?? null,
         providerSetItem: (key, value) => (stored[key] = value),
         refreshAudioBadge() {},
+        renderButtonHint: (key, icon, text) => text,
         sArrowFun: 0,
         selIndex: 0,
         setInterval: (fn) => (timers.push(fn), timers.length),
@@ -194,6 +229,8 @@ function fixture() {
         stbIsPlaying: () => false,
         stbPlay(url) {
             calls.push(["play", url]);
+            // This synchronous adapter fixture represents an already started backend.
+            c.__ottClassicPlayback.command({ type: "playing" });
         },
         stbSetItem: (key, value) => (stored[key] = value),
         stbSetPosTime(value) {
@@ -202,13 +239,28 @@ function fixture() {
         stbStop() {
             calls.push(["stop"]);
         },
-        step2text: String,
         stored,
         timers,
         video: null,
     };
     c.window = c;
     const context = vm.createContext(c);
+    vm.runInContext(localizationCode, context);
+    const initialPreferences = Object.fromEntries(
+        Object.entries(c).filter(
+            ([key]) => /^s[A-Z]/.test(key) || key === "parentPIN"
+        )
+    );
+    c.storage = {
+        del: (key) => delete stored[key],
+        get: (key) => stored[key] ?? null,
+        set: (key, value) => (stored[key] = String(value)),
+        setI: (key, value) => (stored[key] = String(value)),
+    };
+    require("./helpers/pin-runtime.cjs")(context);
+    vm.runInContext(settingsSource(), context);
+    Object.assign(c, initialPreferences);
+    c.OttPlayCore = require("./helpers/shared-core-runtime.cjs")(context);
     vm.runInContext(
         sourceFunctions("src/utils/helpers.ts", [
             "metadataText",
@@ -216,6 +268,7 @@ function fixture() {
             "metadataCssUrl",
             "metadataHtml",
             "hasTmdbService",
+            "formatTwoDigits",
         ]) +
             sourceFunctions("src/channels/index.ts", [
                 "rememberMediaView",
@@ -230,17 +283,34 @@ function fixture() {
                 "searchMedia",
                 "setCurrent",
             ]) +
+            sourceFunctions("src/core/index.ts", [
+                "updateCoreVideoInfo",
+                "coreCall",
+                "coreField",
+            ]) +
+            sourceFunctions("src/utils/helpers.ts", ["virtualTimeshiftProg"]) +
             sourceFunctions("src/ui/index.ts", [
+                "setInfoInteraction",
+                "mediaPlaybackControls",
+                "updateMediaPlaybackControls",
                 "showMediaList1",
                 "mediaList",
                 "showSelectBox",
                 "updateMediaInfo",
+                "finiteProgrammeClock",
+                "updateChannelInfo",
                 "initBackgroundIntervals",
                 "_t2",
             ]) +
-            sourceFunctions("src/index.ts", ["_playMedia"]),
+            sourceFunctions("src/index.ts", [
+                "stopSourcePlayback",
+                "_playMedia",
+                "_playChannel",
+            ]),
         context
     );
+    c.__ottRenderMedia = c.showMediaList1;
+    c.__ottUpdateMediaControls = c.updateMediaPlaybackControls;
     c.playMedia = c._playMedia;
     const catalogs = {
         "": [
@@ -259,6 +329,7 @@ function fixture() {
         ],
         "catalog.xml": [{ stream_url: "nested.mp4", title: "Nested movie" }],
     };
+    c.catalogs = catalogs;
     c.getMediaArray = function (url, done) {
         assert.equal(
             typeof url,
@@ -274,369 +345,950 @@ function fixture() {
         c.mediaRecords = (catalogs[url] || []).map((item) => ({ ...item }));
         done(); // Real providers mutate mediaRecords and do not pass an array to the callback.
     };
+    c.documentState = () =>
+        JSON.parse(
+            stored["mediaJournal.v1:" + c.__ottMedia.sourceId()] || "null"
+        );
     return c;
 }
 
-// First open -> provider callback -> nested folder -> Back -> local history/favorites.
-{
-    const c = fixture();
-    c.mediaList(null);
-    assert.deepEqual(Array.from(c.mediaUrls), [""]);
-    assert.equal(c.listArray[1].title, "Folder");
-    assert(c.listArray.some((item) => item.playlist_url === -1));
-    assert(c.listArray.some((item) => item.playlist_url === -2));
-    assert.strictEqual(c.listDataArray, c.listArray);
-    c.selectMedia(1);
-    assert.equal(c.listArray[0].title, "Nested movie");
-    c.mediaKeyHandler(c.keys.GREEN);
-    assert.equal(JSON.parse(c.stored.medFavorites)[0].stream_url, "nested.mp4");
-    c.mediaKeyHandler(c.keys.RETURN);
-    assert.equal(
-        c.selIndex,
-        1,
-        "Returning to parent restores its selected row"
-    );
-    c.medHistory.push({
-        current: 125,
-        stream_url: "watched.mp4",
-        title: "Watched",
-    });
-    let fetched = c.calls.filter((call) => call[0] === "fetch").length;
-    c.selectMedia(c.listArray.findIndex((item) => item.playlist_url === -1));
-    assert.strictEqual(c.listArray, c.medHistory);
-    assert.equal(c.calls.filter((call) => call[0] === "fetch").length, fetched);
-    c.mediaKeyHandler(c.keys.RETURN);
-    fetched = c.calls.filter((call) => call[0] === "fetch").length;
-    c.selectMedia(c.listArray.findIndex((item) => item.playlist_url === -2));
-    assert.strictEqual(c.listArray, c.medFavorites);
-    c.mediaKeyHandler(c.keys.GREEN);
-    assert.equal(c.listArray.length, 0);
-    assert.equal(c.selIndex, 0);
-    assert.equal(c.stored.medFavorites, "[]");
-    assert.equal(c.calls.filter((call) => call[0] === "fetch").length, fetched);
-    c.mediaKeyHandler(c.keys.RETURN); // Empty list still supports Back.
-    assert.equal(c.listArray[1].title, "Folder");
-    c.selIndex = 3;
-    c.selectMedia();
-    assert.equal(c.listArray[0].title, "Submovie");
-    c.mediaKeyHandler(c.keys.RETURN);
-    assert.equal(c.listArray[3].title, "Submenu");
-    assert.equal(c.selIndex, 3);
-}
+module.exports = { fixture, sourceFunctions };
 
-// Search accepts special characters; adult playback waits until PIN access is granted.
-{
-    const c = fixture();
-    c.mediaList(null);
-    c.selectMedia(2);
-    assert.equal(c.calls.at(-1)[0], "edit");
-    c.editvar = "a & b";
-    c.setEdit();
-    assert(
-        c.calls.some(
-            (call) =>
-                call[0] === "fetch" &&
-                call[1] === "search.xml?sort=name&search=a%20%26%20b"
-        )
-    );
-    c.listArray = [{ adult: "1", stream_url: "locked.mp4", title: "Locked" }];
-    c.selectMedia(0);
-    assert.equal(c.calls.at(-1)[0], "pin");
-    assert(!c.calls.some((call) => call[0] === "play"));
-    c.parentAccess = true;
-    c.unlock();
-    assert(
-        c.calls.some((call) => call[0] === "play" && call[1] === "locked.mp4")
-    );
-    assert.equal(
-        c.getMediaDescr({ description: () => "Lazy description" }),
-        "Lazy description"
-    );
-}
-
-// The real M3U provider mutates global records before calling done: reject stale completions.
-{
-    const c = fixture();
-    const pending = [];
-    c.host = "";
-    c.$.ajax = (request) => pending.push(request);
-    vm.runInContext(
-        sourceFunctions("prov/m3u/prov.js", ["getMediaArrayXML"]) +
-            sourceFunctions("src/ui/index.ts", ["closeList"]),
-        c
-    );
-    c.listElement = null;
-    c.getMediaArray = (url, done) =>
-        c.getMediaArrayXML(url || "root.json", done);
-    function complete(index, title, rows) {
-        pending[index].success(JSON.stringify({ channels: rows, title }));
-        pending[index].complete();
+if (require.main === module) {
+    // Actual UI callers must honor preview admission before starting a decoder.
+    for (const kind of ["channel", "media"]) {
+        for (const admission of ["allow", "refuse", "replace"]) {
+            const c = fixture();
+            c.p_pref = "offline";
+            c.channels = {
+                1: { channel_name: "Chosen", rec: 0 },
+                2: { channel_name: "Replacement", rec: 0 },
+            };
+            c.cats.All = [1, 2];
+            c.getChannelUrl = (id) => "channel-" + id + ".mp4";
+            c.ifParentalAccessChId = () => false;
+            c.checkMedia = () => {};
+            let commits = 0;
+            c.__ottActiveProviderDriver = {
+                commitStartupPreview() {
+                    commits++;
+                    if (admission === "replace") {
+                        c.__ottActiveProviderDriver = { id: "offline" };
+                        c._playChannel(0, 1);
+                    }
+                    return admission !== "refuse";
+                },
+                id: "offline",
+            };
+            if (kind === "channel") c._playChannel(0, 0);
+            else
+                c._playMedia({
+                    id: "chosen",
+                    stream_url: "chosen.mp4",
+                    title: "Chosen",
+                });
+            assert.equal(
+                commits,
+                1,
+                "initial preview dispatch is admitted only once"
+            );
+            const plays = c.calls.filter((row) => row[0] === "play");
+            if (admission === "refuse") assert.equal(plays.length, 0);
+            else if (admission === "replace")
+                assert.deepEqual(plays, [["play", "channel-2.mp4"]]);
+            else assert.equal(plays.length, 1);
+        }
     }
-    const folders = [{ playlist_url: "folder.json", title: "Folder" }];
-    c.mediaList(null);
-    complete(0, "Root", folders);
-    c.selectMedia(0);
-    c.mediaKeyHandler(c.keys.RETURN); // Back reloads the root while the child is pending.
-    complete(2, "New root", folders);
-    const renderCount = c.calls.filter((call) => call[0] === "render").length;
-    complete(1, "Stale folder", [{ stream_url: "old.mp4", title: "Old" }]);
-    assert.equal(c.listArray[0].title, "Folder");
-    assert.strictEqual(c.mediaRecords, c.listArray);
-    assert.equal(c.mediaName, "New root");
-    assert.equal(
-        c.calls.filter((call) => call[0] === "render").length,
-        renderCount
+    console.log(
+        "PASS actual UI replacement admission rejects failed promotion and synchronous replacement"
     );
-
-    c.selectMedia(0);
-    c.closeList();
-    complete(3, "Closed folder", [
-        { stream_url: "closed.mp4", title: "Closed" },
-    ]);
-    assert.equal(c.isListVisible, false);
-    assert.equal(
-        c.mediaUrls,
-        null,
-        "Reopening a cancelled load must restart from a valid root"
-    );
-    assert.equal(c.mediaRecords.length, 0);
-    assert.equal(
-        c.calls.filter((call) => call[0] === "render").length,
-        renderCount
-    );
-
-    c.mediaList(null);
-    c.cancelMediaLoad(); // loadProv cancels before replacing the provider globals.
-    c.getMediaArray = (_target, done) => {
-        c.mediaRecords = [{ stream_url: "new.mp4", title: "New provider" }];
-        done();
-    };
-    c.mediaList(null);
-    complete(4, "Old provider", [
-        { stream_url: "wrong.mp4", title: "Wrong provider" },
-    ]);
-    assert.equal(c.listArray[0].title, "New provider");
-    assert.strictEqual(c.mediaRecords, c.listArray);
-}
-
-// A PIN result is valid only for the item/list that requested it.
-{
-    const c = fixture();
-    c.listArray = [{ adult: 1, stream_url: "locked.mp4", title: "Locked" }];
-    c.selectMedia(0);
-    c.listArray = [{ stream_url: "other.mp4", title: "Other" }];
-    c.parentAccess = true;
-    c.unlock();
-    assert(!c.calls.some((call) => call[0] === "play"));
-}
-
-// Third-party providers without isCurrent still get a guarded legacy completion callback.
-{
-    const c = fixture();
-    const pending = [];
-    c.getMediaArray = (_url, done) =>
-        pending.push((title) => {
-            c.mediaName = title;
-            c.mediaRecords = [{ stream_url: title + ".mp4", title }];
-            done();
+    // Generated labels retain provenance across cached frames and serialized journals.
+    // Provider/user titles that happen to equal a translation remain literal.
+    {
+        const c = fixture(),
+            dictionaries = {};
+        for (const locale of ["russian", "english"])
+            vm.runInNewContext(
+                fs.readFileSync(
+                    path.join(root, "locales", locale + ".js"),
+                    "utf8"
+                ),
+                (dictionaries[locale] = {})
+            );
+        const language = (host, locale) => {
+            host._ = (key) => dictionaries[locale].keyStrings[key] || key;
+        };
+        language(c, "russian");
+        const title = c._("Untitled");
+        const description =
+            "<table><h2><center>" + title + "</center></h2></table>";
+        const generated = {
+            __ottMediaLabel: { heading: true, key: "Untitled", value: title },
+            description,
+            stream_url: "unnamed.mp4",
+            title,
+        };
+        c.catalogs[""] = [
+            generated,
+            { stream_url: "explicit.mp4", title },
+            {
+                __ottMediaLabel: generated.__ottMediaLabel,
+                description: "User description",
+                stream_url: "edited.mp4",
+                title: "My chosen title",
+            },
+            {
+                __ottMediaLabel: {
+                    key: "Untitled folder",
+                    value: c._("Untitled folder"),
+                },
+                playlist_url: "unnamed-folder",
+                title: c._("Untitled folder"),
+            },
+        ];
+        c.catalogs["unnamed-folder"] = [
+            { stream_url: "child.mp4", title: "Child" },
+        ];
+        const provider = c.getMediaArray,
+            rootTitle = c._("Media Library");
+        c.getMediaArray = (url, done) => {
+            c.mediaName =
+                url === "unnamed-folder" ? c.catalogs[""][3].title : rootTitle;
+            provider(url, done);
+        };
+        c.mediaList(null);
+        const identity = c.__ottMedia.snapshot().frame.items[0].ref.itemId;
+        c.__ottMedia.favorite(c.listArray[0]);
+        const saved = c.documentState().favorites[0].payload;
+        assert.equal(saved.__ottMediaLabel.key, "Untitled");
+        const requests = c.calls.filter((call) => call[0] === "fetch").length;
+        language(c, "english");
+        c.mediaList(null);
+        assert.equal(
+            c.calls.filter((call) => call[0] === "fetch").length,
+            requests
+        );
+        assert.equal(
+            c.__ottMedia.snapshot().frame.items[0].ref.itemId,
+            identity
+        );
+        assert(c.getListItemFn(c.listArray[0], 0).includes("Untitled"));
+        assert(c.getMediaDescr(c.listArray[0]).includes("Untitled"));
+        assert(!c.getMediaDescr(c.listArray[0]).includes(title));
+        assert.equal(c.__ottMedia.title(c.listArray[1]), title);
+        assert.equal(c.__ottMedia.title(c.listArray[2]), "My chosen title");
+        assert.equal(c.getMediaDescr(c.listArray[2]), "User description");
+        const malformed = {
+            __ottMediaLabel: { heading: true, key: "Untitled", value: 42 },
+            description: "User description",
+            title: 42,
+        };
+        assert.equal(c.__ottMedia.title(malformed), "42");
+        assert.equal(c.getMediaDescr(malformed), "User description");
+        assert.equal(c.__ottMedia.description(generated, 42), 42);
+        for (const route of ["history", "favorites"])
+            assert.equal(
+                c.__ottMedia.title(
+                    c.listArray.find((item) => item.__ottMediaRoute === route)
+                ),
+                c._(
+                    route === "history"
+                        ? "History of watched movies"
+                        : "Favorites"
+                )
+            );
+        assert.equal(c.__ottMedia.title(c.listArray.at(-1)), "Filter: ");
+        c.selectMedia(3);
+        assert.equal(c.mediaName, "Untitled folder");
+        language(c, "russian");
+        c.mediaList(null);
+        assert.equal(c.mediaName, c._("Untitled folder"));
+        c.mediaKeyHandler(c.keys.RETURN);
+        c.__ottMedia.filter();
+        c.editvar = c._("Untitled");
+        c.setEdit();
+        assert.equal(c.listArray.filter((item) => item.stream_url).length, 2);
+        language(c, "english");
+        c.__ottMedia.filter();
+        c.editvar = "Untitled";
+        c.setEdit();
+        assert.deepEqual(
+            Array.from(
+                c.listArray.filter((item) => item.stream_url),
+                (item) => item.stream_url
+            ),
+            ["unnamed.mp4"]
+        );
+        c._playMedia(c.listArray[0]);
+        assert.equal(c.elements["#channel_name"].textContent, rootTitle);
+        assert.equal(c.elements["#programm_name"].textContent, "Untitled");
+        assert.equal(
+            c.documentState().history[0].payload.__ottMediaLabel.key,
+            "Untitled"
+        );
+        // A backup/restore-style JSON round trip retains provenance, without rewriting its source text.
+        const restored = fixture();
+        Object.assign(restored.stored, JSON.parse(JSON.stringify(c.stored)));
+        language(restored, "english");
+        restored.mediaList(-1);
+        assert.equal(
+            restored.__ottMedia.title(restored.listArray[0]),
+            "Untitled"
+        );
+        assert.equal(restored.listArray[0].title, title);
+        restored._playMedia(restored.listArray[0]);
+        assert.equal(restored.elements["#channel_name"].textContent, rootTitle);
+        assert.equal(
+            restored.elements["#programm_name"].textContent,
+            "Untitled"
+        );
+        assert.equal(restored.documentState().history[0].payload.title, title);
+        // Newly loaded generated rows share an identity across UI languages.
+        const reload = fixture();
+        reload.catalogs[""] = [
+            {
+                ...generated,
+                __ottMediaLabel: { key: "Untitled", value: "Untitled" },
+                description:
+                    "<table><h2><center>Untitled</center></h2></table>",
+                title: "Untitled",
+            },
+        ];
+        reload.mediaList(null);
+        assert.equal(
+            reload.__ottMedia.snapshot().frame.items[0].ref.itemId,
+            identity
+        );
+    }
+    // Startup resumes begin at the exact saved position, without the manual
+    // minute rounding or confirmation, even while the decoder is loading.
+    {
+        const c = fixture();
+        const prepare = c.__ottMedia.prepare;
+        c.__ottMedia.prepare = (item, url) => ({
+            ...prepare(item, url),
+            resume: 12.375,
+            resumeStartup: true,
         });
-    c.mediaList(null);
-    c.mediaUrls = null;
-    c.mediaList(null);
-    pending[1]("New");
-    pending[0]("Old");
-    assert.equal(c.listArray[0].title, "New");
-    assert.strictEqual(c.mediaRecords, c.listArray);
-    assert.equal(c.mediaName, "New");
-}
+        c.stbPlay = (url, position) => {
+            assert.equal(url, "startup.mp4");
+            assert.equal(position, 12.375);
+            assert.equal(c.__ottClassicPlayback.snapshot().position, 12.375);
+            assert.equal(c.documentState().history[0].position, 12.375);
+            assert.equal(c.__ottClassicPlayback.snapshot().phase, "loading");
+        };
+        c._playMedia(
+            { id: 73, stream_url: "startup.mp4", title: "Saved" },
+            true
+        );
+        assert(!c.calls.some((call) => call[0] === "confirm"));
+        vm.runInContext(sourceFunctions("src/index.ts", ["body_onUnload"]), c);
+        c.body_onUnload();
+        assert.equal(
+            c.documentState().history[0].position,
+            12.375,
+            "Closing during decoder startup retains the resume position"
+        );
+    }
+    // Tauri's explicit Exit command checkpoints synchronously before Rust
+    // terminates the process, which need not dispatch browser unload events.
+    {
+        const c = fixture();
+        c._playMedia({ id: 74, stream_url: "exit.mp4", title: "Closing" });
+        c.stbGetPosTime = () => 184.875;
+        vm.runInContext(sourceFunctions("src/index.ts", ["body_onUnload"]), c);
+        const source = fs.readFileSync(path.join(root, "src/index.ts"), "utf8");
+        const ast = ts.createSourceFile(
+            "index.ts",
+            source,
+            ts.ScriptTarget.Latest,
+            true
+        );
+        const block = ast.statements.find(
+            (node) =>
+                ts.isIfStatement(node) &&
+                node.getText(ast).includes("window.stbExit = function") &&
+                node.getText(ast).includes('"exit_app"')
+        );
+        assert(block);
+        let exits = 0;
+        c.__TAURI__ = {};
+        c.tauriInvoke = (command) => {
+            assert.equal(command, "exit_app");
+            assert.equal(c.documentState().history[0].position, 184.875);
+            exits++;
+            return { catch() {} };
+        };
+        vm.runInContext(
+            ts.transpileModule(block.getText(ast), {
+                compilerOptions: { target: ts.ScriptTarget.ES5 },
+            }).outputText,
+            c
+        );
+        c.stbExit();
+        assert.equal(exits, 1);
+    }
+    // Playback controls remain separate from selectable metadata rows.
+    {
+        const c = fixture();
+        c.mediaList(null);
+        let shuffled = 0;
+        let toggled = 0;
+        let repeated = 0;
+        c.__ottMedia.shufflePlay = () => shuffled++;
+        c.__ottMedia.toggleShuffle = () => toggled++;
+        c.__ottMedia.cycleRepeat = () => repeated++;
+        assert.equal(c.mediaKeyHandler(c.keys.N5), true);
+        assert.equal(c.mediaKeyHandler(c.keys.PLAY), true);
+        assert.equal(c.mediaKeyHandler(c.keys.N9), true);
+        assert.equal(shuffled, 1);
+        assert.equal(toggled, 1);
+        assert.equal(repeated, 1);
+        const view = c.__ottMedia.snapshot();
+        view.canShuffle = true;
+        view.canRepeat = true;
+        view.repeat = "one";
+        c.showMediaList1(view);
+        c.detailListActionFn();
+        assert(c.elements["#listDetail"].innerHTML.includes("Shuffle: Off"));
+        assert(c.elements["#listDetail"].innerHTML.includes("Repeat: One"));
+        assert(c.getListItemFn({ title: "" }, 0).includes("Untitled"));
+        view.canShuffle = false;
+        c.showMediaList1(view);
+        c.detailListActionFn();
+        assert(!c.elements["#listDetail"].innerHTML.includes("Shuffle: Off"));
+        assert(c.elements["#listDetail"].innerHTML.includes("Repeat: One"));
+    }
+    // Detail debounce must retain toolbar focus and never restore obsolete modes.
+    {
+        const c = fixture();
+        const dom = new JSDOM(
+            '<div id="listDetail"></div><div id="listCaption"></div><div id="listPodval"></div>'
+        );
+        c.document = dom.window.document;
+        vm.runInContext(
+            sourceFunctions("src/utils/helpers.ts", ["virtualTimeshiftProg"]) +
+                sourceFunctions("src/ui/index.ts", ["renderButtonHint"]),
+            c
+        );
+        const port = c.__ottClassicScreenPort;
+        let renders = 0;
+        c.showPage = () => {
+            renders++;
+            port.commitList();
+        };
+        c.mediaList(null);
+        const detail = c.document.getElementById("listDetail");
+        const controls = detail.firstChild;
+        const repeat = c.document.getElementById("mediaRepeatControl");
+        repeat.focus();
+        c.detailListActionFn();
+        assert.equal(c.document.activeElement, repeat);
+        assert.equal(detail.firstChild, controls);
+        const owner = port.listOwner();
+        const before = renders;
+        c.__ottMedia.cycleRepeat();
+        assert.equal(
+            renders,
+            before,
+            "A mode change does not replace the list"
+        );
+        assert.equal(port.listOwner(), owner);
+        assert.equal(c.document.activeElement.id, "mediaRepeatControl");
+        assert.equal(
+            c.document.activeElement.getAttribute("data-state"),
+            "one"
+        );
+        const view = c.__ottMedia.snapshot();
+        view.shuffle = "loading";
+        c.showMediaList1(view);
+        const lateDetail = c.detailListActionFn;
+        const overlay = port.openOverlay("editor", () => {});
+        const projection = c.listArray;
+        const editorRenders = renders;
+        c.updateMediaPlaybackControls({ repeat: "one", shuffle: "off" });
+        lateDetail();
+        assert.equal(renders, editorRenders);
+        assert.equal(c.listArray, projection);
+        assert(overlay.active() && overlay.foreground());
+        assert.equal(
+            c.document
+                .getElementById("mediaShuffleControl")
+                .getAttribute("data-state"),
+            "off",
+            "An old details closure cannot restore Loading"
+        );
+        port.close("editor");
+        assert.equal(
+            c.document
+                .getElementById("mediaShuffleControl")
+                .getAttribute("aria-busy"),
+            "false",
+            "Returning from the editor exposes the settled mode immediately"
+        );
+        dom.window.close();
+    }
+    // The filter is reachable by remote shortcut and its active query stays visible.
+    {
+        const c = fixture();
+        c.mediaList(null);
+        let opened = 0;
+        c.__ottMedia.filter = () => opened++;
+        assert.equal(c.mediaKeyHandler(c.keys.BLUE), true);
+        assert.equal(opened, 1);
+        assert(c.elements["#listPodval"].innerHTML.includes("Filter"));
+        const view = c.__ottMedia.snapshot();
+        view.filter = "три кот <tag>";
+        c.showMediaList1(view);
+        assert(
+            c.elements["#listCaption"].textContent.includes(
+                "Filter: три кот <tag>"
+            ),
+            "The caption uses plain text for the active substring"
+        );
+        view.frame.route.kind = "variants";
+        view.filter = "";
+        c.showMediaList1(view);
+        assert(!c.elements["#listPodval"].innerHTML.includes("Filter"));
+        let tmdb = 0;
+        c.hasTmdbService = () => true;
+        c.TMDb = { search: () => tmdb++ };
+        c.listArray = [{ __ottMediaFilter: true, title: "Filter" }];
+        c.selIndex = 0;
+        assert.equal(c.mediaKeyHandler(c.keys.YELLOW), true);
+        assert.equal(tmdb, 0, "The filter control is not a TMDb movie query");
+        c.listArray = [{ title: "Film" }];
+        c.mediaKeyHandler(c.keys.YELLOW);
+        assert.equal(tmdb, 1);
+    }
+    // Favorites hint must hide when the filtered list is only the Filter control.
+    {
+        const c = fixture();
+        c.sFavorites = 0;
+        const filterRow = { __ottMediaFilter: true, title: "Filter" };
+        const movie = { stream_url: "m.mp4", title: "Movie" };
+        const view = {
+            filter: "nomatch",
+            frame: {
+                items: [{ payload: filterRow }],
+                route: { kind: "catalog", target: "", title: "" },
+                selected: 0,
+            },
+            frames: [{}, {}],
+            revision: 1,
+        };
+        c.showMediaList1(view);
+        assert(
+            !c.elements["#listPodval"].innerHTML.includes("Add to favorites"),
+            "Favorites hint hidden when only the Filter control remains"
+        );
+        view.frame.items = [{ payload: filterRow }, { payload: movie }];
+        c.showMediaList1(view);
+        assert(
+            c.elements["#listPodval"].innerHTML.includes("Add to favorites"),
+            "Favorites hint remains when a favoriteable media row is present"
+        );
+    }
+    // Finite media shares the default current/next programme layout on every provider.
+    for (const provider of ["offline", "plex", "vportal"]) {
+        const c = fixture();
+        c.__ottActiveProviderDriver = { id: provider };
+        c.playType = -1e11;
+        const startedAt = new Date(2026, 9, 20, 4, 11, 52).getTime() / 1000;
+        let programme = {
+            collection: "Collection <one>",
+            duration: 70,
+            nextStartedAt: startedAt + 70,
+            nextTitle: "Next & last.mkv",
+            position: 10,
+            startedAt,
+            title: "Current <file>.mp4",
+        };
+        c.__ottClassicPlayback.programme = () => programme;
+        c.updateMediaInfo();
+        assert.equal(
+            c.elements["#channel_name"].textContent,
+            "Collection <one>"
+        );
+        assert.equal(
+            c.elements["#programm_name"].textContent,
+            "Current <file>.mp4"
+        );
+        assert.equal(
+            c.elements["#programm_name2"].textContent,
+            "Current <file>.mp4"
+        );
+        assert.equal(
+            c.elements["#nprogramm_name"].textContent,
+            "Next & last.mkv"
+        );
+        assert.equal(c.elements["#begin_time"].textContent, "04:11:52");
+        assert.equal(c.elements["#nbegin_time"].textContent, "04:13:02");
+        assert.equal(c.elements["#end_time"].textContent, "+1");
+        assert.equal(c.elements["#nend_time"].textContent, "");
+        assert(
+            Math.abs(
+                parseFloat(c.elements["#progress"].style.width) - 100 / 7
+            ) < 0.0001
+        );
+        programme.position = 60; // Seek/progress must not turn start into an invented clock.
+        c.updateMediaInfo();
+        assert.equal(c.elements["#begin_time"].textContent, "04:11:52");
+        assert.equal(c.elements["#nbegin_time"].textContent, "04:13:02");
+        programme.duration = 0;
+        programme.nextStartedAt = null;
+        c.updateMediaInfo();
+        assert.equal(c.elements["#nbegin_time"].textContent, "");
+        assert.equal(
+            c.elements["#nprogramm_name"].textContent,
+            "Next & last.mkv"
+        );
+        programme.startedAt = null;
+        c.updateMediaInfo();
+        assert.equal(c.elements["#begin_time"].textContent, "");
+        programme.startedAt =
+            new Date(2026, 9, 20, 23, 59, 40).getTime() / 1000;
+        programme.duration = 70;
+        programme.nextStartedAt = programme.startedAt + 70;
+        c.updateMediaInfo();
+        assert.equal(c.elements["#begin_time"].textContent, "23:59:40");
+        assert.equal(c.elements["#nbegin_time"].textContent, "00:00:50");
+        programme.nextTitle = "";
+        programme.nextStartedAt = startedAt + 70;
+        c.updateMediaInfo();
+        assert.equal(c.elements["#nprogramm_name"].textContent, "");
+        assert.equal(c.elements["#nbegin_time"].textContent, "");
+        programme = null; // Source/selection was replaced while an old timer was queued.
+        c.updateMediaInfo();
+        for (const selector of [
+            "#channel_name",
+            "#programm_name",
+            "#programm_name2",
+            "#nprogramm_name",
+            "#begin_time",
+            "#nbegin_time",
+            "#end_time",
+        ])
+            assert.equal(c.elements[selector].textContent, "", selector);
+    }
+    // Local files become finite playback before their first channel-info paint.
+    // Only the owned file/source may supply the footer, including after EOF.
+    {
+        const c = fixture();
+        c.__ottActiveProviderDriver = { id: "offline" };
+        c.p_pref = "offline";
+        let namespace = "offline:0";
+        c.__ottOfflineProfiles = { namespace: () => namespace };
+        c.channels = {
+            1: {
+                __ottMediaCollection: "Cartoons",
+                channel_name: "First <clip>.mp4",
+                rec: 0,
+            },
+            2: {
+                __ottMediaCollection: "Cartoons",
+                channel_name: "Second clip.mkv",
+                rec: 0,
+            },
+        };
+        c.__ottChannels = {
+            capture: () => ({
+                active: () => true,
+                members: () => c.cats.All.slice(),
+            }),
+            group: () => "system:all",
+            index: (id) => (id === "system:all" ? 0 : -1),
+            select: () => true,
+        };
+        c.observeCurrentProgramme = () =>
+            assert.fail("Local files have no EPG");
+        c.getChannelUrl = () => "blob:local";
+        c.ifParentalAccessChId = () => false;
+        c.checkMedia = () => {};
+        for (const selector of [
+            "#channel_name",
+            "#programm_name",
+            "#programm_name2",
+        ])
+            c.$(selector).text("Previous channel");
+        c._playChannel(0, 0);
+        assert(c.playType < 0, "local channel is immediately finite");
+        assert.equal(c.elements["#channel_name"].textContent, "Cartoons");
+        for (const selector of ["#programm_name", "#programm_name2"])
+            assert.equal(c.elements[selector].textContent, "First <clip>.mp4");
 
-// Edem page responses keep their own offsets and cannot modify another page/view.
-{
-    const c = fixture();
-    c.host = "";
-    c._vpurl = "https://example.invalid/vportal";
-    const pending = [];
-    c.$.ajax = (request) => pending.push(request);
-    vm.runInContext(
-        sourceFunctions("prov/edem/prov.js", [
-            "addMedias2",
-            "createMedia",
-            "item2descr",
-        ]),
-        c
-    );
-    c.mediaRecords = Array.from({ length: 6 }, () => ({
-        description: () => "Loading",
-    }));
-    c.listArray = c.mediaRecords;
-    c.rememberMediaView();
-    const params = { limit: 2 };
-    c.selIndex = 0;
-    c.addMedias2(params);
-    c.selIndex = 2;
-    c.addMedias2(params);
-    assert.equal(JSON.parse(pending[0].data).offset, 0);
-    assert.equal(JSON.parse(pending[1].data).offset, 2);
-    pending[0].success({
-        items: [{ title: "First page", type: "stream", url: "first.mp4" }],
-    });
-    pending[0].complete();
-    assert.equal(
-        c.mediaRecords.length,
-        6,
-        "A different pending page must not be truncated"
-    );
-    pending[1].success({
-        items: [{ title: "Second page", type: "stream", url: "second.mp4" }],
-    });
-    pending[1].complete();
-    assert.equal(c.mediaRecords[0].title, "First page");
-    assert.equal(c.mediaRecords[2].title, "Second page");
-    c.selIndex = 4;
-    c.addMedias2(params);
-    c.cancelMediaLoad();
-    const renders = c.calls.filter((call) => call[0] === "render").length;
-    pending[2].success({
-        items: [{ title: "Closed page", type: "stream", url: "closed.mp4" }],
-    });
-    pending[2].complete();
-    assert.equal(c.mediaRecords[4].title, undefined);
-    assert.equal(
-        c.calls.filter((call) => call[0] === "render").length,
-        renders
-    );
-}
+        c.cats.All = [1, 2];
+        c._playChannel(0, 1);
+        c.updateChannelInfo(1); // Delayed paint for the old file.
+        assert.equal(
+            c.elements["#programm_name"].textContent,
+            "Second clip.mkv"
+        );
+        c.__ottClassicPlayback.command({ type: "stop" });
+        c.updateChannelInfo(2);
+        assert.equal(
+            c.elements["#programm_name"].textContent,
+            "Second clip.mkv"
+        );
 
-// Submitting an old provider's search dialog must not send its URL to a new provider.
-{
-    const c = fixture();
-    c.mediaList(null);
-    c.selectMedia(2);
-    let fetched = false;
-    c.getMediaArray = () => {
-        fetched = true;
-    };
-    c.editvar = "movie";
-    const selections = Array.from(c.mediaSelects);
-    c.setEdit();
-    assert.equal(fetched, false);
-    assert.deepEqual(Array.from(c.mediaSelects), selections);
-}
+        // A new local profile may reuse the same channel ID before its load completes.
+        namespace = "offline:1";
+        c.elements["#programm_name"].textContent = "New profile pending";
+        c.updateChannelInfo(2);
+        assert.equal(c.elements["#programm_name"].textContent, "");
+        c.channels[2].channel_name = "Other profile.mp4";
+        c._playChannel(0, 1);
+        assert.equal(
+            c.elements["#programm_name"].textContent,
+            "Other profile.mp4"
+        );
 
-// Resolve lazy stream URLs before matching/persisting history; stale resume prompts cannot seek a new movie.
-{
-    const c = fixture();
-    c.medHistory = [
-        { current: 125, stream_url: "resume.mp4", title: "Resume" },
-    ];
-    let resolves = 0;
-    c._playMedia({
-        stream_url: () => {
-            resolves++;
-            return "resume.mp4";
-        },
-        title: "Lazy",
-    });
-    assert.equal(resolves, 1);
-    assert.equal(c.medHistory.length, 1);
-    assert.equal(JSON.parse(c.stored.medHistory)[0].stream_url, "resume.mp4");
-    assert.equal(typeof c.confirm, "function");
-    const previousConfirmation = c.confirm;
-    c._playMedia({ stream_url: "other.mp4", title: "Other" });
-    previousConfirmation();
-    assert(!c.calls.some((call) => call[0] === "seek"));
-}
+        // A new provider may also reuse a numeric ID while its old callback remains queued.
+        c.p_pref = "m3u";
+        c.__ottActiveProviderDriver = { id: "m3u" };
+        c.elements["#programm_name"].textContent = "New source";
+        c.updateChannelInfo(2);
+        assert.equal(c.elements["#programm_name"].textContent, "New source");
+    }
+    // An outstanding TV guide callback must not overwrite the playing movie's OSD.
+    {
+        const c = fixture();
+        let guideReady;
+        c.channels = {
+            1: {
+                channel_name: "Previous TV",
+                logo: "https://example.invalid/tv.png",
+            },
+        };
+        c.observeCurrentProgramme = (_id, callback) => {
+            guideReady = callback;
+            return false;
+        };
+        c.updateChannelInfo(1);
+        assert.equal(c.elements["#channel_name"].textContent, "Previous TV");
+        c._playMedia({
+            id: 8,
+            logo_30x30: "https://example.invalid/movie.png",
+            stream_url: "movie.mp4",
+            title: "Selected movie",
+        });
+        c.__ottClassicPlayback.command({
+            duration: 600,
+            position: 125.9,
+            type: "position",
+        });
+        c.updateMediaInfo();
+        const movieInfo = JSON.stringify(c.elements);
+        guideReady(1);
+        assert.equal(JSON.stringify(c.elements), movieInfo);
+        assert.equal(c.elements["#channel_name"].textContent, "");
+        assert.equal(
+            c.elements["#programm_name"].textContent,
+            "Selected movie"
+        );
+        assert.match(
+            c.elements["#begin_time"].textContent,
+            /^\d{2}:\d{2}:\d{2}$/
+        );
+        assert.equal(c.elements["#end_time"].textContent, "+8");
 
-// Edem lazy descriptions fetch pages: one Info action must trigger only one request.
-{
-    const c = fixture();
-    c.saveCPD = () => {};
-    c.listCaptionElement = null;
-    c.listPodvalElement = null;
-    c.host = "";
-    c._vpurl = "https://example.invalid/vportal";
-    let requests = 0;
-    c.$.ajax = () => requests++;
-    vm.runInContext(
-        sourceFunctions("prov/edem/prov.js", ["addMedias2"]) +
-            sourceFunctions("src/ui/index.ts", ["infoMedia"]),
-        c
-    );
-    c.listArray = [
-        {
-            description: () => c.addMedias2({ limit: 300 }),
-            title: "Loading movie",
-        },
-    ];
-    c.infoMedia();
-    assert.equal(
-        requests,
-        1,
-        "Info must evaluate the provider description once"
-    );
-    assert.equal(
-        c.elements["#listAbout"].innerHTML,
-        '<div id="_prd">Download! Wait ...</div>'
+        // Changing mode before rendering restores the previous channel on return.
+        c.ifParentalAccessChId = () => false;
+        c.getChannelUrl = () => "live.m3u8";
+        c.checkMedia = () => {};
+        c._playChannel(0, 0);
+        assert.equal(c.playType, 0);
+        assert.equal(c.elements["#channel_name"].textContent, "Previous TV");
+        assert.equal(
+            c.elements["#picon"].style.backgroundImage,
+            'url("https://example.invalid/tv.png")'
+        );
+        assert.equal(c.elements["#channel_number"].innerHTML, "1");
+    }
+    // Root, folder, owned Back, local favorites/history, inline submenu.
+    {
+        const c = fixture();
+        c.mediaList(null);
+        assert.equal(c.listArray[1].title, "Folder");
+        assert(c.listArray.some((item) => item.__ottMediaRoute === "history"));
+        c.selectMedia(1);
+        assert.equal(c.listArray[0].title, "Nested movie");
+        c.mediaKeyHandler(c.keys.GREEN);
+        assert.equal(
+            c.documentState().favorites[0].payload.stream_url,
+            "nested.mp4"
+        );
+        const fetched = c.calls.filter((call) => call[0] === "fetch").length;
+        c.mediaKeyHandler(c.keys.RETURN);
+        assert.equal(c.selIndex, 1);
+        assert.equal(
+            c.calls.filter((call) => call[0] === "fetch").length,
+            fetched,
+            "Back restores owned parent without another request"
+        );
+        c.selectMedia(
+            c.listArray.findIndex(
+                (item) => item.__ottMediaRoute === "favorites"
+            )
+        );
+        assert.equal(c.listArray[0].title, "Nested movie");
+        c.mediaKeyHandler(c.keys.GREEN);
+        assert.equal(c.listArray.length, 1);
+        assert.equal(c.listArray[0].__ottMediaFilter, true);
+        assert.equal(c.documentState().favorites.length, 0);
+        c.mediaKeyHandler(c.keys.RETURN);
+        c.selIndex = 3;
+        c.selectMedia();
+        assert.equal(c.listArray[0].title, "Submovie");
+        c.mediaKeyHandler(c.keys.RETURN);
+        assert.equal(c.selIndex, 3);
+    }
+    // Search and PIN are captured intents; replacing navigation revokes old approvals.
+    {
+        const c = fixture();
+        c.catalogs[""] = [
+            { adult: 1, id: 9, stream_url: "locked.mp4", title: "Locked" },
+            {
+                playlist_url: "search.xml?sort=name",
+                search_on: 1,
+                title: "Search",
+            },
+        ];
+        c.mediaList(null);
+        c.selectMedia(1);
+        c.editvar = "a & b";
+        c.setEdit();
+        assert(
+            c.calls.some(
+                (call) =>
+                    call[0] === "fetch" &&
+                    call[1] === "search.xml?sort=name&search=a%20%26%20b"
+            )
+        );
+        c.mediaKeyHandler(c.keys.RETURN);
+        c.selectMedia(0);
+        assert.equal(typeof c.unlock, "function");
+        const obsolete = c.unlock;
+        c.mediaList("catalog.xml");
+        c.parentAccess = true;
+        obsolete();
+        assert(!c.calls.some((call) => call[0] === "play"));
+        c.mediaKeyHandler(c.keys.RETURN);
+        c.selectMedia(0);
+        assert(
+            c.calls.some(
+                (call) => call[0] === "play" && call[1] === "locked.mp4"
+            )
+        );
+        assert.equal(
+            c.getMediaDescr({ description: () => "Lazy description" }),
+            "Lazy description"
+        );
+    }
+    // Late providers may mutate their globals, but cannot replace an accepted parent/view.
+    {
+        const c = fixture(),
+            pending = [];
+        c.getMediaArray = (route, done) => pending.push({ done, route });
+        const complete = (index, title, records) => {
+            c.mediaName = title;
+            c.mediaRecords = records;
+            pending[index].done();
+        };
+        c.mediaList(null);
+        complete(0, "Root", [{ playlist_url: "folder", title: "Folder" }]);
+        c.selectMedia(0);
+        c.mediaKeyHandler(c.keys.RETURN);
+        const renders = c.calls.filter((call) => call[0] === "render").length;
+        complete(1, "Late child", [{ stream_url: "stale", title: "Stale" }]);
+        assert.equal(c.listArray[0].title, "Folder");
+        assert.equal(c.mediaName, "Root");
+        assert.equal(
+            c.calls.filter((call) => call[0] === "render").length,
+            renders
+        );
+        c.selectMedia(0);
+        c.cancelMediaLoad();
+        complete(2, "Closed", [{ stream_url: "closed", title: "Closed" }]);
+        assert.equal(c.listArray[0].title, "Folder");
+        c.getMediaArray = (_route, done) => {
+            c.mediaRecords = [
+                { id: 2, stream_url: "new", title: "New provider" },
+            ];
+            done();
+        };
+        c.mediaList(null);
+        complete(2, "Old provider", [{ stream_url: "old", title: "Old" }]);
+        assert.equal(c.listArray[0].title, "New provider");
+    }
+    // Search from a disposed source must not query a replacement provider.
+    {
+        const c = fixture();
+        c.mediaList(null);
+        c.selectMedia(2);
+        let fetched = false;
+        c.getMediaArray = () => {
+            fetched = true;
+        };
+        c.editvar = "movie";
+        c.setEdit();
+        assert.equal(fetched, false);
+    }
+    // Actual _playMedia consumer uses owned identity and stored positions, never mutable history[0].
+    {
+        const c = fixture();
+        const first = { id: 1, stream_url: "first.mp4", title: "First" };
+        c._playMedia(first);
+        c.setCurrent(0, -1);
+        assert.equal(c.documentState().history[0].position, 125.9);
+        c._playMedia({ id: 2, stream_url: "second.mp4", title: "Second" });
+        c._playMedia({ ...first, stream_url: "renewed.mp4" });
+        assert.equal(typeof c.confirm, "function");
+        const oldConfirm = c.confirm;
+        c.confirm();
+        assert.deepEqual(c.calls.at(-1), ["seek", 120]);
+        c.medHistory.unshift({
+            current: 999,
+            stream_url: "injected.mp4",
+            title: "Injected",
+        });
+        assert.equal(
+            c.__ottClassicPlayback.snapshot().target.channelId,
+            "provider:1"
+        );
+        c._playMedia({ id: 3, stream_url: "other.mp4", title: "Other" });
+        oldConfirm();
+        assert.equal(c.calls.filter((call) => call[0] === "seek").length, 1);
+        c.sMedCount = 0;
+        c._playMedia({
+            id: 4,
+            stream_url: "fourth.mp4",
+            title: "Disabled history",
+        });
+        assert.equal(c.documentState().history.length, 0);
+        c.__ottClassicPlayback.command({
+            duration: 600,
+            position: 125.9,
+            type: "position",
+        });
+        c.updateMediaInfo();
+        const startClock = c.elements["#begin_time"].textContent;
+        assert.match(startClock, /^\d{2}:\d{2}:\d{2}$/);
+        assert.equal(c.elements["#end_time"].textContent, "+8");
+        c.initBackgroundIntervals();
+        c.elements["#begin_time"].textContent = "";
+        c.timers.at(-2)();
+        assert.equal(c.elements["#begin_time"].textContent, startClock);
+        assert.equal(first.stream_url, "first.mp4");
+    }
+    // VOD, including Plex, uses the actual owned dialog to resume after ten seconds.
+    for (const answer of ["timeout", "no", "stopped", "replacement"]) {
+        const c = fixture();
+        const pending = [];
+        c.strENTER = "Enter";
+        c.strRETURN = "Back";
+        c.setTimeout = (callback, delay) => {
+            pending.push({ callback, delay });
+            return pending.length;
+        };
+        c.clearTimeout = (id) => {
+            if (pending[id - 1]) pending[id - 1].cancelled = true;
+        };
+        vm.runInContext(
+            localizationRuntime() +
+                sourceFunctions("src/utils/helpers.ts", [
+                    "virtualTimeshiftProg",
+                ]) +
+                sourceFunctions("src/ui/index.ts", [
+                    "confirmBox",
+                    "localizedTextHtml",
+                ]),
+            vm.createContext(c)
+        );
+        c.stored.medHistory = JSON.stringify([
+            { current: 125, id: 7, stream_url: "old.mp4", title: "Film" },
+        ]);
+        c._playMedia({ id: 7, stream_url: "fresh.mp4", title: "Film" });
+        const resumeTimers = pending.filter((timer) => timer.delay === 10000);
+        assert.equal(resumeTimers.length, 1);
+        const timer = resumeTimers[0];
+        assert.equal(
+            c.calls.some((call) => call[0] === "seek"),
+            false
+        );
+        if (answer === "no") c.dialogBoxKeyHandler(c.keys.RETURN);
+        if (answer === "stopped")
+            c.__ottClassicPlayback.command({ type: "stop" });
+        if (answer === "replacement")
+            c._playMedia({
+                id: 8,
+                stream_url: "other.mp4",
+                title: "Other film",
+            });
+        // Exercise even a callback already queued before cancellation.
+        timer.callback();
+        const seeks = c.calls.filter((call) => call[0] === "seek");
+        assert.deepEqual(
+            seeks,
+            answer === "timeout" ? [["seek", 120]] : [],
+            answer
+        );
+        assert.equal(
+            timer.cancelled,
+            true,
+            "Dialog retirement clears the timer"
+        );
+        timer.callback();
+        assert.equal(
+            c.calls.filter((call) => call[0] === "seek").length,
+            seeks.length
+        );
+    }
+    // Legacy history imports once and resume uses provider item identity across URL rotation.
+    {
+        const c = fixture();
+        c.stored.medHistory = JSON.stringify([
+            { current: 125, id: 7, stream_url: "expired.mp4", title: "Film" },
+        ]);
+        c._playMedia({ id: 7, stream_url: () => "fresh.mp4", title: "Film" });
+        c.confirm();
+        assert.deepEqual(c.calls.at(-1), ["seek", 120]);
+        assert.equal(c.documentState().history.length, 1);
+        assert.equal(
+            c.documentState().history[0].payload.stream_url,
+            "fresh.mp4"
+        );
+        assert.equal(
+            JSON.parse(c.stored.medHistory)[0].stream_url,
+            "expired.mp4",
+            "Importer never rewrites old storage"
+        );
+    }
+    // Selector input remains compatible with mouse row codes and remote extremes.
+    {
+        const c = fixture(),
+            selected = [];
+        c.showSelectBox(
+            0,
+            ["First", "Second", "Third"],
+            (index) => selected.push(index),
+            -1
+        );
+        c.selectBoxKeyHandler(-99);
+        c.selectBoxKeyHandler(c.keys.ENTER);
+        assert.deepEqual(selected, [1]);
+        c.showSelectBox(
+            0,
+            ["First", "Second", "Third"],
+            (index) => selected.push(index),
+            -1
+        );
+        c.selectBoxKeyHandler(c.keys.RIGHT);
+        c.selectBoxKeyHandler(c.keys.ENTER);
+        assert.deepEqual(selected, [1, 2]);
+        assert.equal(c.selectBoxKeyHandler, null);
+    }
+    console.log(
+        "PASS active VOD navigation, favorites, search/PIN, stale callbacks, identity/resume, progress and input"
     );
 }
-
-// Adapter position persists on leaving VOD, enables resume, and history=0 remains disabled.
-{
-    const c = fixture();
-    c.mediaUrls = [""];
-    c._playMedia({ stream_url: "first.mp4", title: "First" });
-    c.setCurrent(0, -1);
-    assert.equal(JSON.parse(c.stored.medHistory)[0].current, 125);
-    c._playMedia({ stream_url: "second.mp4", title: "Second" });
-    c._playMedia({ stream_url: "first.mp4", title: "First" });
-    assert.equal(typeof c.confirm, "function");
-    c.confirm();
-    assert.deepEqual(c.calls.at(-1), ["seek", 120]);
-    c.sMedCount = 0;
-    c._playMedia({ stream_url: "third.mp4", title: "No history" });
-    assert.equal(c.medHistory.length, 0);
-    assert.equal(c.stored.medHistory, "[]");
-    c.updateMediaInfo();
-    assert.equal(c.elements["#begin_time"].textContent, "2");
-    assert.equal(c.elements["#end_time"].textContent, "+8");
-    assert.equal(
-        c.elements["#progress"].style.width,
-        (125.9 / 600) * 100 + "%"
-    );
-    c.initBackgroundIntervals();
-    c.elements["#begin_time"].textContent = "";
-    c.timers.at(-2)();
-    assert.equal(
-        c.elements["#begin_time"].textContent,
-        "2",
-        "The 1s timer refreshes VOD progress"
-    );
-}
-
-// The second row dispatches -99, which must select it; left/right retain legacy extremes.
-{
-    const c = fixture();
-    const selected = [];
-    c.showSelectBox(
-        0,
-        ["First", "Second", "Third"],
-        (index) => selected.push(index),
-        -1
-    );
-    c.selectBoxKeyHandler(-99);
-    c.selectBoxKeyHandler(c.keys.ENTER);
-    assert.deepEqual(selected, [1]);
-    c.showSelectBox(
-        0,
-        ["First", "Second", "Third"],
-        (index) => selected.push(index),
-        -1
-    );
-    c.selectBoxKeyHandler(c.keys.RIGHT);
-    c.selectBoxKeyHandler(c.keys.ENTER);
-    assert.deepEqual(selected, [1, 2]);
-    assert.equal(c.selectBoxKeyHandler, null);
-}
-console.log(
-    "OK: VOD provider flow, navigation, favorites/history, search/PIN, resume/progress and selector input"
-);

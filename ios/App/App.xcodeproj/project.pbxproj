@@ -7,6 +7,15 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		DA0FF1000000000000000002 /* LocalMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA0FF1000000000000000001 /* LocalMedia.swift */; };
+		DA0FF2000000000000000002 /* NativeBackground.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA0FF2000000000000000001 /* NativeBackground.swift */; };
+		DD1A60000000000000000002 /* RuntimeDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD1A60000000000000000001 /* RuntimeDiagnostics.swift */; };
+		DD1A60000000000000000004 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = DD1A60000000000000000003 /* PrivacyInfo.xcprivacy */; };
+		DEADB0000000000000000002 /* RemoteScreenshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEADB0000000000000000001 /* RemoteScreenshot.swift */; };
+		E6D5F40AFEDC1B000F3C39F /* ottplay-core.LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = E6D5F409FEDC1B000F3C39F /* ottplay-core.LICENSE.txt */; };
+		E6D5F408FEDC1B000F3C39F /* ottplay-core.manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = E6D5F407FEDC1B000F3C39F /* ottplay-core.manifest.json */; };
+		E6D5F406FEDC1B000F3C39F /* ottplay-core.js in Resources */ = {isa = PBXBuildFile; fileRef = E6D5F405FEDC1B000F3C39F /* ottplay-core.js */; };
+		E6D5F404FEDC1B000F3C39F /* MobileXmltvEpg.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6D5F403FEDC1B000F3C39F /* MobileXmltvEpg.swift */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
 		4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = 4D22ABE82AF431CB00220026 /* CapApp-SPM */; };
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
@@ -22,9 +31,21 @@
 		A3B2C1D2FEDC1B000F3C39C /* M3UProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3B2C1D1FEDC1B000F3C39C /* M3UProxy.swift */; };
 		B4C3D2E1FEDC1B000F3C39D /* StalkerPortalPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4C3D2E0FEDC1B000F3C39D /* StalkerPortalPlugin.swift */; };
 		C5D4E3F3FEDC1B000F3C39E /* DashExoPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5D4E3F2FEDC1B000F3C39E /* DashExoPlayer.swift */; };
+		DAACC0000000000000000012 /* AccessMediaPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAACC0000000000000000011 /* AccessMediaPolicy.swift */; };
+		DAACC0000000000000000022 /* AccessMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAACC0000000000000000021 /* AccessMedia.swift */; };
+		DAACC0000000000000000032 /* AccessMediaProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAACC0000000000000000031 /* AccessMediaProxy.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		DA0FF1000000000000000001 /* LocalMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMedia.swift; sourceTree = "<group>"; };
+		DA0FF2000000000000000001 /* NativeBackground.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeBackground.swift; sourceTree = "<group>"; };
+		DD1A60000000000000000001 /* RuntimeDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuntimeDiagnostics.swift; sourceTree = "<group>"; };
+		DD1A60000000000000000003 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		DEADB0000000000000000001 /* RemoteScreenshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteScreenshot.swift; sourceTree = "<group>"; };
+		E6D5F409FEDC1B000F3C39F /* ottplay-core.LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "ottplay-core.LICENSE.txt"; path = "../../../vendor/ottplay-core.LICENSE.txt"; sourceTree = "<group>"; };
+		E6D5F407FEDC1B000F3C39F /* ottplay-core.manifest.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "ottplay-core.manifest.json"; path = "../../../vendor/ottplay-core.manifest.json"; sourceTree = "<group>"; };
+		E6D5F405FEDC1B000F3C39F /* ottplay-core.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "ottplay-core.js"; path = "../../../vendor/ottplay-core.js"; sourceTree = "<group>"; };
+		E6D5F403FEDC1B000F3C39F /* MobileXmltvEpg.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MobileXmltvEpg.swift; path = "../../../mobile-xmltv-epg/src/ios/MobileXmltvEpg.swift"; sourceTree = "<group>"; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -42,6 +63,9 @@
 		65871D83BE744D7284BAE975 /* MobileNativeMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileNativeMedia.swift; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		6A7B8C9D0E1F2A3B4C5D6E8 /* MainViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainViewController.swift; sourceTree = "<group>"; };
+		DAACC0000000000000000011 /* AccessMediaPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessMediaPolicy.swift; sourceTree = "<group>"; };
+		DAACC0000000000000000021 /* AccessMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessMedia.swift; sourceTree = "<group>"; };
+		DAACC0000000000000000031 /* AccessMediaProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessMediaProxy.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -76,6 +100,13 @@
 		6A7B8C9D0E1F2A3B4C5D6E9 /* Plugins */ = {
 			isa = PBXGroup;
 			children = (
+				DD1A60000000000000000001 /* RuntimeDiagnostics.swift */,
+				DEADB0000000000000000001 /* RemoteScreenshot.swift */,
+				DAACC0000000000000000011 /* AccessMediaPolicy.swift */,
+				DAACC0000000000000000021 /* AccessMedia.swift */,
+				DA0FF1000000000000000001 /* LocalMedia.swift */,
+				DA0FF2000000000000000001 /* NativeBackground.swift */,
+				DAACC0000000000000000031 /* AccessMediaProxy.swift */,
 				6A7B8C9D0E1F2A3B4C5D6EA /* MobileCommandQueue.swift */,
 				65871D83BE744D7284BAE975 /* MobileNativeMedia.swift */,
 				B4C3D2E0FEDC1B000F3C39D /* StalkerPortalPlugin.swift */,
@@ -87,6 +118,11 @@
 		504EC3061FED79650016851F /* App */ = {
 			isa = PBXGroup;
 			children = (
+				DD1A60000000000000000003 /* PrivacyInfo.xcprivacy */,
+				E6D5F403FEDC1B000F3C39F /* MobileXmltvEpg.swift */,
+				E6D5F405FEDC1B000F3C39F /* ottplay-core.js */,
+				E6D5F409FEDC1B000F3C39F /* ottplay-core.LICENSE.txt */,
+				E6D5F407FEDC1B000F3C39F /* ottplay-core.manifest.json */,
 				A3B2C1D1FEDC1B000F3C39C /* M3UProxy.swift */,
 				9582B6822FE993A50072D4E8 /* SceneDelegate.swift */,
 				6A7B8C9D0E1F2A3B4C5D6E8 /* MainViewController.swift */,
@@ -168,6 +204,10 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DD1A60000000000000000004 /* PrivacyInfo.xcprivacy in Resources */,
+				E6D5F406FEDC1B000F3C39F /* ottplay-core.js in Resources */,
+				E6D5F40AFEDC1B000F3C39F /* ottplay-core.LICENSE.txt in Resources */,
+				E6D5F408FEDC1B000F3C39F /* ottplay-core.manifest.json in Resources */,
 				504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */,
 				50B271D11FEDC1A000F3C39B /* public in Resources */,
 				504EC30F1FED79650016851F /* Assets.xcassets in Resources */,
@@ -184,10 +224,18 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DD1A60000000000000000002 /* RuntimeDiagnostics.swift in Sources */,
+				DEADB0000000000000000002 /* RemoteScreenshot.swift in Sources */,
+				E6D5F404FEDC1B000F3C39F /* MobileXmltvEpg.swift in Sources */,
 				A3B2C1D2FEDC1B000F3C39C /* M3UProxy.swift in Sources */,
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
 				6A7B8C9D0E1F2A3B4C5D6E7 /* MainViewController.swift in Sources */,
+				DAACC0000000000000000012 /* AccessMediaPolicy.swift in Sources */,
+				DAACC0000000000000000022 /* AccessMedia.swift in Sources */,
+				DA0FF1000000000000000002 /* LocalMedia.swift in Sources */,
+				DA0FF2000000000000000002 /* NativeBackground.swift in Sources */,
+				DAACC0000000000000000032 /* AccessMediaProxy.swift in Sources */,
 				5F2A4B6D1FED79650016851F /* MobileCommandQueue.swift in Sources */,
 				04BC0D8B75264E3D90FEB2C9 /* MobileNativeMedia.swift in Sources */,
 				B4C3D2E1FEDC1B000F3C39D /* StalkerPortalPlugin.swift in Sources */,
@@ -339,7 +387,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1.43;
+				MARKETING_VERSION = 1.1.74;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = play.ott.foss;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -361,7 +409,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1.43;
+				MARKETING_VERSION = 1.1.74;
 				PRODUCT_BUNDLE_IDENTIFIER = play.ott.foss;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";

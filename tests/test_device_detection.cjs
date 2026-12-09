@@ -30,10 +30,7 @@ const compiled = ts
 acorn.parse(compiled, { ecmaVersion: 5 });
 const detectors = [{ code: compiled, name: sourceFile }];
 if (process.argv.includes("--bundle")) {
-    const bundle = fs.readFileSync(
-        path.join(root, "dist/stbPlayer.js"),
-        "utf8"
-    );
+    const bundle = fs.readFileSync(path.join(root, "dist/player.js"), "utf8");
     const ast = acorn.parse(bundle, { ecmaVersion: 5 });
     const declarations = ast.body.filter(
         (node) =>
@@ -50,7 +47,7 @@ if (process.argv.includes("--bundle")) {
         code:
             bundle.slice(declaration.start, declaration.end) +
             "\nott_device = detectDevice();",
-        name: "dist/stbPlayer.js detector",
+        name: "dist/player.js detector",
     });
 }
 
@@ -62,16 +59,16 @@ function collectAdapters(directory, prefix = "") {
             result.push(
                 ...collectAdapters(path.join(directory, entry.name), relative)
             );
-        else if (entry.name === "stb.js") result.push(prefix);
+        else if (entry.name === "device.js") result.push(prefix);
     }
     return result.sort();
 }
-const adapters = collectAdapters(path.join(root, "stb"));
+const adapters = collectAdapters(path.join(root, "devices"));
 assert(adapters.length >= 24, "Include every currently shipped adapter");
 const adapterCode = new Map();
 for (const adapter of adapters) {
     const code = fs.readFileSync(
-        path.join(root, "stb", adapter, "stb.js"),
+        path.join(root, "devices", adapter, "device.js"),
         "utf8"
     );
     acorn.parse(code, { ecmaVersion: 5 });
@@ -115,16 +112,22 @@ for (const adapter of adapters) {
 
 function runFixture(fixture, detector, legacy, nativeOverride) {
     const requests = [];
+    const documentUrl = fixture.documentUrl && new URL(fixture.documentUrl);
+    const packageBase =
+        documentUrl && new URL(".", documentUrl).href.slice(0, -1);
     let starts = 0;
     let bootDevice;
     let nativeCalls = 0;
     let nativeReads = 0;
     let context;
+    let core;
     const elements = new Map();
     const document = {
         body: { className: "booting", style: {} },
         createElement(tagName) {
-            return { style: {}, tagName };
+            const element = { style: {}, tagName };
+            if (tagName === "script") element.crossOrigin = "";
+            return element;
         },
         getElementById(id) {
             if (!elements.has(id))
@@ -144,9 +147,28 @@ function runFixture(fixture, detector, legacy, nativeOverride) {
     document.head = {
         appendChild(tag) {
             if (tag.tagName !== "script") return;
-            const requestPath = new URL(tag.src).pathname;
+            const requested = new URL(tag.src);
+            if (packageBase) {
+                assert(
+                    tag.src.startsWith(packageBase + "/"),
+                    "Widget assets stay inside its package"
+                );
+                assert.notEqual(
+                    tag.crossOrigin,
+                    "anonymous",
+                    "File scripts do not request HTTP CORS"
+                );
+            }
+            const requestPath = packageBase
+                ? "/" +
+                  requested.pathname.slice(
+                      new URL(packageBase + "/").pathname.length
+                  )
+                : requested.pathname;
             requests.push(requestPath);
-            if (requestPath === "/dist/stbPlayer.js") {
+            if (requestPath === "/js/ottplay-core.js") {
+                assert.equal(context.OttPlayCore, core);
+            } else if (requestPath === "/dist/player.js") {
                 bootDevice = context.ott_device;
                 vm.runInContext(detector.code, context, {
                     filename: detector.name,
@@ -164,9 +186,18 @@ function runFixture(fixture, detector, legacy, nativeOverride) {
                     bootDevice,
                     "The bundle detector must preserve the boot decision"
                 );
+            } else if (requestPath === "/js/video.min.js") {
+                context.videojs = function () {};
+            } else if (requestPath === "/dist/local-drop.js") {
+                assert(
+                    ["pc", "pc2"].includes(fixture.expectedDevice),
+                    "Only desktop adapters request the optional drop module"
+                );
+                // Isolate device routing here, as for the media runtime above.
+                // test_local_drop_packaging executes the actual optional module.
             } else {
                 const adapterMatch = requestPath.match(
-                    /^\/stb\/(.+)\/stb\.js$/
+                    /^\/devices\/(.+)\/device\.js$/
                 );
                 assert(
                     adapterMatch,
@@ -188,6 +219,10 @@ function runFixture(fixture, detector, legacy, nativeOverride) {
     };
     document.body.appendChild = document.head.appendChild;
     context = vm.createContext({
+        // Runtime loading is covered by test_legacy_boot; this fixture isolates
+        // detection and device adapters even without modern language APIs.
+        __ottMediaRuntimeVersion: "1234567890abcdef",
+        __ottRuntimePolyfillsReady: true,
         clearInterval() {},
         console,
         document,
@@ -199,7 +234,7 @@ function runFixture(fixture, detector, legacy, nativeOverride) {
             },
             setItem() {},
         },
-        location: {
+        location: documentUrl || {
             host: "device-matrix.test",
             origin: "http://device-matrix.test",
             pathname: fixture.pathname,
@@ -241,6 +276,15 @@ function runFixture(fixture, detector, legacy, nativeOverride) {
         });
     }
     if (nativeOverride) nativeOverride(context, noNativeCalls);
+    if (fixture.packagedTizen) {
+        context.__OTTPLAY_TIZEN_PACKAGE__ = { schema: 1 };
+        context.tizen = {
+            application: { getCurrentApplication: noNativeCalls },
+        };
+    }
+    // Initialize the real core before removing APIs for this detector-only
+    // matrix. Full script loading with shipped polyfills is tested separately.
+    core = require("./helpers/shared-core-runtime.cjs")(context);
     if (legacy) {
         vm.runInContext(
             "Array.from = undefined; Promise = undefined; Uint8Array = undefined;" +
@@ -252,9 +296,20 @@ function runFixture(fixture, detector, legacy, nativeOverride) {
     for (const script of scripts)
         vm.runInContext(script, context, { filename: "index.html boot" });
     assert.equal(starts, 1, "Boot reaches startPlayer once");
+    if (packageBase)
+        assert.equal(
+            context.host,
+            packageBase,
+            "Module preserves package asset base"
+        );
     assert.deepEqual(requests, [
-        "/dist/stbPlayer.js",
-        "/stb/" + fixture.expectedDevice + "/stb.js",
+        "/js/ottplay-core.js",
+        ...(fixture.expectedDevice === "pc2" ? ["/js/video.min.js"] : []),
+        "/dist/player.js",
+        "/devices/" + fixture.expectedDevice + "/device.js",
+        ...(["pc", "pc2"].includes(fixture.expectedDevice)
+            ? ["/dist/local-drop.js"]
+            : []),
     ]);
     for (const key of ["UP", "DOWN", "LEFT", "RIGHT", "ENTER", "RETURN"]) {
         assert.equal(typeof context.keys[key], "number", "Loaded key " + key);
@@ -298,6 +353,19 @@ for (const detector of detectors) {
     for (const legacy of [false, true]) {
         for (const fixture of [...fixtures, ...routeFixtures])
             check(fixture, detector, legacy);
+        check(
+            {
+                documentUrl:
+                    "file:///opt/usr/apps/OttPlayFOS/res/wgt/index.html?debug=1#screen",
+                expectedDevice: "samsung/tizen",
+                name: "Installed Samsung TV widget",
+                packagedTizen: true,
+                pathname: "/opt/usr/apps/OttPlayFOS/res/wgt/index.html",
+                userAgent: "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.5)",
+            },
+            detector,
+            legacy
+        );
         // Each supported API spelling must suffice independently. Merely named,
         // non-callable methods and throwing method getters must not identify MAG.
         for (const method of [

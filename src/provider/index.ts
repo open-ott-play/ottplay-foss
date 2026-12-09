@@ -1,11 +1,14 @@
+import { favoritesListLabel } from "../channels/favorites-lists";
+import { loadProviderSettings } from "../settings";
 import { metadataCssUrl, metadataHtml, metadataText } from "../utils/helpers";
 /**
  * Provider management — load, parse, and manage IPTV service providers.
- * Ported from stbPlayer.js: loadProv, loadChannels, selectProvaider,
- * edit_dealer, edit_dealer_remote, firstRun, duneAddSettings, getChanelsArray.
+ * Preserves the original player's provider loading, selection, setup and
+ * channel-fetch callback contracts.
  *
  * This module handles:
- * - Dynamic loading of provider scripts (prov.js)
+ * - Mounting registered provider drivers with owned request lifetimes
+ * - Full-only dealer extensions via serialized provider scripts (provider.js)
  * - Provider selection UI (list of known IPTV providers)
  * - Channel list rendering and interaction
  * - Popup menu state for the OSD action menu
@@ -15,6 +18,7 @@ import { metadataCssUrl, metadataHtml, metadataText } from "../utils/helpers";
 
 import {
     beginPortChannelIdMigration,
+    bucketsKeyHandler,
     cancelMediaLoad,
     cancelPortChannelIdMigration,
     finishPortChannelIdMigration,
@@ -74,22 +78,31 @@ export function checkProviderUrl(url: string): boolean {
 }
 
 export function isProviderAllowed(id: string): boolean {
+    if (id === "torrent")
+        return !!(window as any).__ottMediaCompanion?.providerAvailable();
     return (
         !isPlayDistribution() ||
         id === "m3u" ||
         id === "stalker" ||
         id === "xtream" ||
-        id === "demo"
+        id === "plex" ||
+        id === "vportal" ||
+        id === "demo" ||
+        id === "offline"
     );
 }
 
-export var arrayProvaiders = [
+export var providerIds = [
     "m3u",
     "stalker",
     "xtream",
-    "",
+    "plex",
+    "vportal",
     "demo",
+    "offline",
+    "torrent",
     // OTTPLAY_FULL_ONLY_BEGIN
+    "",
     "ottclub",
     "edem",
     "shura",
@@ -138,11 +151,11 @@ export var arrayProvaiders = [
     // OTTPLAY_FULL_ONLY_END
 ];
 
-export var provArray: string[] | null = null;
+export var providerLabels: string[] | null = null;
 
 // ─── Storage keys for provider data ──────────────────────────────────────────
 
-var pdsa: string[] = [
+var providerScopedStorageKeys: string[] = [
     "catsArray",
     "cats",
     "favoritesArray",
@@ -150,6 +163,8 @@ var pdsa: string[] = [
     "catIndex",
     "primaryIndex",
     "prevArr",
+    "playbackJournal",
+    "continueWatch",
     "epgTimers",
     "aAspects",
     "aZooms",
@@ -165,7 +180,7 @@ var pdsa: string[] = [
 // Initialised with full defaults (matching original) so the menu works even
 // when loadProv is not called (e.g. PC/browser without a provider script).
 
-export var nofun = function () {};
+export var noop = function () {};
 
 import { popupActions, popupArray, popupDetail } from "../app/state";
 
@@ -174,9 +189,9 @@ import { popupActions, popupArray, popupDetail } from "../app/state";
  * is a different array object than `target`.
  *
  * The popup arrays must stay the same objects for their whole lifetime
- * (`src/app/state.ts` documents the mutation contract; ~47 prov/*\/prov.js
- * plugins splice into them and locate their slot with
- * `popupActions.indexOf(noProvParam)`). Because we publish those same
+ * (`src/app/state.ts` documents the mutation contract; ~47 providers/*\/provider.js
+ * plugins splice into them and locate the provider-settings action through
+ * its stable compatibility identity). Because we publish those same
  * objects on `window` before handing control to a provider script, the
  * common case is `window[name] === target` and there is nothing to copy —
  * copying anyway (clear + spread self) empties the array and blanks the
@@ -213,16 +228,16 @@ declare var stbStop: () => void;
 declare var stbSetItem: (key: string, val: string) => void;
 declare var stbGetItem: (key: string) => string;
 declare var stbPlayPip: (url: string) => void;
-declare var getEPGchanel: (
+declare var getChannelEpg: (
     chId: string,
     cb: (id: string, data: any[]) => void
 ) => void;
-declare var getEPGchanelCached: (
+declare var getChannelEpgCached: (
     chId: string,
     cb: (id: string, data: any[]) => void
 ) => void;
-declare var epgCash: number;
-declare var getCurProgData: (
+declare var epgCacheCapacity: number;
+declare var observeCurrentProgramme: (
     chId: string,
     cb: (chId: string) => void
 ) => boolean;
@@ -237,15 +252,19 @@ declare var channelsKeyHandler: (key: number) => boolean;
  * @param chId - The channel ID to update.
  *
  * Side effects: DOM mutations to #pn{chId}, #pr{chId}.
- * Called as the EPG callback from getCurProgData.
+ * Called as the EPG callback from observeCurrentProgramme.
  */
-function updateChanelList(chId: string): void {
+function stopSourcePlayback(): void {
+    var stop = (window as any).__ottCoreTransport?.stopForSource;
+    if (typeof stop === "function") stop();
+    else stbStop();
+}
+function updateChannelListRow(chId: string): void {
     var ch = channels[chId as any];
-    if (!ch && (window as any).chanels) ch = (window as any).chanels[chId];
     if (!ch && (window as any).channels) ch = (window as any).channels[chId];
     if (!ch) return;
     var pn = document.getElementById("pn" + chId);
-    if (pn) pn.textContent = ch.name || "";
+    if (pn) pn.textContent = ch.__ottMediaItem ? "" : ch.name || "";
     if (ch.time_to && ch.time_to > ch.time) {
         $("#pr" + chId).css(
             "width",
@@ -254,7 +273,7 @@ function updateChanelList(chId: string): void {
     }
     if (listArray[selIndex] == chId) detailProg();
 }
-(window as any).updateChanelList = updateChanelList;
+(window as any).updateChannelListRow = updateChannelListRow;
 /**
  * Render the detail/program info panel for the currently selected channel.
  * Shows current program name, time range, elapsed/total duration, description
@@ -270,69 +289,101 @@ function updateChanelList(chId: string): void {
  * Edge case: Returns early if channels[listArray[selIndex]] is undefined or if
  * the program has already ended (time_to < now).
  */
-function detailProg(): void {
-    var e = channels[listArray[selIndex]];
+function detailProg(sourceRow?: any): void {
+    var e = sourceRow || channels[listArray[selIndex]];
     if (e === undefined) return;
     var wdet = window as any;
-    // Prefer window flags (Channel list settings → saveIfChanged) over stale lets.
-    function detFlag(name: string, localVal: any, fallback: number): number {
-        var v = wdet[name];
-        if (v === undefined || v === null || v === "") v = localVal;
-        var n = typeof v === "number" ? v : parseInt(String(v), 10);
-        return isNaN(n) ? fallback : n;
-    }
-    var showDescr = detFlag("sShowDescr", sShowDescr, 1);
-    var nextCountL = detFlag("sNextCountL", sNextCountL, 1);
-    var previewMode = detFlag("sPreview", sPreview, 0);
-    sShowDescr = showDescr;
-    sNextCountL = nextCountL;
-    sPreview = previewMode;
+    var showDescr = wdet.settings.showDescription;
+    var nextCountL = wdet.settings.nextCountList;
+    var previewMode = wdet.settings.preview;
     var accent =
         (typeof curColor === "string" && curColor) || wdet.curColor || "gold";
-    if (e.time_to && e.time_to >= Date.now() / 1e3) {
+    var media = e.__ottMediaItem;
+    if (media)
+        e = {
+            descr: media.description,
+            icon: media.logo_30x30,
+            name: media.title || e.channel_name,
+        };
+    if (media || (e.time_to && e.time_to >= Date.now() / 1e3)) {
         var t = Math.round((Date.now() / 1e3 - e.time) / 60);
+        var icon = wdet.sThumbnail && metadataCssUrl(e.icon);
         // Title yellow (OTT); time on next line; descr clipped; next on yellow line.
         var r =
-            '<div id="_name"><div style="color:' +
-            accent +
-            ';">' +
+            '<div id="_name"><div class="ott-channel-detail-accent">' +
             metadataText(e.name) +
-            '</div><div style="font-size:smaller;">' +
-            time2time(e.time) +
-            " - " +
-            time2time(e.time_to) +
-            " (" +
-            (t > 0 ? t + "/" : "") +
-            Math.round((e.time_to - e.time) / 60) +
-            " " +
-            _("min") +
-            ")</div></div>" +
-            '<div id="_descr" style="font-size:smaller;overflow:hidden;position:relative;"><div id="_prd">' +
-            getThumbnail(e.icon) +
+            "</div>" +
+            (media
+                ? ""
+                : '<div class="ott-channel-detail-time">' +
+                  time2time(e.time) +
+                  " - " +
+                  time2time(e.time_to) +
+                  " (" +
+                  (t > 0 ? t + "/" : "") +
+                  Math.round((e.time_to - e.time) / 60) +
+                  " " +
+                  _("min") +
+                  ")</div>") +
+            "</div>" +
+            '<div id="_descr" class="ott-channel-description"><div id="_prd">' +
+            (icon
+                ? media
+                    ? '<img class="img ott-channel-thumbnail" alt="" src="' +
+                      metadataText(icon) +
+                      '">'
+                    : '<div class="img ott-channel-thumbnail"></div>'
+                : "") +
             metadataHtml(e.descr) +
             "</div></div>";
-        if (e.nextpr && nextCountL) {
-            // Gold: absolute to listDetail bottom (yellow podval border).
+        if (!media && e.nextpr && nextCountL) {
+            // Gold: absolute to listDetail bottom (yellow footer border).
             r +=
-                '<div id="_nextpr" style="' +
-                (showDescr
-                    ? "position:absolute;left:0;right:0;bottom:0;z-index:3;box-sizing:border-box;padding:4px 14px;background-color:rgba(8,8,14,0.96);"
-                    : "") +
-                'width:100%;white-space:nowrap;font-size:smaller;">';
+                '<div id="_nextpr" class="ott-channel-next' +
+                (showDescr ? " ott-channel-next-overlay" : "") +
+                '"><div id="_nextitems">';
             e.nextpr.forEach(function (n: any, i: number) {
                 if (i < nextCountL)
                     r +=
                         time2time(n.time) +
-                        ' <span style="color:' +
-                        accent +
-                        ';">' +
+                        ' <span class="ott-channel-detail-accent">' +
                         metadataText(n.name) +
                         "</span></br>";
             });
-            r += "</div>";
+            r += "</div></div>";
         }
         listDetail.innerHTML = r;
-        // Gold formula (no extra nextGap). Prefer outerHeight so padding counts.
+        // Only app-owned elements receive styles; metadataHtml strips classes
+        // and styles from provider descriptions before they enter this tree.
+        var accents = listDetail.querySelectorAll(".ott-channel-detail-accent");
+        for (var ai = 0; ai < accents.length; ai++)
+            (accents[ai] as HTMLElement).style.color = accent;
+        var thumbnail = listDetail.querySelector(
+            ".ott-channel-thumbnail"
+        ) as HTMLElement | null;
+        if (thumbnail) {
+            var thumbnailWidth = Math.floor(133 * getViewportWidthScale());
+            thumbnail.style.width = thumbnailWidth + "px";
+            thumbnail.style.height =
+                Math.floor(200 * getViewportHeightScale()) + "px";
+            thumbnail.style.margin = Math.floor(thumbnailWidth / 15) + "px";
+            if (media) {
+                thumbnail.style.objectFit = "cover";
+                (thumbnail as HTMLImageElement).onerror = function () {
+                    thumbnail!.style.display = "none";
+                };
+            } else thumbnail.style.backgroundImage = 'url("' + icon + '")';
+        }
+        $("#_nextpr").css({
+            "max-height":
+                Math.max(
+                    0,
+                    ($("#listDetail").height() || 0) -
+                        ($("#_name").outerHeight(true) || 0)
+                ) + "px",
+            overflow: "auto",
+        });
+        // Prefer outerHeight so padding counts.
         var nextH = 0;
         try {
             var $np = $("#_nextpr");
@@ -342,7 +393,7 @@ function detailProg(): void {
         }
         var s = showDescr
             ? ($("#listDetail").height() || 0) -
-              ($("#_name").height() || 0) -
+              ($("#_name").outerHeight(true) || 0) -
               nextH
             : 0;
         if (!(s > 0)) s = 0;
@@ -352,33 +403,46 @@ function detailProg(): void {
             position: "relative",
         });
         s = ($("#_prd").height() || 0) + 10 - s;
-        scrollUp("_prd", s, 5000);
+        var nextOverflow =
+            ($("#_nextitems").height() || 0) - ($("#_nextpr").height() || 0);
+        scrollUp(
+            nextOverflow > 0 ? "_nextitems" : "_prd",
+            nextOverflow > 0 ? nextOverflow : s,
+            5000
+        );
+    } else {
+        listDetail.innerHTML = "";
     }
-    if (previewMode == 1 && typeof wdet.previewChId === "function")
+    if (
+        !sourceRow &&
+        previewMode == 1 &&
+        typeof wdet.previewChId === "function"
+    )
         wdet.previewChId(listArray[selIndex]);
 }
 
 function setPopupChannels(): void {
     if ((!sFavorites && listCatIndex) || (sFavorites && !listCatIndex)) {
         $("#listPopUp").html(
-            btnDiv(keys.N1, "1", "Move channel up") +
+            renderButtonHint(keys.N1, "1", "Move channel up") +
                 "<br/>" +
-                btnDiv(keys.N7, "7", "Move channel down") +
+                renderButtonHint(keys.N7, "7", "Move channel down") +
                 "<br/>" +
-                btnDiv(keys.N8, "8", "Delete channel") +
+                renderButtonHint(keys.N8, "8", "Delete channel") +
                 (sFavorites
                     ? ""
-                    : "<br/>" + btnDiv(keys.N3, "3", "Add channel to category"))
+                    : "<br/>" +
+                      renderButtonHint(keys.N3, "3", "Add channel to category"))
         );
     } else {
         $("#listPopUp").html(
-            btnDiv(
+            renderButtonHint(
                 keys.N3,
                 "3",
                 "Add channel to " + (sFavorites ? "favorites" : "category")
             ) +
                 "<br/>" +
-                btnDiv(
+                renderButtonHint(
                     keys.N9,
                     "9",
                     _("Sort channels") +
@@ -389,10 +453,39 @@ function setPopupChannels(): void {
     }
     if (sPSchannels && parentPIN != "*") {
         $("#listPopUp").append(
-            "<br/>" + btnDiv(keys.N4, "4", "Channel parental control")
+            "<br/>" + renderButtonHint(keys.N4, "4", "Channel parental control")
         );
     }
-    $("#listPopUp").append("<br/>" + btnDiv(keys.N6, "6", "Search"));
+    $("#listPopUp").append("<br/>" + renderButtonHint(keys.N6, "6", "Search"));
+    if (
+        listArray &&
+        listArray.length > 1 &&
+        !((window as any).__ottKiosk && (window as any).__ottKiosk.locked())
+    )
+        $("#listPopUp").append(
+            "<br/>" +
+                renderButtonHint(keys.N2, "2", "Shuffle") +
+                "<br/>" +
+                renderButtonHint(keys.N5, "5", "Reset order")
+        );
+    var host = window as any;
+    if (
+        host.__ottActiveProviderDriver?.capabilities?.mediaPlaylist &&
+        !(host.__ottKiosk && host.__ottKiosk.locked()) &&
+        host.__ottMedia
+    )
+        $("#listPopUp").append(
+            "<br/>" +
+                renderButtonHint(
+                    keys.PLAY,
+                    "▶",
+                    host.__ottMedia.repeatMode() === "one"
+                        ? "Repeat: One"
+                        : host.__ottMedia.repeatMode() === "off"
+                          ? "Repeat: Off"
+                          : "Repeat: All"
+                )
+        );
 }
 declare var sPreview: number;
 declare var previewChan: any;
@@ -409,8 +502,8 @@ declare var selIndex: number;
 declare var listArray: any[];
 declare var listDetail: HTMLElement;
 declare var listCaptionElement: HTMLElement;
-var listPodval: HTMLElement | null = null;
-declare var itemWith: number;
+var listFooter: HTMLElement | null = null;
+declare var channelListItemWidth: number;
 declare var pageSize: number;
 declare var bodyColor: string;
 declare var curColor: string;
@@ -434,9 +527,6 @@ declare var cList: string[];
 declare var channels: Record<string, any>;
 declare var epg: any;
 declare var curList: string[];
-declare var epgCashObj: Record<string, any>;
-declare var epgCashArr: string[];
-declare var _crData: { catIndex: number; data: any[]; selIndex: number };
 declare var aAspects: Record<string, any>;
 declare var aAudios: Record<string, any>;
 declare var aZooms: Record<string, any>;
@@ -448,8 +538,8 @@ declare var detailListAction: () => void;
 declare var listKeyHandler: (key: number) => boolean;
 declare var listKeyHandlerFn: (key: number) => boolean;
 declare var showPage: () => void;
-declare var closeList: () => void;
-declare var btnDiv: (
+declare var closeList: (restorePip?: boolean) => void;
+declare var renderButtonHint: (
     key: number,
     label: string,
     desc: string,
@@ -497,10 +587,8 @@ declare var getScriptDOM: (
  * @param code - The raw code string (e.g. "d:someEncodedData").
  *
  * Side effects: Calls providerSetItem('dealerData', ...) on match.
- * Logs to console for debugging.
  */
 function doDealer(code: string): void {
-    console.log("[dealer] code:", code);
     try {
         if (typeof code === "string") {
             var parts = code.split(":");
@@ -533,8 +621,8 @@ declare var _playMedia: (item: any) => void;
 declare var playChannel: (catIdx: number, chIdx: number) => void;
 declare var bucketsList: (catIdx: number) => void;
 declare var playMedia: (item: any) => void;
-declare var onChanelsLoaded: () => void;
-declare var client_feedb: (msg: string) => void;
+declare var onChannelsLoaded: () => void;
+declare var sendClientFeedback: (msg: string) => void;
 declare var infoBox: (msg: string) => void;
 /**
  * Show the Settings list (optionsArr) as a navigable list UI.
@@ -546,13 +634,13 @@ declare var infoBox: (msg: string) => void;
  *
  * Side effects: Populates listDataArray, listArray, installs getListItemFn /
  * detailListActionFn / listKeyHandlerFn; writes to listCaptionElement,
- * listPodval, hides #listPopUp; calls showPage() to render.
+ * listFooter, hides #listPopUp; calls showPage() to render.
  *
  * Edge case: If sNoNumbersKeys is falsy, appends a "9" shortcut button
- * for selectProvaider. Always appends strTools button for selectProvaider.
+ * for showProviderSelection. Always appends strTools button for showProviderSelection.
  */
 export function optionsList(fn?: () => void): void {
-    if (sPSoptions && parentPIN != "*" && !(window as any).parentAccess) {
+    if ((window as any).__ottParental.needs("settings")) {
         if (typeof (window as any).enterPinAndSetAccess === "function") {
             (window as any).enterPinAndSetAccess(optionsList as any);
         }
@@ -571,17 +659,19 @@ export function optionsList(fn?: () => void): void {
                 optionsArr.splice(optionIndex, 1);
         }
     }
+    var viewOptions = optionsArr.slice();
     listDataArray = [];
-    optionsArr.forEach(function (opt: any) {
+    viewOptions.forEach(function (opt: any) {
         listDataArray.push(_(opt.name || ""));
     });
     listArray = listDataArray;
-    if (!sNoNumbersKeys) addBtn2menu(optionsArr, selectProvaider, "9");
-    addBtn2menu(optionsArr, selectProvaider, strTools);
+    if (!sNoNumbersKeys)
+        prependMenuButtonHint(viewOptions, showProviderSelection, "9");
+    prependMenuButtonHint(viewOptions, showProviderSelection, strTools);
     selIndex = 0;
     if (typeof fn !== "undefined") {
-        for (var t = 0; t < optionsArr.length; t++) {
-            if (optionsArr[t].action == fn) {
+        for (var t = 0; t < viewOptions.length; t++) {
+            if (viewOptions[t].action == fn) {
                 selIndex = t;
                 break;
             }
@@ -592,106 +682,105 @@ export function optionsList(fn?: () => void): void {
     };
     detailListActionFn = function () {
         listDetail.innerHTML = _(
-            optionsArr[selIndex].desc || optionsArr[selIndex].name || ""
+            viewOptions[selIndex].desc || viewOptions[selIndex].name || ""
         );
-        if (optionsArr[selIndex].action == noSelProv) nselprov = 0;
+        if (viewOptions[selIndex].action == toggleProviderSelectionVisibility)
+            providerSelectionUnlockCount = 0;
     };
     listKeyHandlerFn = function (key: number): boolean {
-        console.log(
-            "DBG optionsList handler: key=" +
-                key +
-                " keys.ENTER=" +
-                keys.ENTER +
-                " selIndex=" +
-                selIndex +
-                " action=" +
-                (optionsArr[selIndex]
-                    ? typeof optionsArr[selIndex].action
-                    : "undefined")
-        );
         switch (key) {
             case keys.RETURN:
                 // Legacy stbPlayer.js:4329: popupList(optionsList) pre-selects Settings
                 popupList(optionsList);
                 return true;
             case keys.ENTER:
-                console.log(
-                    "DBG optionsList ENTER: optionsArr[selIndex].action=" +
-                        (optionsArr[selIndex].action ? "function" : "undefined")
-                );
-                if (optionsArr[selIndex].action) optionsArr[selIndex].action();
+                if (viewOptions[selIndex].action)
+                    viewOptions[selIndex].action();
                 return true;
             case keys.TOOLS:
             case keys.N9:
-                if (optIndexOf(selectProvaider) > -1) selectProvaider();
+                if (findOptionIndex(showProviderSelection) > -1)
+                    showProviderSelection();
                 return true;
         }
         return false;
     };
     listCaptionElement.innerHTML = _("Settings");
-    listPodval!.innerHTML = btnDiv(keys.RETURN, strRETURN, "Close");
+    listFooter!.innerHTML = renderButtonHint(keys.RETURN, strRETURN, "Close");
     $("#listPopUp").hide();
     showPage();
 }
 declare var selectLang: () => void;
 declare var loadSettings: () => void;
 declare var loadOpt: (() => void) | undefined;
-declare var delOption: (fn: () => void) => void;
+declare var removeOption: (fn: () => void) => void;
 // popupActions/popupArray/popupDetail defined as export let above
 
-var nselprov = 0,
-    nprovparams = 0,
-    _clearAll = 0;
+var providerSelectionUnlockCount = 0,
+    providerSettingsUnlockCount = 0;
 
-/**
- * Toggle the "Show providers?" / "Hide providers?" setting.
- * Requires 7 rapid invocations (nselprov counter) before the confirmation
- * dialog appears — a hidden/secret access pattern.
- * Checks parental PIN gate (sPSprovs).
- *
- * Side effects: Writes 'noSelProv' to stb storage, then calls restart().
- */
-export function noSelProv(): void {
-    if (++nselprov < 7) return;
-    if (sPSprovs && parentPIN != "*" && !(window as any).parentAccess) {
-        if (typeof (window as any).enterPinAndSetAccess === "function") {
-            (window as any).enterPinAndSetAccess(noSelProv);
-        }
-        return;
-    }
-    var e = Number.parseInt(stbGetItem("noSelProv")) || 0;
-    confirmBox(e ? "Show providers?" : "Hide providers?", function () {
-        stbSetItem("noSelProv", e ? "1" : "0");
-        restart();
-    });
-    nselprov = 0;
+function visibilityRevision(key: string, changed?: boolean): number {
+    var extra = (window as any).__ottExtraSettings;
+    return extra ? (changed ? extra.changed(key) : extra.revision(key)) : 0;
 }
 
-/**
- * Toggle the "Show provider settings?" / "Hide provider settings?" flag.
- * Requires 7 rapid invocations (nprovparams counter) before confirmation —
- * same hidden-access pattern as noSelProv.
- * Checks parental PIN gate (sPSoptions).
- *
- * Side effects: Writes 'noProvParam' to stb storage, then calls restart().
- */
-export function noProvParam(): void {
-    if (++nprovparams < 7) return;
-    if (sPSoptions && parentPIN != "*" && !(window as any).parentAccess) {
-        if (typeof (window as any).enterPinAndSetAccess === "function") {
-            (window as any).enterPinAndSetAccess(noProvParam);
-        }
-        return;
+/** Shared PIN-gated confirmation; stale open dialogs cannot replace newer settings. */
+function confirmProviderVisibility(
+    key: string,
+    scope: string,
+    resume: () => void
+): boolean {
+    if ((window as any).__ottParental.needs(scope)) {
+        if (typeof (window as any).enterPinAndSetAccess === "function")
+            (window as any).enterPinAndSetAccess(resume);
+        return false;
     }
-    var e = Number.parseInt(stbGetItem("noProvParam")) || 0;
+    var raw = stbGetItem(key),
+        enabled = Number.parseInt(raw) || 0,
+        revision = visibilityRevision(key);
     confirmBox(
-        e ? "Show provider settings?" : "Hide provider settings?",
+        scope === "providers"
+            ? enabled
+                ? "Show providers?"
+                : "Hide providers?"
+            : enabled
+              ? "Show provider settings?"
+              : "Hide provider settings?",
         function () {
-            stbSetItem("noProvParam", e ? "1" : "0");
+            if (revision !== visibilityRevision(key) || raw !== stbGetItem(key))
+                return;
+            stbSetItem(key, enabled ? "0" : "1");
+            visibilityRevision(key, true);
             restart();
         }
     );
-    nprovparams = 0;
+    return true;
+}
+
+/** Seven presses reveal the provider chooser visibility confirmation. */
+export function toggleProviderSelectionVisibility(): void {
+    if (
+        ++providerSelectionUnlockCount >= 7 &&
+        confirmProviderVisibility(
+            "noSelProv",
+            "providers",
+            toggleProviderSelectionVisibility
+        )
+    )
+        providerSelectionUnlockCount = 0;
+}
+
+/** Seven presses reveal the provider settings visibility confirmation. */
+export function toggleProviderSettingsVisibility(): void {
+    if (
+        ++providerSettingsUnlockCount >= 7 &&
+        confirmProviderVisibility(
+            "noProvParam",
+            "settings",
+            toggleProviderSettingsVisibility
+        )
+    )
+        providerSettingsUnlockCount = 0;
 }
 
 /**
@@ -701,12 +790,13 @@ export function noProvParam(): void {
  * Side effects: Calls stbStop(), then window.location.href = self and reload.
  */
 export function restart(): void {
+    if ((window as any).__ottRemoteInputActive) return;
     stbStop();
     window.location.href = window.location.href;
     window.location.reload();
 }
 declare var setPlayer: () => void;
-declare var getEPGchanelCur:
+declare var getCurrentChannelEpg:
     | ((chId: string, cb: (id: string, data: any[]) => void) => void)
     | null;
 declare var getMediaArray:
@@ -772,15 +862,15 @@ declare var sBufSize: number;
 declare var sAutorun: number;
 declare var sThumbnail: number;
 declare var p_pref: string;
-declare var _epgDomen: string;
+declare var providerEpgBaseUrl: string;
 declare var ott_event: any;
 declare var keyStrings: Record<string, string>;
 declare function _(key: string, ...args: any[]): string;
-declare function getWidthK(): number;
-declare function getHeightK(): number;
+declare function getViewportWidthScale(): number;
+declare function getViewportHeightScale(): number;
 declare var aboutKeyHandler: (key: number) => boolean;
-declare var saveCPD: () => void;
-declare var restoreCPD: () => void;
+declare var saveListPanelState: () => void;
+declare var restoreListPanelState: () => void;
 declare var stbExit: () => void;
 declare var version: string;
 declare var s: string;
@@ -789,199 +879,343 @@ declare var getThumbnail: (url: string) => string;
 declare var scrollUp: (el: string, px: number, delay: number) => void;
 declare var listDataArray: any[];
 declare var optionsArr: { action: any; name?: string; desc?: string }[];
-declare var addBtn2menu: (arr: any[], action: any, label: string) => void;
+declare var prependMenuButtonHint: (
+    arr: any[],
+    action: any,
+    label: string
+) => void;
 declare var getListItemFn: (item: any, idx: number) => string;
 declare var detailListActionFn: () => void;
 declare var popupList: (i?: any) => void;
-declare var optIndexOf: (action: any) => number;
+declare var findOptionIndex: (action: any) => number;
 declare var confirmBox: (
     message: string,
     onYes: () => void,
     onNo?: () => void
 ) => void;
 
-// ─── Load provider script ─────────────────────────────────────────────────────
+// ─── Load provider ────────────────────────────────────────────────────────────
+
+// Read the current owner at every fence; callbacks may replace it.
+function isOwner(commandLoad: object): boolean {
+    return (window as any).__ottCommandChannelLoad === commandLoad;
+}
+
+function desktopReady(commandLoad: object): void {
+    if (!isOwner(commandLoad)) return;
+    (window as any).__ottDesktopOpenReady = true;
+    (window as any).__ottLocalDrop?.ready?.();
+}
 
 /**
- * Load a provider script dynamically from /prov/{id}/prov.js.
+ * Mount a registered provider instance or load its retained compatibility script.
  * Resets global function overrides (playChannel, channelsList, etc.) to
- * internal implementations, restores base popup state, then fetches the
- * provider's prov.js via getScriptDOM.
+ * internal implementations and restores base popup state. Full dealer extensions
+ * outside the built-in inventory keep their external /prov/{id}/prov.js contract. A missing built-in
+ * driver fails closed, since its historical script is excluded from packages.
  *
  * Flow:
  * 1. Resolve provider ID from URL query string or stb storage.
  * 2. Clear out provider callback overrides (playChannel, etc.).
  * 3. Restore savedPopup state (popupActions/Array/Detail).
- * 4. Load prov.js; on success call duneAddSettings → loadChannels.
+ * 4. Mount the instance or load its script, then call duneAddSettings → loadChannels.
  * 5. On failure call onError → firstRun().
  *
  * Side effects: DOM mutations to #launch / #dialogbox, calls stbStop() if
  * playing, calls closeList(), writes to provider storage for 'ottplayprov'.
  * Logs extensively to console.
  *
- * Edge case: If noSelProv=1, removes selectProvaider action from optionsArr.
- * If noProvParam=1, splices provider settings out of popup arrays.
+ * Edge case: The stored "noSelProv" flag hides the provider-selection action.
+ * The stored "noProvParam" flag hides provider settings in popup arrays.
  */
-export function loadProv(providerId?: string): void {
-    if (!isProviderAllowed((window as any)._pendingProvId || ""))
-        (window as any)._pendingProvId = "";
-    // An explicit choice made from Demo wins for this load only. The stored
-    // URL/noSelProv restrictions still apply to ordinary provider reloads.
-    var demoProviderSelection =
-        (window as any).ottplayDemoActive === true && providerId
-            ? providerId
-            : "";
-    // A provider switch retires demo playback before any asynchronous load.
-    if ((window as any).ottplayDemoActive === true) {
-        var demoMenuIndex = popupActions.indexOf(selectProvaider);
-        if (demoMenuIndex !== -1) {
-            popupActions.splice(demoMenuIndex, 1);
-            popupArray.splice(demoMenuIndex, 1);
-            popupDetail.splice(demoMenuIndex, 1);
-        }
-        // Native PiP lives outside these DOM video elements. Use the public
-        // shell hook so its decoder/looper and pending startup are retired too.
-        (window as any).pipIndex = null;
-        if (typeof window.stbStopPip === "function") {
-            try {
-                window.stbStopPip();
-            } catch (error) {
-                console.warn("[loadProv] demo PiP stop failed:", error);
-            }
-        }
+export function loadProv(
+    providerId?: string,
+    localSession?: () => (() => void) | void
+): void {
+    if ((window as any).__ottStandby?.blocked()) return;
+    var kiosk = (window as any).__ottKiosk;
+    if (kiosk && kiosk.enabled()) {
+        if ((window as any).__ottActiveProviderDriver) return;
+        providerId = kiosk.snapshot().provider;
     }
-    (window as any).ottplayDemoActive = false;
-    restoreDemoMute();
-    for (var demoVideoIndex = 0; demoVideoIndex < 2; demoVideoIndex++) {
-        var demoVideo = document.getElementById(
-            demoVideoIndex ? "videopip" : "video"
-        ) as HTMLVideoElement | null;
-        if (demoVideo) demoVideo.loop = false;
-    }
-    cancelPortChannelIdMigration();
-    cancelMediaLoad();
-    invalidateEpgCache();
-    /**
-     * Handle provider script load failure.
-     * Clears the pending provider, alerts the error (unless 'no' provider),
-     * and falls back to firstRun().
-     *
-     * Side effects: Alert dialog; DOM append to launch_id; hides the element.
-     */
-    function onError(): void {
-        (window as any)._pendingProvId = "";
-        if (s !== "no") {
-            alert(s + ": load error!!!");
-        }
-        $(launch_id)
-            .append("<br/><b>Failed to load provider script !!!</b>")
-            .hide();
-        firstRun();
-    }
-
-    if (!$("#launch").is(":visible")) {
-        if (stbIsPlaying()) stbStop();
-        $("#dialogbox")
-            .html(
-                '<div class="ott-spinner" aria-hidden="true"><span class="blob"></span><span class="blob"></span><span class="blob"></span><span class="blob"></span></div>'
-            )
-            .show();
-        launch_id = "#dialogbox";
-        closeList();
-    }
-
-    version = savedPopup.ver;
-    getEPGchanelCur = null;
-    getMediaArray = null;
-    // Assign provider callback stubs (ported from original)
-    if (typeof _playChannel !== "undefined") playChannel = _playChannel;
-    if (typeof _channelsList !== "undefined") channelsList = _channelsList;
-    if (typeof _bucketsList !== "undefined") bucketsList = _bucketsList;
-    if (typeof _playMedia !== "undefined") playMedia = _playMedia;
-    if (typeof _providerGetItem !== "undefined")
-        providerGetItem = _providerGetItem;
-    if (typeof _providerHasItem !== "undefined")
-        providerHasItem = _providerHasItem;
-    if (typeof _providerHasItemValue !== "undefined")
-        providerHasItemValue = _providerHasItemValue;
-    if (typeof _providerSetItem !== "undefined")
-        providerSetItem = _providerSetItem;
-    if (typeof _providerDelItem !== "undefined")
-        providerDelItem = _providerDelItem;
-
-    // Restore base popup state (saved before any provider script ran)
-    if (savedPopup.popupActions.length) {
-        popupActions.splice(0, popupActions.length, ...savedPopup.popupActions);
-        popupArray.splice(0, popupArray.length, ...savedPopup.popupArray);
-        popupDetail.splice(0, popupDetail.length, ...savedPopup.popupDetail);
-    } else {
-        // Fallback when savedPopup was never snapshotted: reuse the single
-        // concat allocator published on window.* by src/index.ts. Do not
-        // hardcode a second 20-label table here (HS5 / prov.js depend on
-        // one shared popupActions/popupArray/popupDetail identity).
-        var wPop = window as any;
-        if (wPop.popupActions && wPop.popupActions.length) {
-            popupActions.splice(0, popupActions.length, ...wPop.popupActions);
-            popupArray.splice(0, popupArray.length, ...wPop.popupArray);
-            popupDetail.splice(0, popupDetail.length, ...wPop.popupDetail);
-        } else {
-            console.warn(
-                "[loadProv] popup fallback: window.popupActions empty; menu may be wrong"
-            );
-        }
-    }
-
-    var matchResult = window.location.search.match(/\?([^&]+)/);
-    // Keep an explicitly selected demo after restarting a URL-pinned player.
-    // The existing ?clear reset must still be able to clear that selection.
+    if (providerId && !localSession)
+        (window as any).__ottLocalMedia?.cancelDroppedVideo?.();
+    var commandLoad = {};
+    (window as any).__ottCommandChannelLoad = commandLoad;
+    (window as any).commandChannelsReady = false;
+    (window as any).__ottDesktopOpenReady = false;
+    var nativeCompanion = (window as any).__ottMediaCompanion;
     if (
-        demoProviderSelection ||
-        providerId === "demo" ||
-        (stbGetItem("ottplayprov") === "demo" &&
-            (!matchResult || matchResult[1].replace(/!/g, "") !== "clear"))
-    )
-        matchResult = null;
-    s = "";
-    if (matchResult !== null) {
-        s = matchResult[1].replace(/!/g, "");
-        if (s === "clear") {
-            stbSetItem("ottplayprov", "");
-            stbSetItem("noSelProv", "0");
-            s = "";
-        }
-        if (s.indexOf("*") > -1 && !stbGetItem("ottplayprov")) {
-            s = s.replace(/\*/g, "");
-            if (isProviderAllowed(s) && arrayProvaiders.indexOf(s) > -1) {
-                stbSetItem("ottplayprov", s);
-                stbSetItem("noSelProv", "1");
-                s = "";
-            }
-        }
-        if (!isProviderAllowed(s) || arrayProvaiders.indexOf(s) === -1) s = "";
-    }
-    if (s) delOption(selectProvaider);
-    else
-        s =
-            demoProviderSelection ||
-            (providerId === "demo" ? "demo" : stbGetItem("ottplayprov") || s);
-    if (!isProviderAllowed(s) || arrayProvaiders.indexOf(s) === -1) s = "";
-    if (!s) {
-        s = "no";
-        onError();
+        (providerId || stbGetItem("ottplayprov")) === "torrent" &&
+        nativeCompanion?.nativePending()
+    ) {
+        nativeCompanion.capabilities().then(function () {
+            if (isOwner(commandLoad)) loadProv(providerId, localSession);
+        });
         return;
     }
-    if (Number.parseInt(stbGetItem("noSelProv") || "0"))
-        delOption(selectProvaider);
-    else {
-        $(launch_id).append("<br/>");
-        $(launch_id).append(
-            document.createTextNode("Loading provider " + s + " script ...")
-        );
-        delOption(edit_dealer);
+    (window as any).__ottMissingCatalogSelection = false;
+    (window as any).__ottPlayerState?.changed();
+    (window as any).__ottCatalogSelectedId = undefined;
+    (window as any).__ottParental.revoke();
+    if (!isOwner(commandLoad)) return;
+    if (localSession && (window as any).__ottClassicPlayback)
+        (window as any).__ottClassicPlayback.checkpointNow();
+    if (!isOwner(commandLoad)) return;
+    if ((window as any).__ottClassicPlayback)
+        (window as any).__ottClassicPlayback.cancel();
+    if (!isOwner(commandLoad)) return;
+    var providerRuntime = (window as any).__ottProviderRuntime.classic;
+    var previousDriver = (window as any).__ottActiveProviderDriver;
+    if (previousDriver) {
+        // Abort can synchronously select another source. Detach this instance
+        // before teardown, then let the newer selection keep all published state.
+        (window as any).__ottActiveProviderDriver = null;
+        if ((window as any).__ottClassicScreenPort)
+            (window as any).__ottClassicScreenPort.invalidate();
+        previousDriver.dispose();
+        if (!isOwner(commandLoad)) return;
     }
-    getScriptDOM(
-        host + "/prov/" + s + "/prov.js?" + __cv,
-        function () {
+    // Legacy scripts execute into shared globals. Delay the next reset until
+    // any previously requested script has finished evaluating, then run only
+    // the latest selection. Session disposal is immediate, before that wait.
+    providerRuntime.replace(function (providerSession: any) {
+        if (!isOwner(commandLoad)) return;
+        var rollback: (() => void) | void;
+        try {
+            rollback = localSession && localSession();
+        } catch (_) {
+            onError();
+            return;
+        }
+        providerSession.own(function () {
+            rollback = undefined;
+        });
+        if (!isOwner(commandLoad)) return;
+        if (!isProviderAllowed((window as any)._pendingProvId || ""))
+            (window as any)._pendingProvId = "";
+        // An explicit choice made from Demo wins for this load only. The stored
+        // URL and stored provider-visibility restrictions still apply on reload.
+        var demoProviderSelection =
+            (window as any).ottplayDemoActive === true && providerId
+                ? providerId
+                : "";
+        // A provider switch retires demo playback before any asynchronous load.
+        if ((window as any).ottplayDemoActive === true) {
+            var demoMenuIndex = popupActions.indexOf(showProviderSelection);
+            if (demoMenuIndex !== -1) {
+                popupActions.splice(demoMenuIndex, 1);
+                popupArray.splice(demoMenuIndex, 1);
+                popupDetail.splice(demoMenuIndex, 1);
+            }
+            // Native PiP lives outside these DOM video elements. Use the public
+            // shell hook so its decoder/looper and pending startup are retired too.
+            (window as any).pipIndex = null;
+            if (typeof window.stbStopPip === "function") {
+                try {
+                    window.stbStopPip();
+                } catch (error) {
+                    console.warn("[loadProv] demo PiP stop failed:", error);
+                }
+            }
+        }
+        (window as any).ottplayDemoActive = false;
+        restoreDemoMute();
+        for (var demoVideoIndex = 0; demoVideoIndex < 2; demoVideoIndex++) {
+            var demoVideo = document.getElementById(
+                demoVideoIndex ? "videopip" : "video"
+            ) as HTMLVideoElement | null;
+            if (demoVideo) demoVideo.loop = false;
+        }
+        cancelPortChannelIdMigration();
+        cancelMediaLoad();
+        if ((window as any).providerMediaClient) {
+            (window as any).providerMediaClient.dispose();
+            (window as any).providerMediaClient = null;
+        }
+        invalidateEpgCache();
+        /**
+         * Handle provider script load failure.
+         * Clears the pending provider, alerts the error (unless 'no' provider),
+         * and falls back to firstRun().
+         *
+         * Side effects: Alert dialog; DOM append to launch_id; hides the element.
+         */
+        function onError(): void {
+            if (!providerSession.active()) return;
+            if (!isOwner(commandLoad)) return;
+            var cancel = rollback;
+            rollback = undefined;
+            if (cancel) cancel();
+            if (!providerSession.active()) return;
+            if (!isOwner(commandLoad)) return;
+            (window as any)._pendingProvId = "";
+            var failedProvider = typeof s === "undefined" ? "" : s;
+            if (failedProvider !== "no") {
+                alert(
+                    _("Failed to load!") +
+                        (failedProvider ? " (" + failedProvider + ")" : "")
+                );
+            }
+            $(launch_id)
+                .append("<br/><b>" + _("Failed to load!") + "</b>")
+                .hide();
+            firstRun();
+            desktopReady(commandLoad);
+        }
+
+        if (!$("#launch").is(":visible")) {
+            if (stbIsPlaying()) stopSourcePlayback();
+            $("#dialogbox")
+                .html(
+                    '<div class="ott-spinner" aria-hidden="true"><span class="blob"></span><span class="blob"></span><span class="blob"></span><span class="blob"></span></div>'
+                )
+                .show();
+            launch_id = "#dialogbox";
+            closeList();
+        }
+
+        version = savedPopup.ver;
+        getCurrentChannelEpg = null;
+        getMediaArray = null;
+        // Assign provider callback stubs (ported from original)
+        if (typeof _playChannel !== "undefined") playChannel = _playChannel;
+        if (typeof _channelsList !== "undefined") channelsList = _channelsList;
+        if (typeof _bucketsList !== "undefined") bucketsList = _bucketsList;
+        if (typeof _playMedia !== "undefined") playMedia = _playMedia;
+        if (typeof _providerGetItem !== "undefined")
+            providerGetItem = _providerGetItem;
+        if (typeof _providerHasItem !== "undefined")
+            providerHasItem = _providerHasItem;
+        if (typeof _providerHasItemValue !== "undefined")
+            providerHasItemValue = _providerHasItemValue;
+        if (typeof _providerSetItem !== "undefined")
+            providerSetItem = _providerSetItem;
+        if (typeof _providerDelItem !== "undefined")
+            providerDelItem = _providerDelItem;
+
+        // Restore base popup state (saved before any provider script ran)
+        if (savedPopup.popupActions.length) {
+            popupActions.splice(
+                0,
+                popupActions.length,
+                ...savedPopup.popupActions
+            );
+            popupArray.splice(0, popupArray.length, ...savedPopup.popupArray);
+            popupDetail.splice(
+                0,
+                popupDetail.length,
+                ...savedPopup.popupDetail
+            );
+        } else {
+            // Fallback when savedPopup was never snapshotted: reuse the single
+            // concat allocator published on window.* by src/index.ts. Do not
+            // hardcode a second 20-label table here (HS5 / provider.js depend on
+            // one shared popupActions/popupArray/popupDetail identity).
+            var wPop = window as any;
+            if (wPop.popupActions && wPop.popupActions.length) {
+                popupActions.splice(
+                    0,
+                    popupActions.length,
+                    ...wPop.popupActions
+                );
+                popupArray.splice(0, popupArray.length, ...wPop.popupArray);
+                popupDetail.splice(0, popupDetail.length, ...wPop.popupDetail);
+            } else {
+                console.warn(
+                    "[loadProv] popup fallback: window.popupActions empty; menu may be wrong"
+                );
+            }
+        }
+
+        var matchResult =
+            localSession ||
+            (window as any).__ottLocalMedia?.hasDroppedVideo?.() ||
+            (kiosk && kiosk.enabled())
+                ? null
+                : window.location.search.match(/\?([^&]+)/);
+        // Keep an explicitly selected demo after restarting a URL-pinned player.
+        // The existing ?clear reset must still be able to clear that selection.
+        if (
+            demoProviderSelection ||
+            providerId === "demo" ||
+            (stbGetItem("ottplayprov") === "demo" &&
+                (!matchResult || matchResult[1].replace(/!/g, "") !== "clear"))
+        )
+            matchResult = null;
+        s = "";
+        if (matchResult !== null) {
+            s = matchResult[1].replace(/!/g, "");
+            if (s === "clear") {
+                stbSetItem("ottplayprov", "");
+                stbSetItem("noSelProv", "0");
+                s = "";
+            }
+            if (s.indexOf("*") > -1 && !stbGetItem("ottplayprov")) {
+                s = s.replace(/\*/g, "");
+                if (isProviderAllowed(s) && providerIds.indexOf(s) > -1) {
+                    stbSetItem("ottplayprov", s);
+                    stbSetItem("noSelProv", "1");
+                    s = "";
+                }
+            }
+            if (!isProviderAllowed(s) || providerIds.indexOf(s) === -1) s = "";
+        }
+        if (s) removeOption(showProviderSelection);
+        else
+            s =
+                (kiosk && kiosk.enabled() ? kiosk.snapshot().provider : "") ||
+                (localSession ? providerId : "") ||
+                demoProviderSelection ||
+                (providerId === "demo"
+                    ? "demo"
+                    : stbGetItem("ottplayprov") || s);
+        if (!isProviderAllowed(s) || providerIds.indexOf(s) === -1) s = "";
+        if (!s) {
+            s = "no";
+            onError();
+            return;
+        }
+        if (Number.parseInt(stbGetItem("noSelProv") || "0"))
+            removeOption(showProviderSelection);
+        else {
+            $(launch_id).append("<br/>");
+            $(launch_id).append(
+                document.createTextNode("Loading provider " + s + " script ...")
+            );
+            removeOption(edit_dealer);
+        }
+        var driverRegistry = (window as any).__ottProviderDrivers;
+        var usesDriver = driverRegistry.registry.has(s);
+        // Built-in scripts are not shipped. Only Full dealer-added selections
+        // outside the managed inventory may use the compatibility loader.
+        if (
+            !usesDriver &&
+            (isPlayDistribution() ||
+                (window as any).__ottProviderDriverProfiles.some(function (
+                    profile: any
+                ) {
+                    return profile.id === s;
+                }))
+        ) {
+            onError();
+            return;
+        }
+        function providerReady() {
+            if (!isOwner(commandLoad)) return;
+            // OTTPLAY_FULL_ONLY_BEGIN
+            // Future guide/media/stream requests keep their provider ownership even when
+            // invoked later from UI callbacks. Catalog fetches have a separate
+            // reload lifetime below, so do not bind getChannelsArray here.
+            if (!usesDriver)
+                providerRuntime.bind(providerSession, [
+                    "getEPGchanel",
+                    "getEPGchanelCur",
+                    "getMediaArray",
+                    "getChannelUrl",
+                    "getArchiveUrl",
+                ]);
+            // OTTPLAY_FULL_ONLY_END
             try {
                 if (typeof duneAddSettings === "function") {
                     $(launch_id).append("<br/>Loading settings...");
@@ -991,14 +1225,16 @@ export function loadProv(providerId?: string): void {
                     (window as any).popupActions = popupActions;
                     (window as any).popupArray = popupArray;
                     (window as any).popupDetail = popupDetail;
-                    var idx = popupActions.indexOf(noProvParam) + 1;
+                    var idx =
+                        popupActions.indexOf(toggleProviderSettingsVisibility) +
+                        1;
                     duneAddSettings(idx);
                     // Sync the window globals back into the working arrays so
                     // a provider's modifications become the new popup state.
                     //
                     // GUARDED ON PURPOSE. The three assignments above alias
                     // window.popupActions/popupArray/popupDetail to the very
-                    // same array objects, and every prov/*/prov.js plugin
+                    // same array objects, and every providers/*/provider.js plugin
                     // mutates them in place (.splice()/.push(), never
                     // `= [...]`), so the working arrays are already current
                     // here. The previous unguarded version did
@@ -1024,8 +1260,14 @@ export function loadProv(providerId?: string): void {
                         // settings have been filtered, without changing locks.
                         var demoExit = popupActions.indexOf(optionsList);
                         if (demoExit < 0) demoExit = popupActions.length;
-                        if (popupActions.indexOf(selectProvaider) === -1) {
-                            popupActions.splice(demoExit, 0, selectProvaider);
+                        if (
+                            popupActions.indexOf(showProviderSelection) === -1
+                        ) {
+                            popupActions.splice(
+                                demoExit,
+                                0,
+                                showProviderSelection
+                            );
                             popupArray.splice(
                                 demoExit,
                                 0,
@@ -1037,9 +1279,9 @@ export function loadProv(providerId?: string): void {
                                 _("Choose provider")
                             );
                         }
-                        if (optIndexOf(selectProvaider) === -1)
+                        if (findOptionIndex(showProviderSelection) === -1)
                             optionsArr.push({
-                                action: selectProvaider,
+                                action: showProviderSelection,
                                 name: "Change provider",
                             });
                     }
@@ -1055,14 +1297,20 @@ export function loadProv(providerId?: string): void {
                         const img = $("<img>");
                         img.attr(
                             "src",
-                            host + "/prov/" + s + "/logo.png?" + __av
+                            host +
+                                (usesDriver ? "/providers/" : "/prov/") +
+                                s +
+                                (s === "plex" || s === "vportal"
+                                    ? "/logo.svg?"
+                                    : "/logo.png?") +
+                                __av
                         );
                         img.attr("alt", " ");
                         img.css("position", "absolute");
                         if (launch_id !== "#dialogbox") {
                             img.css("top", "100px");
                             img.css("right", "100px");
-                            img.attr("width", "25%");
+                            img.css("max-width", "25%");
                             img.css("max-height", "25%");
                         } else {
                             img.css("top", "6px");
@@ -1074,12 +1322,12 @@ export function loadProv(providerId?: string): void {
                         });
                         $(launch_id).append(img);
                     }
-                    if (typeof getEPGchanelCur !== "function")
-                        getEPGchanelCur = epgCash
-                            ? getEPGchanelCached
-                            : getEPGchanel;
-                    // Expose for doGetCurProg queue processing
-                    (window as any).getEPGchanelCurCached = getEPGchanelCur;
+                    if (typeof getCurrentChannelEpg !== "function")
+                        getCurrentChannelEpg = epgCacheCapacity
+                            ? getChannelEpgCached
+                            : getChannelEpg;
+                    // Retained current-guide transport ABI; owned display requests use GuideService.
+                    (window as any).getCachedChannelEpg = getCurrentChannelEpg;
                     loadChannels();
                 } else {
                     console.error("duneAddSettings is not a function");
@@ -1096,148 +1344,262 @@ export function loadProv(providerId?: string): void {
                         ", typeof " +
                         typeof e
                 );
+            } finally {
+                desktopReady(commandLoad);
             }
-        },
-        function (e: any) {
-            console.error(e);
-            onError();
         }
-    );
+        function mountDriver(): void {
+            if (!providerSession.active()) return;
+            if (!isOwner(commandLoad)) return;
+            driverRegistry.mount(window, s, providerSession);
+            if (providerSession.active()) providerReady();
+        }
+        if (usesDriver) {
+            var assets = (window as any).__ottProviderAssets;
+            if (assets) {
+                var profile = (
+                    window as any
+                ).__ottProviderDriverProfiles.filter(function (value: any) {
+                    return value.id === s;
+                })[0];
+                assets.classic.ensure(
+                    profile ? profile.kind : "",
+                    host,
+                    __cv,
+                    providerSession,
+                    mountDriver,
+                    function (error: any) {
+                        if (!providerSession.active()) return;
+                        if (!isOwner(commandLoad)) return;
+                        console.error(error);
+                        onError();
+                    }
+                );
+            } else {
+                // Source-module consumers may preload all driver implementations.
+                mountDriver();
+            }
+        } else {
+            // OTTPLAY_FULL_ONLY_BEGIN
+            providerRuntime.loadScript(
+                providerSession,
+                getScriptDOM,
+                host + "/prov/" + s + "/prov.js?" + __cv,
+                providerReady,
+                function (e: any) {
+                    console.error(e);
+                    onError();
+                }
+            );
+            // OTTPLAY_FULL_ONLY_END
+        }
+    }, true);
 }
 
 // ─── Load channels ────────────────────────────────────────────────────────────
 
 /**
- * Load channels via the provider's getChanelsArray callback.
+ * Load channels via the provider's getChannelsArray callback.
  * Resets all channel/category/EPG state to defaults, then restores
  * persisted values from provider storage (catIndex, aAspects, etc.).
  *
  * Side effects: Clears channels, epg, catsArray, cats, favoritesArray,
  * parentalArray, etc. Writes to DOM (#launch / #dialogbox). Calls
- * getChanelsArray(onChanelsLoaded) to trigger the actual provider fetch.
+ * getChannelsArray(onChannelsLoaded) to trigger the actual provider fetch.
  * Calls setPlayerMode() and setPlayer().
  *
  * Edge case: Stops any active playback before loading.
  */
 export function loadChannels(): void {
-    var idMigration = beginPortChannelIdMigration();
-    if (!$("#launch").is(":visible")) {
-        if (stbIsPlaying()) stbStop();
-        if (launch_id !== "#dialogbox")
+    if ((window as any).__ottStandby?.blocked()) return;
+    if ((window as any).__ottClassicScreenPort)
+        (window as any).__ottClassicScreenPort.invalidate();
+    if ((window as any).__ottClassicPlayback)
+        (window as any).__ottClassicPlayback.cancel();
+    if ((window as any).__ottChannels) (window as any).__ottChannels.reset();
+    var driver = (window as any).__ottActiveProviderDriver;
+    var driverOwned = !!driver;
+    var libraryOnly = !!(driver && driver.capabilities.libraryOnly);
+    // A restored local folder can take time to enumerate. Its catalog still
+    // produces channels, but boot must reveal the normal loading UI before
+    // waiting for filesystem access, just as for a remote media library.
+    var libraryLoading =
+        libraryOnly ||
+        !!(
+            driver &&
+            (driver.id === "offline" || driver.capabilities.mediaPlaylist)
+        );
+    var catalogSession = (
+        window as any
+    ).__ottProviderRuntime.classic.beginCatalog(driverOwned);
+    var commandLoad = {};
+    (window as any).__ottCommandChannelLoad = commandLoad;
+    (window as any).commandChannelsReady = false;
+    try {
+        var idMigration = beginPortChannelIdMigration();
+        (window as any).__ottPlayerState?.changed();
+        if (libraryLoading || !$("#launch").is(":visible")) {
+            if (stbIsPlaying()) stopSourcePlayback();
             $("#dialogbox")
                 .html(
                     '<center><div class="ott-spinner" aria-hidden="true"><span class="blob"></span><span class="blob"></span><span class="blob"></span><span class="blob"></span></div></center>'
                 )
                 .show();
-        launch_id = "#dialogbox";
-        closeList();
-    }
-
-    primaryIndex = providerGetNum("primaryIndex", 0);
-    cList = [];
-    // Clear channel data in-place to keep window.channels and channels references in sync
-    for (var _ck in channels) {
-        delete channels[_ck];
-    }
-    invalidateEpgCache();
-    curList = [];
-    catsArray = [];
-    cats = {};
-    parentalArray = [];
-    favoritesArray = [];
-    prevArr = providerGetJson("prevArr", []);
-    medHistory = providerGetJson("medHistory", []);
-    medFavorites = providerGetJson("medFavorites", []);
-    mediaUrls = null;
-    _crData = { catIndex: -1, data: [], selIndex: 0 };
-    catIndex = providerGetNum("catIndex", 0);
-    aAspects = providerGetJson("aAspects", {});
-    aAudios = providerGetJson("aAudios", {});
-    aZooms = providerGetJson("aZooms", {});
-    aSubs = providerGetJson("aSubs", {});
-    sShowNum = providerGetNum("sShowNum", 1);
-    sShowName = providerGetNum("sShowName", 1);
-    sShowPikon = providerGetNum("sShowPikon", 1);
-    sShowProgress = providerGetNum("sShowProgress", 1);
-    sShowProgram = providerGetNum("sShowProgram", 1);
-    sShowDescr = providerGetNum("sShowDescr", 1);
-    // Default 1 matches loadSettings/channels; Channel list settings save via
-    // providerSetItem (prefixed), while loadSettings reads unprefixed keys.
-    sShowArchive = providerGetNum("sShowArchive", 1);
-    sPreview = providerGetNum("sPreview", 0);
-    // Channel-list sShow* live in provider-prefixed storage. Boot
-    // applySettingsToWindow used unprefixed loadSettings defaults, so
-    // listFlag(window→let) ignored toggles. Sync window + typed settings.
-    var wShow = window as any;
-    wShow.sShowNum = sShowNum;
-    wShow.sShowName = sShowName;
-    wShow.sShowPikon = sShowPikon;
-    wShow.sShowProgress = sShowProgress;
-    wShow.sShowProgram = sShowProgram;
-    wShow.sShowDescr = sShowDescr;
-    wShow.sShowArchive = sShowArchive;
-    wShow.sPreview = sPreview;
-    if (wShow.settings) {
-        wShow.settings.showNumber = sShowNum;
-        wShow.settings.showName = sShowName;
-        wShow.settings.showPicon = sShowPikon;
-        wShow.settings.showProgress = sShowProgress;
-        wShow.settings.showProgram = sShowProgram;
-        wShow.settings.showDescription = sShowDescr;
-        wShow.settings.showArchive = sShowArchive;
-        wShow.settings.preview = sPreview;
-    }
-    // Mirror into unprefixed stb keys so boot loadSettings does not resurrect
-    // defaults over provider-scoped Channel list settings.
-    try {
-        if (typeof wShow.stbSetItem === "function") {
-            wShow.stbSetItem("sShowNum", String(sShowNum));
-            wShow.stbSetItem("sShowName", String(sShowName));
-            wShow.stbSetItem("sShowPikon", String(sShowPikon));
-            wShow.stbSetItem("sShowProgress", String(sShowProgress));
-            wShow.stbSetItem("sShowProgram", String(sShowProgram));
-            wShow.stbSetItem("sShowDescr", String(sShowDescr));
-            wShow.stbSetItem("sShowArchive", String(sShowArchive));
-            wShow.stbSetItem("sPreview", String(sPreview));
+            launch_id = "#dialogbox";
+            closeList();
+            if (libraryLoading) {
+                $("#launch").hide();
+                if (typeof (window as any).clearBootHide === "function")
+                    (window as any).clearBootHide();
+            }
         }
-    } catch (_mir) {}
-    // Load provider preferences; webOS chooses its engine automatically while
-    // other platforms retain their supported manual choices.
-    sPlayers = providerGetNum("sPlayers", getDefaultPlayerMode());
-    // Imported Auto must select a playable engine, including browsers without
-    // native HLS support, as well as an available menu item on STBs.
-    // Keep stored preferences intact when normalizing for another platform.
-    sPlayers = normalizePlayerMode(sPlayers);
-    wShow.sPlayers = sPlayers;
-    if (wShow.settings) wShow.settings.players = sPlayers;
-    console.log("[loadChannels] sPlayers from storage=" + sPlayers);
-    setPlayerMode(sPlayers);
-    sNextCount = providerGetNum("sNextCount", 0);
-    sNextCountL = sNextCount + 1;
-    if (sNextCount === -1) sNextCount = 0;
-    if (typeof setPlayer === "function") setPlayer();
 
-    $(launch_id).append("<br/>Loading channel list...");
-    // If getChanelsArray doesn't call back (e.g. empty playlist URL), hide spinners after timeout
-    var _loadTimer = setTimeout(function () {
-        $("#dialogbox").hide();
-        $("#buffering").hide();
-        $("#launch").hide();
-        if (typeof (window as any).clearBootHide === "function")
-            (window as any).clearBootHide();
-    }, 3000);
-    getChanelsArray(function () {
-        clearTimeout(_loadTimer);
-        finishPortChannelIdMigration(idMigration);
-        onChanelsLoaded();
-    });
+        // A selector can be opened while the startup overlay is still visible.
+        // Retire its old catalog rows before replacing their identities below.
+        if (
+            (window as any).isListVisible &&
+            (window as any).listKeyHandlerFn === bucketsKeyHandler
+        )
+            closeList(false);
+
+        primaryIndex = providerGetNum("primaryIndex", 0);
+        cList = [];
+        // Clear channel data in-place to keep window.channels and channels references in sync
+        for (var _ck in channels) {
+            delete channels[_ck];
+        }
+        invalidateEpgCache();
+        curList = [];
+        catsArray = [];
+        cats = {};
+        parentalArray = [];
+        favoritesArray = [];
+        prevArr = providerGetJson("prevArr", []);
+        medHistory = providerGetJson("medHistory", []);
+        medFavorites = providerGetJson("medFavorites", []);
+        mediaUrls = null;
+        catIndex = providerGetNum("catIndex", 0);
+        aAspects = providerGetJson("aAspects", {});
+        aAudios = providerGetJson("aAudios", {});
+        aZooms = providerGetJson("aZooms", {});
+        aSubs = providerGetJson("aSubs", {});
+        loadProviderSettings(getDefaultPlayerMode());
+        (window as any).settings.players = normalizePlayerMode(
+            (window as any).settings.players
+        );
+        setPlayerMode((window as any).settings.players);
+        if (typeof setPlayer === "function") setPlayer();
+
+        $(launch_id).append(
+            '<br/><span data-load-phase="">' +
+                (libraryLoading
+                    ? _("Loading. Please wait...")
+                    : "Loading channel list...") +
+                "</span>" +
+                (libraryLoading ? "<br/>" : "")
+        );
+        var loadTimer: ReturnType<typeof setTimeout> | number = -1;
+        var dismissLoading = function (): void {
+            if (!loadTimer) return;
+            clearTimeout(loadTimer);
+            loadTimer = 0;
+            if (!isOwner(commandLoad)) return;
+            $("#dialogbox,#buffering,#launch").hide();
+            if (typeof (window as any).clearBootHide === "function")
+                (window as any).clearBootHide();
+        };
+        (window as any).__ottCommandChannelCancel = {
+            cancel: function () {
+                if (!isOwner(commandLoad)) return;
+                catalogSession.dispose();
+                dismissLoading();
+            },
+            owner: commandLoad,
+        };
+        // Managed drivers settle explicitly, including credential editors. Only
+        // dealer scripts that may omit their callback need the compatibility timer.
+        if (!driverOwned) loadTimer = setTimeout(dismissLoading, 3000);
+        catalogSession.own(dismissLoading);
+        catalogSession.run(function () {
+            getChannelsArray(
+                catalogSession.guard(function () {
+                    dismissLoading();
+                    if (!isOwner(commandLoad)) return;
+                    finishPortChannelIdMigration(idMigration);
+                    onChannelsLoaded();
+                    // Startup callbacks may synchronously switch provider or reload channels.
+                    if (isOwner(commandLoad)) {
+                        (window as any).commandChannelsReady = true;
+                        (window as any).__ottPlayerState?.changed();
+                        var kiosk = (window as any).__ottKiosk;
+                        if (kiosk && typeof kiosk.restoreMedia === "function")
+                            kiosk.restoreMedia();
+                    }
+                }),
+                dismissLoading
+            );
+        });
+    } finally {
+        // Release startup files after synchronous setup, without waiting for
+        // catalog I/O or publishing readiness for a superseded generation.
+        desktopReady(commandLoad);
+    }
 }
 
 // ─── Provider selection UI ────────────────────────────────────────────────────
 
+/** Select a provider from the current registry without bypassing parental or distribution policy. */
+export function selectProviderByIndex(index: number): boolean {
+    if ((window as any).__ottKiosk && (window as any).__ottKiosk.enabled())
+        return false;
+    if (
+        typeof index !== "number" ||
+        !isFinite(index) ||
+        index < 0 ||
+        Math.floor(index) !== index
+    )
+        return false;
+    var id = providerIds[index];
+    if (!id || !isProviderAllowed(id)) return false;
+    if ((window as any).__ottParental.needs("providers")) {
+        enterPinAndSetAccess(function (): void {
+            selectProviderByIndex(providerIds.indexOf(id));
+        });
+        return false;
+    }
+    var localMedia = (window as any).__ottLocalMedia;
+    var ephemeral = !!(window as any).ottpStorage?.localPlayback?.active();
+    if (
+        localMedia?.finishSession &&
+        !localMedia.finishSession(id === "offline")
+    )
+        return false;
+    if (!(window as any).__ottGlobalFavoritesHandoff?.current())
+        (window as any).__ottGlobalFavorites?.navigation?.retire();
+    if (!ephemeral && stbGetItem("ottplayprov") === id) return true;
+    var recent: string[] = [];
+    try {
+        recent = JSON.parse(stbGetItem("ottplayprovs") || "[]");
+    } catch (_error) {}
+    if (!Array.isArray(recent)) recent = [];
+    if (index > providerIds.indexOf("")) {
+        var previous = recent.indexOf(id);
+        if (previous !== -1) recent.splice(previous, 1);
+        recent.push(id);
+        stbSetItem("ottplayprovs", JSON.stringify(recent));
+    }
+    stbSetItem("ottplayprov", id);
+    loadProv(
+        id === "demo" || (window as any).ottplayDemoActive === true
+            ? id
+            : undefined
+    );
+    return true;
+}
+
 /**
  * Show the provider selection list UI.
- * Builds provArray with display names for each known provider, reorders
+ * Builds providerLabels with display names for each known provider, reorders
  * recently used providers to the top, handles PIN parental gate, and
  * installs list handlers for navigation and selection.
  *
@@ -1245,7 +1607,7 @@ export function loadChannels(): void {
  * - showAbout(): Loads and displays the provider's about HTML description.
  * - selectProv(id): Persists the chosen provider and calls loadProv().
  *
- * Side effects: Reorders arrayProvaiders and provArray based on recent
+ * Side effects: Reorders providerIds and providerLabels based on recent
  * usage; writes 'ottplayprov' to stb storage; writes to DOM elements
  * (#listCaption, #listPodval, #listDetail, etc.); calls showPage().
  *
@@ -1254,27 +1616,50 @@ export function loadChannels(): void {
  * - If sNoNumbersKeys, hides number-key shortcuts.
  * - RETURN from a non-dune setup calls firstRun(); otherwise calls optionsList.
  */
-export function selectProvaider(): void {
-    if (sPSprovs && parentPIN !== "*" && !(window as any).parentAccess) {
-        enterPinAndSetAccess(selectProvaider);
+export function showProviderSelection(): void {
+    if ((window as any).__ottParental.needs("providers")) {
+        enterPinAndSetAccess(showProviderSelection);
+        return;
+    }
+    var nativeCompanion = (window as any).__ottMediaCompanion;
+    if (nativeCompanion?.nativePending()) {
+        var priorListItem = (window as any).getListItem;
+        nativeCompanion.capabilities().then(function () {
+            if ((window as any).getListItem === priorListItem)
+                showProviderSelection();
+        });
         return;
     }
     if (isPlayDistribution()) {
         // Imported/recent Full selections cannot expand this registry.
-        arrayProvaiders = ["m3u", "stalker", "xtream", "", "demo"];
-        provArray = null;
+        providerIds = [
+            "m3u",
+            "stalker",
+            "xtream",
+            "plex",
+            "vportal",
+            "demo",
+            "offline",
+            "torrent",
+        ];
+        providerLabels = null;
     }
-    if (!provArray || provArray.some((p) => typeof p !== "string"))
-        provArray = [
+    if (!providerLabels || providerLabels.some((p) => typeof p !== "string"))
+        providerLabels = [
             (sNoColorKeys ? "" : '<div class="btn red">&nbsp;</div>&nbsp;') +
                 _("m3u-m3u8 playlists"),
             (sNoColorKeys ? "" : '<div class="btn green">&nbsp;</div>&nbsp;') +
                 _("Stalker portals"),
             (sNoColorKeys ? "" : '<div class="btn yellow">&nbsp;</div>&nbsp;') +
                 "Xtream-codes",
-            "",
+            (sNoColorKeys ? "" : '<div class="btn blue">&nbsp;</div>&nbsp;') +
+                "Plex",
+            "VPortal",
             _("Demo — moving test pattern"),
+            _("Local videos"),
+            "Torrent",
             // OTTPLAY_FULL_ONLY_BEGIN
+            "",
             "OTTCLUB",
             "Эдем / iLookTV",
             "Шура ТВ",
@@ -1313,12 +1698,22 @@ export function selectProvaider(): void {
             // OTTPLAY_FULL_ONLY_END
         ];
 
+    var torrentIndex = providerIds.indexOf("torrent");
+    if (!isProviderAllowed("torrent") && torrentIndex >= 0) {
+        providerIds.splice(torrentIndex, 1);
+        providerLabels.splice(torrentIndex, 1);
+    } else if (isProviderAllowed("torrent") && torrentIndex < 0) {
+        torrentIndex = providerIds.indexOf("offline") + 1;
+        providerIds.splice(torrentIndex, 0, "torrent");
+        providerLabels.splice(torrentIndex, 0, "Torrent");
+    }
+
     // OTTPLAY_FULL_ONLY_BEGIN
     var cbkey = stbGetItem("cbkey");
     if (!cbkey) {
-        for (var i = 0; i < provArray.length; i++) {
-            if (provArray[i] === "Гомельсат (cbilling)") {
-                provArray.splice(i, 1);
+        for (var i = 0; i < providerLabels.length; i++) {
+            if (providerLabels[i] === "Гомельсат (cbilling)") {
+                providerLabels.splice(i, 1);
                 break;
             }
         }
@@ -1328,7 +1723,7 @@ export function selectProvaider(): void {
 
     /**
      * Display the "about" description HTML for the currently selected provider.
-     * Loads /prov/{id}/about{lang}.html into #listDetail, then copies it into
+     * Loads the built-in or legacy external provider description into #listDetail, then copies it into
      * #listAbout as a full-screen overlay.
      *
      * Side effects: Saves/restores CPD (current page data); shows #listAbout;
@@ -1340,9 +1735,9 @@ export function selectProvaider(): void {
                 listDetail.innerHTML.replace("display:none", "") +
                 "</div>"
         );
-        saveCPD();
+        saveListPanelState();
         aboutKeyHandler = function () {
-            restoreCPD();
+            restoreListPanelState();
             $("#listAbout").hide();
             return true;
         };
@@ -1351,21 +1746,46 @@ export function selectProvaider(): void {
 
     /**
      * Select and persist a provider by its string ID, then reload via loadProv().
-     * If the chosen provider is the same as the current one, opens optionsList
-     * instead. Also updates the recent-providers list in storage.
+     * Re-selecting Stalker opens its current editor; other active providers
+     * return to optionsList. Also updates the recent-providers list in storage.
      *
      * @param id - Provider identifier (e.g. 'm3u', 'stalker').
      *
      * Side effects: Writes 'ottplayprov' and 'ottplayprovs' to stb storage.
      */
     function selectProv(id: string): void {
+        if ((window as any).__ottKiosk && (window as any).__ottKiosk.enabled())
+            return;
         if (!id || !isProviderAllowed(id)) return;
-        if (savedProvId === id) {
-            optionsList(selectProvaider);
+        var localMedia = (window as any).__ottLocalMedia;
+        if (id === "offline" && localMedia) {
+            if (localMedia.finishSession && !localMedia.finishSession(true))
+                return;
+            localMedia.open();
             return;
         }
+        if (savedProvId === id) {
+            var edit = (window as any).__ottEditProvider;
+            if (
+                (id === "stalker" ||
+                    id === "plex" ||
+                    id === "vportal" ||
+                    id === "torrent") &&
+                !Number.parseInt(stbGetItem("noProvParam") || "0") &&
+                edit &&
+                edit()
+            )
+                return;
+            optionsList(showProviderSelection);
+            return;
+        }
+        if (
+            localMedia?.finishSession &&
+            !localMedia.finishSession(id === "offline")
+        )
+            return;
         stbSetItem("ottplayprov", id);
-        if (arrayProvaiders.indexOf(id) > recentCount - 1) {
+        if (providerIds.indexOf(id) >= recentStart) {
             var recent = recentProviders.slice();
             var idx = recent.indexOf(id);
             if (idx !== -1) recent.splice(idx, 1);
@@ -1379,14 +1799,14 @@ export function selectProvaider(): void {
         );
     }
 
-    var recentCount = 3;
+    // Recent services begin after the separator; a protocol-only list has none.
+    var recentStart = providerIds.indexOf("") + 1 || providerIds.length + 1;
     var savedProvId = stbGetItem("ottplayprov") || "no";
     var recentProviders: string[] = [];
     try {
         recentProviders = JSON.parse(stbGetItem("ottplayprovs") || "[]");
     } catch (e) {
         console.error(e);
-        recentProviders = [];
     }
     if (isPlayDistribution()) {
         if (!Array.isArray(recentProviders)) recentProviders = [];
@@ -1400,37 +1820,68 @@ export function selectProvaider(): void {
         // OTTPLAY_FULL_ONLY_BEGIN
         if (!cbkey && prov === "cbilling") return;
         // OTTPLAY_FULL_ONLY_END
-        var idx = arrayProvaiders.indexOf(prov);
-        if (idx === -1) return;
-        arrayProvaiders.splice(idx, 1);
-        arrayProvaiders.splice(recentCount + 1, 0, prov);
-        var name = provArray![idx];
-        provArray!.splice(idx, 1);
-        provArray!.splice(recentCount + 1, 0, name);
+        var idx = providerIds.indexOf(prov);
+        if (idx < recentStart) return;
+        providerIds.splice(idx, 1);
+        providerIds.splice(recentStart, 0, prov);
+        var name = providerLabels![idx];
+        providerLabels!.splice(idx, 1);
+        providerLabels!.splice(recentStart, 0, name);
     });
 
-    selIndex = arrayProvaiders.indexOf(savedProvId);
-    if (selIndex === -1 || selIndex >= provArray!.length) selIndex = 0;
-    listArray = provArray!;
-    listDataArray = provArray!;
+    selIndex = providerIds.indexOf(savedProvId);
+    if (selIndex === -1 || selIndex >= providerLabels!.length) selIndex = 0;
+    listArray = providerLabels!;
+    listDataArray = providerLabels!;
     getListItemFn = function (item: string, idx: number) {
         return (
             "&nbsp;&nbsp;" +
-            (sNoNumbersKeys || idx < recentCount + 1 || idx > 9 + recentCount
+            (sNoNumbersKeys || idx < recentStart || idx - recentStart > 8
                 ? ""
-                : '<div class="btn">' + (idx - recentCount) + "</div>&nbsp;") +
+                : '<div class="btn">' +
+                  (idx - recentStart + 1) +
+                  "</div>&nbsp;") +
             item
         );
     };
     detailListAction = function () {
-        if (
-            arrayProvaiders[selIndex] &&
-            isProviderAllowed(arrayProvaiders[selIndex])
-        ) {
+        var id = providerIds[selIndex];
+        if (id && isProviderAllowed(id)) {
+            var stalkerDescription = id === "stalker";
+            // OTTPLAY_FULL_ONLY_BEGIN
+            stalkerDescription =
+                stalkerDescription || id === "bestlist/stalker";
+            // OTTPLAY_FULL_ONLY_END
+            if (stalkerDescription) {
+                $("#listDetail")
+                    .html("")
+                    .append(
+                        $("<img>")
+                            .attr(
+                                "src",
+                                host + "/providers/" + id + "/logo.png"
+                            )
+                            .attr(
+                                "style",
+                                "float: left; margin-right: 5px; margin-bottom: 5px; border: 0;"
+                            )
+                    )
+                    .append(
+                        document.createTextNode(_("Stalker Portal Provider"))
+                    );
+                return;
+            }
+            var builtIn = (window as any).__ottProviderDrivers.registry.has(id);
             var aboutUrl =
-                host + "/prov/" + arrayProvaiders[selIndex] + "/about";
+                host + (builtIn ? "/providers/" : "/prov/") + id + "/about";
             var lang = stbGetItem("ottplaylang") || "";
-            if (lang === "_eng") lang = "";
+            lang = builtIn
+                ? lang === "_rus"
+                    ? "-ru"
+                    : ""
+                : lang === "_eng"
+                  ? ""
+                  : lang;
             $("#listDetail").load(
                 "" + aboutUrl + lang + ".html?" + __av,
                 function (_e: any, status: string) {
@@ -1451,7 +1902,7 @@ export function selectProvaider(): void {
             case keys.N7:
             case keys.N8:
             case keys.N9:
-                selectProv(arrayProvaiders[key - 49 + recentCount + 1]);
+                selectProv(providerIds[key - 49 + recentStart]);
                 return true;
             case keys.RED:
                 selectProv("m3u");
@@ -1462,13 +1913,16 @@ export function selectProvaider(): void {
             case keys.YELLOW:
                 selectProv("xtream");
                 return true;
+            case keys.BLUE:
+                selectProv("plex");
+                return true;
             case keys.ENTER:
-                selectProv(arrayProvaiders[selIndex]);
+                selectProv(providerIds[selIndex]);
                 return true;
             case keys.RETURN:
                 if (typeof duneAddSettings !== "function") {
                     firstRun();
-                } else optionsList(selectProvaider);
+                } else optionsList(showProviderSelection);
                 return true;
             case keys.RIGHT:
                 if (sArrowFun !== 2) return false;
@@ -1490,9 +1944,9 @@ export function selectProvaider(): void {
         }
     };
     listCaptionElement.innerHTML = _("Choose provider");
-    listPodval!.innerHTML =
-        btnDiv(keys.RETURN, strRETURN, "Close") +
-        btnDiv(keys.N0, strInfo, "Description", "0");
+    listFooter!.innerHTML =
+        renderButtonHint(keys.RETURN, strRETURN, "Close") +
+        renderButtonHint(keys.N0, strInfo, "Description", "0");
     $("#listPopUp").hide();
     showPage();
 }
@@ -1514,7 +1968,7 @@ export function selectProvaider(): void {
  */
 export function edit_dealer(): void {
     if (isPlayDistribution()) {
-        selectProvaider();
+        showProviderSelection();
         return;
     }
     // OTTPLAY_FULL_ONLY_BEGIN
@@ -1573,7 +2027,7 @@ export function edit_dealer(): void {
  */
 export function edit_dealer_remote(): void {
     if (isPlayDistribution()) {
-        selectProvaider();
+        showProviderSelection();
         return;
     }
     // OTTPLAY_FULL_ONLY_BEGIN
@@ -1621,7 +2075,7 @@ export function edit_dealer_remote(): void {
             error: function (jqXHR: any) {
                 $("#listEdit").html(
                     '<div style="text-align:center;font-size:larger;color:red"><br/><br/>ERROR:<br/>' +
-                        jqXHR.responseText +
+                        metadataText(jqXHR.responseText) +
                         "</div>"
                 );
             },
@@ -1658,7 +2112,7 @@ export function edit_dealer_remote(): void {
         });
     }
 
-    listPodval!.innerHTML = btnDiv(keys.RETURN, strRETURN, "Close");
+    listFooter!.innerHTML = renderButtonHint(keys.RETURN, strRETURN, "Close");
     $("#listEdit")
         .html(
             '<div style="text-align:center;font-size:larger;"><br/><br/>' +
@@ -1676,7 +2130,7 @@ export function edit_dealer_remote(): void {
         error: function (jqXHR: any) {
             $("#listEdit").html(
                 '<div style="text-align:center;font-size:larger;color:red"><br/><br/>ERROR:<br/>' +
-                    jqXHR.responseText +
+                    metadataText(jqXHR.responseText) +
                     "</div>"
             );
         },
@@ -1719,7 +2173,7 @@ export function edit_dealer_remote(): void {
 // ─── Dune add settings (provider hook) ────────────────────────────────────────
 
 /**
- * Called by provider scripts (prov.js) to extend the settings/popup UI.
+ * Called by provider scripts (provider.js) to extend the settings/popup UI.
  * Override point — providers assign a function that inserts their own
  * settings entries into popupActions/popupArray/popupDetail at the
  * given index.
@@ -1730,7 +2184,7 @@ export function edit_dealer_remote(): void {
  */
 declare var duneAddSettings: ((_index: number) => void) | null;
 
-// ─── getChanelsArray callback pattern ─────────────────────────────────────────
+// ─── getChannelsArray callback pattern ─────────────────────────────────────────
 
 /**
  * Called by provider scripts to supply the channel list.
@@ -1740,7 +2194,10 @@ declare var duneAddSettings: ((_index: number) => void) | null;
  *
  * @param _callback - Function to call once channel data is loaded.
  */
-export function getChanelsArray(_callback: () => void): void {
+export function getChannelsArray(
+    _callback: () => void,
+    _settled?: () => void
+): void {
     // Override in provider scripts
     _callback();
 }
@@ -1756,7 +2213,7 @@ export function getChanelsArray(_callback: () => void): void {
  * @param channelIdx - Initial selection index within the category.
  *
  * Side effects: Populates getListItemFn, detailListAction, listKeyHandlerFn;
- * writes to listDetail, listCaptionElement, listPodval, #listPopUp;
+ * writes to listDetail, listCaptionElement, listFooter, #listPopUp;
  * calls setPopupChannels() and showPage(). Sets previewChan if sPreview
  * matches.
  *
@@ -1766,14 +2223,26 @@ export function getChanelsArray(_callback: () => void): void {
  * - Parental-restricted channels get red styling.
  * - If stbPlayPip exists, a PiP button is added to the footer.
  */
-function _channelsList(catIdx: number, channelIdx: number): void {
-    if (catsArray[catIdx] === undefined) {
+function _channelsList(catIdx: number, channelIdx: number, view?: any): void {
+    if (
+        !view &&
+        (window as any).__ottChannels?.group(catIdx) === "system:favorites" &&
+        typeof (window as any).openGlobalFavorites === "function" &&
+        (window as any).openGlobalFavorites() !== false
+    )
+        return;
+    if (!view && catsArray[catIdx] === undefined) {
+        if (
+            (window as any).__ottActiveProviderDriver?.catalogBrowser?.restore()
+        )
+            return;
         infoBox(
-            "ERROR: Category #" +
-                catIdx +
-                " does not exist!<br /> Please select other"
+            _(
+                "ERROR: Category #%1 does not exist!<br>Please select another category.",
+                catIdx
+            )
         );
-        client_feedb(
+        sendClientFeedback(
             "category_trouble_channelsList: " +
                 catIdx +
                 " / " +
@@ -1784,101 +2253,93 @@ function _channelsList(catIdx: number, channelIdx: number): void {
     }
     selIndex = channelIdx;
     (window as any).selIndex = selIndex;
+    if (
+        !view ||
+        (view.id === "system:global-favorites" &&
+            view.rememberCategory !== false)
+    )
+        (window as any).__ottChannels?.rememberCategory?.(
+            view ? "system:favorites" : catIdx
+        );
     listCatIndex = catIdx;
-    listArray = cats[catsArray[listCatIndex]] || [];
-    var wk = getWidthK();
+    listArray = view ? view.rows : cats[catsArray[listCatIndex]] || [];
     var wglob = window as any;
-    // window.s* (settings / saveIfChanged) can diverge from concat-scope lets
-    // after Menu→Channel list settings; prefer window, then let, default on.
-    function listFlag(name: string, localVal: any, fallback: number): number {
-        var v = wglob[name];
-        if (v === undefined || v === null || v === "") v = localVal;
-        var n = typeof v === "number" ? v : parseInt(String(v), 10);
-        return isNaN(n) ? fallback : n;
+    if (
+        (!view || view.id !== "system:global-favorites") &&
+        !wglob.__ottGlobalFavoritesHandoff?.current()
+    )
+        wglob.__ottGlobalFavorites?.navigation?.retire();
+    function channelRow(id: string): any {
+        return view ? view.channel(id) : channels[id];
     }
-    var showNum = listFlag("sShowNum", sShowNum, 1);
-    var showName = listFlag("sShowName", sShowName, 1);
-    var showPikon = listFlag("sShowPikon", sShowPikon, 1);
-    var showProgress = listFlag("sShowProgress", sShowProgress, 1);
-    var showProgram = listFlag("sShowProgram", sShowProgram, 1);
-    var showArchive = listFlag("sShowArchive", sShowArchive, 1);
-    var showDescr = listFlag("sShowDescr", sShowDescr, 1);
-    var showPreview = listFlag("sPreview", sPreview, 0);
-    var nextCountL = listFlag("sNextCountL", sNextCountL, 1);
-    // Keep lets + window aligned for subsequent renders / settings screens.
-    sShowNum = showNum;
-    sShowName = showName;
-    sShowPikon = showPikon;
-    sShowProgress = showProgress;
-    sShowProgram = showProgram;
-    sShowArchive = showArchive;
-    sShowDescr = showDescr;
-    sPreview = showPreview;
-    sNextCountL = nextCountL;
-    wglob.sShowNum = showNum;
-    wglob.sShowName = showName;
-    wglob.sShowPikon = showPikon;
-    wglob.sShowProgress = showProgress;
-    wglob.sShowProgram = showProgram;
-    wglob.sShowArchive = showArchive;
-    wglob.sShowDescr = showDescr;
-    wglob.sPreview = showPreview;
-    wglob.sNextCountL = nextCountL;
-    if (wglob.settings) {
-        wglob.settings.showNumber = showNum;
-        wglob.settings.showName = showName;
-        wglob.settings.showPicon = showPikon;
-        wglob.settings.showProgress = showProgress;
-        wglob.settings.showProgram = showProgram;
-        wglob.settings.showArchive = showArchive;
-        wglob.settings.showDescription = showDescr;
-        wglob.settings.preview = showPreview;
-        wglob.settings.nextCountList = nextCountL;
-    }
-    // Honor settings.pageSize. Companion sizes picon/progress from the
-    // 90-chrome font formula (setFontSize); showPage row boxes use 130 /
-    // live #listIn via listRowHeight — do not mix those bases.
-    var pageSz = Math.max(
-        1,
-        ((wglob.settings && wglob.settings.pageSize) || pageSize || 25) | 0
-    );
-    wglob.listPageSize = pageSz;
-    var itemH = (window.innerHeight - 90 * getHeightK()) / pageSz;
-    if (!(itemH > 0) || isNaN(itemH)) {
-        itemH = Math.max(12 * getHeightK(), 16);
-    }
-    // Real showPage row box (130 / live #listIn) — cap picon/archive to it.
-    var rowH =
-        typeof wglob.listRowHeight === "function"
-            ? wglob.listRowHeight(pageSz)
-            : (window.innerHeight - 130 * getHeightK()) / pageSz;
-    if (!(rowH > 0) || isNaN(rowH)) rowH = itemH;
-    var boxH = Math.max(1, Math.floor(Math.min(itemH, rowH)));
-    var numWidth = 0;
-    if (showNum)
-        try {
-            var testEl = $("#testFont");
-            testEl.text("9");
-            numWidth =
-                testEl.width() * listArray.length.toString().length + 6 * wk;
-            testEl.text("");
-        } catch (e) {
-            console.error(e);
+    // Both typed settings and legacy s* properties read the same SettingsStore.
+    // Rendering reads that state; normalization and updates belong to the store.
+    var state = wglob.settings;
+    var showNum = state.showNumber;
+    var showName = state.showName;
+    var channelLogoMode = state.channelLogoMode;
+    var showProgress = state.showProgress;
+    var showProgram = state.showProgram;
+    var showArchive = state.showArchive;
+    var showPreview = state.preview;
+    var numWidth: number,
+        archWidth: number,
+        channelLogoSize: number,
+        channelLogoMargin: number,
+        progWidth: number,
+        progBarH: number,
+        progMargin: number,
+        boxH: number;
+    function measureChannelRow(): void {
+        var wk = getViewportWidthScale();
+        // Honor settings.pageSize. Companion sizes picon/progress from the
+        // 90-chrome font formula (setFontSize); showPage row boxes use 130 /
+        // live #listIn via listRowHeight — do not mix those bases.
+        var pageSz = state.pageSize;
+        wglob.listPageSize = pageSz;
+        var itemH =
+            (window.innerHeight - 90 * getViewportHeightScale()) / pageSz;
+        if (!(itemH > 0) || isNaN(itemH)) {
+            itemH = Math.max(12 * getViewportHeightScale(), 16);
         }
-    var archWidth = showArchive ? 3 * wk : 0;
-    // Picon/progress geometry must fit the real showPage row box (boxH).
-    // Sizing from taller 90-chrome itemH made flex children outgrow #itN in
-    // WKWebView even with max-height on the row.
-    var pikonRaw = [0, Math.max(0, boxH - 2), boxH * 1.5][showPikon];
-    var pikonSize = pikonRaw > 0 ? pikonRaw : 0;
-    var pikonMargin = pikonSize || !archWidth ? 6 * wk : 0;
-    var progWidth = showProgress ? 40 * wk : 0;
-    var progBarH = Math.max(1, Math.floor(boxH / 3.5));
-    // Vertical-only margins — all-side margin inflated the flex cross-size.
-    var progMargin = showProgress ? Math.floor((boxH - progBarH) / 2) : 0;
+        // Real showPage row box (130 / live #listIn) — cap picon/archive to it.
+        var rowH =
+            typeof wglob.listRowHeight === "function"
+                ? wglob.listRowHeight(pageSz)
+                : (window.innerHeight - 130 * getViewportHeightScale()) /
+                  pageSz;
+        if (!(rowH > 0) || isNaN(rowH)) rowH = itemH;
+        boxH = Math.max(1, Math.floor(Math.min(itemH, rowH)));
+        numWidth = 0;
+        if (showNum)
+            try {
+                var testEl = $("#testFont");
+                testEl.text("9");
+                numWidth =
+                    testEl.width() * listArray.length.toString().length +
+                    6 * wk;
+                testEl.text("");
+            } catch (e) {
+                console.error(e);
+            }
+        archWidth = showArchive ? 3 * wk : 0;
+        // Picon/progress geometry must fit the real showPage row box (boxH).
+        // Sizing from taller 90-chrome itemH made flex children outgrow #itN in
+        // WKWebView even with max-height on the row.
+        var channelLogoRawSize = [0, Math.max(0, boxH - 2), boxH * 1.5][
+            channelLogoMode
+        ];
+        channelLogoSize = channelLogoRawSize > 0 ? channelLogoRawSize : 0;
+        channelLogoMargin = channelLogoSize || !archWidth ? 6 * wk : 0;
+        progWidth = showProgress ? 40 * wk : 0;
+        progBarH = Math.max(1, Math.floor(boxH / 3.5));
+        // Vertical-only margins — all-side margin inflated the flex cross-size.
+        progMargin = showProgress ? Math.floor((boxH - progBarH) / 2) : 0;
+    }
+    measureChannelRow();
 
-    getListItemFn = function (chId: string, idx: number) {
-        var ch = channels[chId];
+    var channelItemFormatter = function (chId: string, idx: number) {
+        var ch = channelRow(chId);
         if (!ch)
             return (
                 "&nbsp;&nbsp;" +
@@ -1886,140 +2347,221 @@ function _channelsList(catIdx: number, channelIdx: number): void {
                 " id=" +
                 metadataText(chId)
             );
-        // .item is already display:flex (1280.css + showPage). Emit direct flex
-        // children — a nested width:100% flex wrapper + max-width:textW from
-        // itemWith made WKWebView/Tauri clip progress and wrap number/name.
-        // Browser :8443 tolerated it; Tauri did not. Escape picUrl so tvg-logo /
-        // data URIs cannot break the style attribute and drop the rest of the row.
+        // Keep the legacy string formatter ABI. Structural classes and the
+        // scoped DOM pass below work under Tauri's nonced style policy.
         // Queue EPG fill for every visible row (OTT). Re-read ch after call:
-        // deferred doGetCurProg may not have run yet; time_to hit returns true.
-        getCurProgData(chId, updateChanelList);
+        // deferred processCurrentProgramQueue may not have run yet; time_to hit returns true.
+        if (!ch.__ottMediaItem)
+            observeCurrentProgramme(chId, updateChannelListRow);
         var nowSec = Date.now() / 1e3;
         var progName =
-            ch.time_to && ch.time_to >= nowSec && ch.name
+            !ch.__ottMediaItem && ch.time_to && ch.time_to >= nowSec && ch.name
                 ? metadataText(ch.name)
                 : "";
-        if (ch.outdated === true)
+        if (!ch.__ottMediaItem && ch.outdated === true)
             progName =
-                '<i style="color:#3c3c0a">' +
+                '<i class="ott-channel-no-epg">' +
                 _("no epg at current time") +
                 "</i>";
-        var pct = progName
-            ? ((Date.now() / 1e3 - ch.time) / (ch.time_to - ch.time)) * 100
-            : 0;
-        var parentalStyle =
-            !sPSchannels ||
-            parentPIN === "*" ||
-            parentalArray.indexOf(chId) === -1
-                ? ""
-                : "color:#a00;";
-        var picUrl = "";
-        try {
-            if (typeof getChannelPicon === "function")
-                picUrl = getChannelPicon(chId) || "";
-            else if ((ch as any).logo) picUrl = String((ch as any).logo);
-        } catch (_pic) {
-            try {
-                if ((ch as any).logo) picUrl = String((ch as any).logo);
-            } catch (_pic2) {}
-        }
-        var safePic = metadataText(metadataCssUrl(picUrl))
-            .replace(/\\/g, "\\\\")
-            .replace(/'/g, "%27")
-            .replace(/"/g, "%22")
-            .replace(/[\r\n\f]/g, "");
-        var iconH = Math.max(1, Math.min(pikonSize || 0, Math.floor(boxH) - 2));
         return (
             (numWidth
-                ? '<div style="flex:0 0 ' +
-                  numWidth +
-                  "px;max-width:" +
-                  numWidth +
-                  "px;min-height:0;max-height:100%;text-align:right;line-height:inherit;white-space:nowrap;overflow:hidden;" +
-                  parentalStyle +
-                  '">' +
-                  (idx + 1) +
-                  "</div>"
+                ? '<div class="ott-channel-number">' + (idx + 1) + "</div>"
                 : "") +
-            (archWidth
-                ? '<div style="flex:0 0 ' +
-                  archWidth +
-                  "px;" +
-                  (ch.rec ? "background-color:lime;" : "") +
-                  "margin:" +
-                  archWidth +
-                  "px;height:" +
-                  (boxH - archWidth * 2) +
-                  'px"></div>'
+            (archWidth ? '<div class="ott-channel-archive"></div>' : "") +
+            (channelLogoSize
+                ? '<div class="img ott-channel-picon"></div>'
                 : "") +
-            (pikonSize
-                ? '<div class="img" style="flex:0 0 ' +
-                  pikonSize +
-                  "px;width:" +
-                  pikonSize +
-                  "px;height:" +
-                  iconH +
-                  "px;min-height:0;max-height:100%;margin-left:" +
-                  pikonMargin +
-                  "px;margin-right:8px;background-image:url('" +
-                  safePic +
-                  "');\"></div>"
-                : "") +
-            '<div style="flex:1 1 auto;min-width:0;min-height:0;max-height:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:inherit;color:' +
-            ((typeof bodyColor === "string" && bodyColor) ||
-                (window as any).bodyColor ||
-                "#f0f0f0") +
-            ';">&nbsp;' +
+            '<div class="ott-channel-label" data-channel-id="' +
+            metadataText(chId) +
+            '">&nbsp;' +
             (showName ? metadataText(ch.channel_name) + "&nbsp;" : "") +
             (showProgram
                 ? '<span id="pn' +
-                  chId +
-                  '" style="color:' +
-                  ((typeof curColor === "string" && curColor) ||
-                      (window as any).curColor ||
-                      "gold") +
-                  ';">' +
+                  metadataText(chId) +
+                  '" class="ott-channel-programme">' +
                   progName +
                   "</span></div>"
                 : "</div>") +
             (progWidth
-                ? '<div class="progress_div" style="flex:0 0 ' +
-                  progWidth +
-                  "px;width:" +
-                  progWidth +
-                  "px;min-height:0;max-height:100%;margin:" +
-                  progMargin +
-                  'px 0;margin-left:auto;align-self:center;background-color:rgba(68,68,102,0.55);"><div id="pr' +
-                  chId +
-                  '" style="width:' +
-                  pct +
-                  "%;height:" +
-                  progBarH +
-                  "px;background-color:" +
-                  ((typeof curColor === "string" && curColor) ||
-                      (window as any).curColor ||
-                      "gold") +
-                  ';font-size:1px;"></div></div>'
+                ? '<div class="progress_div ott-channel-progress"><div id="pr' +
+                  metadataText(chId) +
+                  '" class="ott-channel-progress-fill"></div></div>'
                 : "")
         );
     };
+    // Typed projection for optional renderers. Tying it to this formatter
+    // prevents a subsequent settings/category screen reading a stale catalogue.
+    (channelItemFormatter as any).__ottCatalog = {
+        categoryIndex: catIdx,
+        channelSource: !view && wglob.__ottChannels?.remoteCatalog(),
+        kind:
+            view && view.id === "system:global-favorites" ? "mixed" : "catalog",
+        picon: function (id: string): string {
+            var row = channelRow(id) || {};
+            try {
+                return (
+                    (view
+                        ? view.picon(id)
+                        : typeof getChannelPicon === "function"
+                          ? getChannelPicon(id)
+                          : "") ||
+                    row.logo ||
+                    row.icon ||
+                    ""
+                );
+            } catch (_) {
+                return row.logo || row.icon || "";
+            }
+        },
+        playing: function (id: string): boolean {
+            return view
+                ? view.playing(id)
+                : playType >= 0 && String(id) === String(curList[primaryIndex]);
+        },
+        row: channelRow,
+        shelves: view && view.shelves,
+    };
+    getListItemFn = channelItemFormatter;
+    wglob.applyChannelListStyles = function (container: HTMLElement): void {
+        // A later menu/provider can replace the formatter. Never apply channel
+        // styling to another list or replay styles supplied in metadata.
+        if (getListItemFn !== channelItemFormatter) return;
+        measureChannelRow();
+        var labels = container.querySelectorAll(".ott-channel-label");
+        var accent =
+            (typeof curColor === "string" && curColor) ||
+            wglob.curColor ||
+            "gold";
+        var foreground =
+            (typeof bodyColor === "string" && bodyColor) ||
+            wglob.bodyColor ||
+            "#f0f0f0";
+        for (var li = 0; li < labels.length; li++) {
+            var label = labels[li] as HTMLElement;
+            var chId = label.getAttribute("data-channel-id") || "";
+            var ch = channelRow(chId);
+            var row = label.parentElement;
+            if (!ch || !row) continue;
+            label.style.color = foreground;
+            $(row).toggleClass(
+                "ott-playing",
+                view
+                    ? view.playing(chId)
+                    : playType >= 0 && chId === String(curList[primaryIndex])
+            );
+            var number = row.querySelector(
+                ".ott-channel-number"
+            ) as HTMLElement | null;
+            if (number) {
+                number.style.flexBasis = numWidth + "px";
+                number.style.maxWidth = numWidth + "px";
+                number.style.color = (
+                    view
+                        ? view.locked(chId)
+                        : sPSchannels &&
+                          parentPIN !== "*" &&
+                          parentalArray.indexOf(
+                              listArray[Number(row.getAttribute("data-idx"))]
+                          ) !== -1
+                )
+                    ? "#a00"
+                    : "";
+            }
+            var archive = row.querySelector(
+                ".ott-channel-archive"
+            ) as HTMLElement | null;
+            if (archive) {
+                archive.style.flexBasis = archWidth + "px";
+                archive.style.margin = archWidth + "px";
+                archive.style.height = Math.max(1, boxH - archWidth * 2) + "px";
+                archive.style.backgroundColor = ch.rec
+                    ? state.interfaceTheme === 2
+                        ? accent
+                        : "lime"
+                    : "";
+            }
+            var picon = row.querySelector(
+                ".ott-channel-picon"
+            ) as HTMLElement | null;
+            if (picon) {
+                var safePic = "";
+                try {
+                    var picUrl = "";
+                    try {
+                        picUrl = view
+                            ? view.picon(chId)
+                            : typeof getChannelPicon === "function"
+                              ? getChannelPicon(chId) || ""
+                              : String((ch as any).logo || "");
+                    } catch (_pic) {
+                        picUrl = String((ch as any).logo || "");
+                    }
+                    safePic = metadataCssUrl(picUrl);
+                } catch (_invalidPicon) {}
+                picon.style.flexBasis = channelLogoSize + "px";
+                picon.style.width = channelLogoSize + "px";
+                picon.style.height =
+                    Math.max(1, Math.min(channelLogoSize, boxH - 2)) + "px";
+                picon.style.marginLeft = channelLogoMargin + "px";
+                picon.style.backgroundImage = safePic
+                    ? 'url("' + safePic + '")'
+                    : "";
+            }
+            var programme = row.querySelector(
+                ".ott-channel-programme"
+            ) as HTMLElement | null;
+            if (programme) programme.style.color = accent;
+            var progress = row.querySelector(
+                ".ott-channel-progress"
+            ) as HTMLElement | null;
+            if (progress) {
+                progress.style.flexBasis = progWidth + "px";
+                progress.style.width = progWidth + "px";
+                progress.style.marginTop = progMargin + "px";
+                progress.style.marginBottom = progMargin + "px";
+                var fill = progress.firstElementChild as HTMLElement | null;
+                if (fill) {
+                    var current =
+                        ch.time_to &&
+                        ch.time_to >= Date.now() / 1e3 &&
+                        ch.time_to > ch.time;
+                    fill.style.width =
+                        (current
+                            ? Math.max(
+                                  0,
+                                  Math.min(
+                                      100,
+                                      ((Date.now() / 1e3 - ch.time) /
+                                          (ch.time_to - ch.time)) *
+                                          100
+                                  )
+                              )
+                            : 0) + "%";
+                    fill.style.height = progBarH + "px";
+                    fill.style.backgroundColor = accent;
+                }
+            }
+        }
+    };
     listDetail.innerHTML = "";
-    detailListAction = detailProg;
-    listKeyHandlerFn = channelsKeyHandler;
+    detailListAction = view ? view.detail : detailProg;
+    listKeyHandlerFn = view ? view.key : channelsKeyHandler;
     // Step 3 FCC: show active favorites list name in caption when on Favorites
-    var catName = catsArray[listCatIndex] || "";
-    if (catName === "Favorites" || catName === _("Favorites")) {
-        var favListName = getActiveFavoritesListName();
-        if (favListName && favListName !== "Favorites") {
+    var catName = view ? view.categoryName : catsArray[listCatIndex] || "";
+    if (!view && (catName === "Favorites" || catName === _("Favorites"))) {
+        var favListName = favoritesListLabel(getActiveFavoritesListName());
+        if (favListName && favListName !== _("Favorites")) {
             catName = catName + " - " + favListName;
         }
     }
     listCaptionElement.textContent = _("Channel list. Category: ") + catName;
-    listPodval!.innerHTML =
-        btnDiv(
+    listFooter!.innerHTML =
+        renderButtonHint(
             keys.RED,
             "",
-            "EPG",
+            channelRow(listArray[selIndex])?.__ottMediaItem
+                ? "Description"
+                : "EPG",
             strEPG,
             sArrowFun === 2
                 ? strRIGHT
@@ -2029,7 +2571,7 @@ function _channelsList(catIdx: number, channelIdx: number): void {
                     ? strNEXT
                     : ""
         ) +
-        btnDiv(
+        renderButtonHint(
             keys.BLUE,
             "",
             "Category",
@@ -2042,20 +2584,44 @@ function _channelsList(catIdx: number, channelIdx: number): void {
                     ? strPREV
                     : ""
         ) +
-        btnDiv(keys.YELLOW, "", "Actions", strTools, "0") +
-        btnDiv(keys.N2, strInfo, "Description", "2") +
-        (typeof stbPlayPip === "function"
-            ? btnDiv(keys.PIP, strPip, "Open in PiP", strSTOP, "5")
+        (!view || view.actions || view.search
+            ? renderButtonHint(
+                  keys.YELLOW,
+                  view && !view.search ? "−" : "",
+                  view ? (view.search ? "Search" : "Favorites") : "Actions",
+                  strTools,
+                  "0"
+              )
+            : "") +
+        renderButtonHint(keys.N2, strInfo, "Description", "2") +
+        (view && view.more
+            ? renderButtonHint(keys.NEXT, strNEXT, "Next")
+            : "") +
+        (!view && typeof stbPlayPip === "function"
+            ? renderButtonHint(keys.PIP, strPip, "Open in PiP", strSTOP, "5")
             : "");
-    setPopupChannels();
+    if (!view) setPopupChannels();
+    else $("#listPopUp").html("");
     $("#listPopUp").hide();
     (window as any).listDataArray = listArray;
     previewChan =
-        showPreview && catIdx === catIndex && channelIdx === primaryIndex
+        !view &&
+        showPreview &&
+        catIdx === catIndex &&
+        channelIdx === primaryIndex
             ? { c: catIdx, ch_id: listArray[selIndex], i: channelIdx }
             : null;
     showPage();
 }
+
+(window as any).__ottChannelListView = {
+    detail: function (row: any): void {
+        detailProg(row);
+    },
+    show: function (view: any): void {
+        _channelsList(0, view.selected || 0, view);
+    },
+};
 
 // ─── First run setup wizard ───────────────────────────────────────────────────
 
@@ -2065,7 +2631,7 @@ function _channelsList(catIdx: number, channelIdx: number): void {
  * settings, or manually select a provider.
  *
  * Side effects: Populates listArray with action entries; installs list
- * handlers; writes to listCaptionElement, listPodval; calls showPage().
+ * handlers; writes to listCaptionElement, listFooter; calls showPage().
  *
  * Edge case: If loadOpt (loadAllOptions) is a function, inserts an extra
  * "Load settings from storage" entry at index 3.
@@ -2079,9 +2645,8 @@ export function firstRun(): void {
             name: _("Enter Provider Code on PC or Phone"),
         },
         { action: loadSettings, name: _("Load settings") },
-        { action: nofun, name: "" },
         // OTTPLAY_FULL_ONLY_END
-        { action: selectProvaider, name: _("Manual setup") },
+        { action: showProviderSelection, name: _("Manual setup") },
     ];
     // OTTPLAY_FULL_ONLY_BEGIN
     if (typeof loadOpt === "function")
@@ -2128,7 +2693,7 @@ export function firstRun(): void {
         return false;
     };
     listCaptionElement.innerHTML = _("First Run Setup");
-    listPodval!.innerHTML = btnDiv(keys.RETURN, strRETURN, "Close");
+    listFooter!.innerHTML = renderButtonHint(keys.RETURN, strRETURN, "Close");
     $("#listPopUp").hide();
     listDataArray = listArray;
     showPage();

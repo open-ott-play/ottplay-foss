@@ -1,3 +1,6 @@
+import { languageDirection, languageLocaleTag } from "./assets";
+import { unicodeSearchKey } from "./unicode";
+
 /**
  * Localization/translation system.
  *
@@ -33,11 +36,11 @@ export var useGraphicIcons = false;
  * When `useGraphicIcons` is `true`, the keys `"yes"`, `"no"`, and `"off"`
  * return Fontello icon HTML (`&#xf205;`, `&#xf204;`) instead of text.
  *
- * Substitution uses a global regex replace for each argument in order
- * (e.g. `%1` → args[0], `%2` → args[1], ...).
+ * Substitution replaces positional tokens once. Argument text is literal:
+ * dollar sequences and placeholder-like channel/programme names are preserved.
  */
 export function translate(key: string, ...args: any[]): string {
-    if (useGraphicIcons) {
+    if ((window as any).sGrapI || useGraphicIcons) {
         switch (key) {
             case "off":
             case "no":
@@ -51,15 +54,16 @@ export function translate(key: string, ...args: any[]): string {
     // prefer the live keyStrings table (needed for _("alhabet") / OSK Lang).
     var ks = (window as any).keyStrings;
     var text =
-        ks && ks[key] !== undefined
+        ks && Object.prototype.hasOwnProperty.call(ks, key)
             ? ks[key]
-            : translations[key] !== undefined
+            : Object.prototype.hasOwnProperty.call(translations, key)
               ? translations[key]
               : key;
-    for (var i = 0; i < args.length; i++) {
-        text = text.replace(new RegExp("%" + (i + 1), "g"), args[i]);
-    }
-    return text;
+    if (!args.length) return text;
+    return text.replace(/%([1-9][0-9]*)/g, function (token: string, n: string) {
+        var index = Number(n) - 1;
+        return index < args.length ? String(args[index]) : token;
+    });
 }
 
 /**
@@ -69,52 +73,116 @@ export function translate(key: string, ...args: any[]): string {
  */
 export var _ = translate;
 
-/**
- * Load a language file by injecting a `<script>` tag into the document.
- *
- * The language file is expected to populate `window.keyStrings`, which
- * is then assigned to the `translations` dictionary.
- *
- * @param langCode        - The language code (e.g. `'_eng'`, `'_rus'`).
- * @param successCallback - Called after the script loads and translations
- *                          are assigned.
- * @param errorCallback   - Called if the script fails to load.
- *
- * @sideEffects
- * - Creates and appends a `<script>` element to `document.body`.
- * - Sets `crossOrigin = 'anonymous'` if supported.
- * - Mutates the module-level `translations` variable on success.
- *
- * @remarks
- * The script URL is constructed as:
- * `{host}/stbPlayer/{langCode}.js?{version}` where `host` and `version`
- * come from `window.__host` and `window.__cv` (defaults: `''` and `'local'`).
- */
-export function loadLanguage(
-    langCode: string,
-    successCallback: () => void,
-    errorCallback?: () => void
-): void {
-    var host = (window as any).__host || "";
-    var version = (window as any).__cv || "local";
-    var scriptUrl = host + "/stbPlayer/" + langCode + ".js?" + version;
+/** Update the fallback ESM dictionary after an optional loader completes. */
+export function setTranslations(value: Record<string, string>): void {
+    translations = value;
+}
 
-    var script = document.createElement("script");
-    script.src = scriptUrl;
-    script.type = "text/javascript";
-    if (typeof (script as any).crossOrigin !== "undefined") {
-        (script as any).crossOrigin = "anonymous";
-    }
-    script.onload = function () {
-        // Language file should have populated window.keyStrings
-        if ((window as any).keyStrings) {
-            translations = (window as any).keyStrings;
+/** The effective loaded dictionary, independent of a pending language request. */
+export function currentInterfaceLanguage(): string {
+    var host = window as any;
+    if (host.__ottInterfaceLanguage) return host.__ottInterfaceLanguage;
+    try {
+        if (typeof host.stbGetItem === "function")
+            return host.stbGetItem("ottplaylang") || "_eng";
+    } catch (_error) {}
+    return "_eng";
+}
+
+export function currentLocaleTag(): string {
+    return languageLocaleTag(currentInterfaceLanguage());
+}
+
+export function interfaceDirection(): "rtl" | "ltr" {
+    return languageDirection(currentInterfaceLanguage());
+}
+
+/** Text direction is applied to text containers, never the remote's layout. */
+export function applyLanguageMetadata(code: string): void {
+    (window as any).__ottInterfaceLanguage = code;
+    document.documentElement.lang = languageLocaleTag(code);
+    document.documentElement.setAttribute(
+        "data-ui-direction",
+        languageDirection(code)
+    );
+    var blocks = document.querySelectorAll(".localized-text");
+    for (var i = 0; i < blocks.length; i++)
+        blocks[i].setAttribute("dir", languageDirection(code));
+}
+
+export function normalizeSearchText(value: string): string {
+    return unicodeSearchKey(value, currentLocaleTag());
+}
+
+export function formatLocaleNumber(value: number): string {
+    try {
+        if (
+            typeof Intl !== "undefined" &&
+            typeof Intl.NumberFormat === "function"
+        )
+            return new Intl.NumberFormat(currentLocaleTag(), {
+                useGrouping: false,
+            }).format(value);
+    } catch (_error) {}
+    return String(value);
+}
+
+/** Display only; timestamps, persisted values and protocol numbers stay unchanged. */
+export function formatLocaleDateTime(
+    seconds: number,
+    dateOnly = false
+): string {
+    var date = new Date(seconds * 1000);
+    var locale = currentLocaleTag();
+    try {
+        if (
+            typeof Intl !== "undefined" &&
+            typeof Intl.DateTimeFormat === "function"
+        ) {
+            // Keep the accepted local wall time, including the player's fixed offset.
+            var localDate = new Date(
+                date.getTime() - date.getTimezoneOffset() * 60000
+            );
+            if (locale === "en") {
+                // EPG/archive dates are day-first; the original locale still owns
+                // the clock so this does not also change its 12/24-hour cycle.
+                var label = new Intl.DateTimeFormat("en-GB", {
+                    day: "2-digit",
+                    month: "2-digit",
+                    timeZone: "UTC",
+                    weekday: "short",
+                }).format(localDate);
+                return dateOnly
+                    ? label
+                    : label +
+                          ", " +
+                          new Intl.DateTimeFormat(locale, {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              timeZone: "UTC",
+                          }).format(localDate);
+            }
+            return new Intl.DateTimeFormat(locale, {
+                day: "2-digit",
+                hour: dateOnly ? undefined : "2-digit",
+                minute: dateOnly ? undefined : "2-digit",
+                month: "2-digit",
+                timeZone: "UTC",
+                weekday: "short",
+            }).format(localDate);
         }
-        if (successCallback) successCallback();
-    };
-    script.onerror = function (e) {
-        console.error("Error loading language:", scriptUrl);
-        if (errorCallback) errorCallback();
-    };
-    document.body.appendChild(script);
+    } catch (_error) {}
+    function two(value: number): string {
+        return ("0" + value).slice(-2);
+    }
+    return (
+        translate("Su Mo Tu We Th Fr Sa").split(" ")[date.getDay()] +
+        "\u00a0" +
+        two(date.getDate()) +
+        (locale === "en" ? "/" : ".") +
+        two(date.getMonth() + 1) +
+        (dateOnly
+            ? ""
+            : "\u00a0" + two(date.getHours()) + ":" + two(date.getMinutes()))
+    );
 }

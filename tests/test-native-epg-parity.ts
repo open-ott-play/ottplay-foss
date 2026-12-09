@@ -4,7 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 
 // Execute the actual classic-bundle functions, not a reimplementation of their contracts.
-function functions(path: string, names: string[]) {
+function functions(path: string, names: string[], owner?: string) {
     const source = fs.readFileSync(
         new URL("../" + path, import.meta.url),
         "utf8"
@@ -15,7 +15,14 @@ function functions(path: string, names: string[]) {
         ts.ScriptTarget.Latest,
         true
     );
-    const nodes = file.statements.filter(
+    const scope = owner
+        ? file.statements.find(
+              (node): node is ts.FunctionDeclaration =>
+                  ts.isFunctionDeclaration(node) && node.name?.text === owner
+          )?.body
+        : file;
+    assert.ok(scope, path + ": missing function scope " + owner);
+    const nodes = scope.statements.filter(
         (node) =>
             ts.isFunctionDeclaration(node) &&
             names.includes(node.name?.text || "")
@@ -34,7 +41,16 @@ function functions(path: string, names: string[]) {
     ).outputText;
 }
 function context(values: Record<string, any>) {
-    return vm.createContext({ console, ...values });
+    const ctx = vm.createContext({ console, ...values });
+    vm.runInContext(
+        fs.readFileSync(
+            new URL("../vendor/ottplay-core.js", import.meta.url),
+            "utf8"
+        ),
+        ctx
+    );
+    if (ctx.window) ctx.window.OttPlayCore = ctx.OttPlayCore;
+    return ctx;
 }
 const schedule = [{ name: "Provider programme", time: 10000, time_to: 11000 }];
 const channelFunctions = functions("src/channels/index.ts", [
@@ -43,7 +59,7 @@ const channelFunctions = functions("src/channels/index.ts", [
     "epgTimezoneHours",
     "epgArchiveHours",
     "applyChannelTvgShift",
-    "getEPGchanelCached",
+    "fetchChannelGuide",
 ]);
 
 for (const platform of ["browser", "tauri", "capacitor"]) {
@@ -71,7 +87,7 @@ for (const platform of ["browser", "tauri", "capacitor"]) {
             ],
         };
         const w: any = {
-            getEPGchanel(id: number, callback: Function) {
+            getChannelEpg(id: number, callback: Function) {
                 providerCalls++;
                 callback(id, schedule);
             },
@@ -97,9 +113,7 @@ for (const platform of ["browser", "tauri", "capacitor"]) {
         });
         vm.runInContext(channelFunctions, ctx);
         const result: any = await new Promise((resolve) =>
-            ctx.getEPGchanelCached(42, (_id: number, rows: any) =>
-                resolve(rows)
-            )
+            ctx.fetchChannelGuide(42, (_id: number, rows: any) => resolve(rows))
         );
         const useNative = platform !== "browser" && provider === "m3u";
         assert.equal(
@@ -132,13 +146,13 @@ for (const platform of ["browser", "tauri", "capacitor"]) {
 }
 const providerEpg = () => {};
 const override = context({
-    getEPGchanelCached() {},
-    window: { __TAURI__: {}, getEPGchanel: providerEpg },
+    getChannelEpgCached() {},
+    window: { __TAURI__: {}, getChannelEpg: providerEpg },
 });
 vm.runInContext(functions("src/index.ts", ["setupTauriEpgOverride"]), override);
 override.setupTauriEpgOverride();
 assert.equal(
-    override.window.getEPGchanel,
+    override.window.getChannelEpg,
     providerEpg,
     "boot never replaces the provider EPG function"
 );
@@ -171,7 +185,14 @@ for (const native of [false, true]) {
         xxHash32Si: (value: string) => value.length,
     });
     vm.runInContext(
-        functions("prov/m3u/prov.js", [
+        fs.readFileSync(
+            new URL("../vendor/ottplay-core.js", import.meta.url),
+            "utf8"
+        ),
+        ctx
+    );
+    vm.runInContext(
+        functions("providers/m3u/provider.js", [
             "getChanelsArray",
             "addChan2cat",
             "nativeXmltvSources",
@@ -239,16 +260,29 @@ const matcher = context({
         },
     },
 });
+vm.runInContext(fs.readFileSync("vendor/ottplay-core.js", "utf8"), matcher);
+matcher.window.OttPlayCore = matcher.OttPlayCore;
 vm.runInContext(
     functions("src/plugins/m3u-proxy.ts", [
-        "normalizeNativeEpgName",
-        "nativeEpgMatchScore",
-        "matchNativeXmltvChannel",
+        "createNativeXmltvMatcher",
         "nativeLogoFallback",
         "matchCapacitorM3u",
     ]),
     matcher
 );
+const indexedRows = [
+    { icon: "first.png", id: "duplicate", name: "First" },
+    { icon: "second.png", id: "duplicate", name: "Second" },
+    { icon: "prototype.png", id: "__proto__", name: "Prototype" },
+    { icon: "constructor.png", id: "constructor", name: "Constructor" },
+    { icon: "method.png", id: "toString", name: "Method" },
+];
+const indexed = matcher.createNativeXmltvMatcher(indexedRows);
+assert.equal(indexed("duplicate", "", ""), indexedRows[0]);
+assert.equal(indexed("", "Second", ""), indexedRows[0]);
+for (const row of indexedRows.slice(2))
+    assert.equal(indexed(row.id, "", ""), row);
+assert.equal(indexed("missing", "", ""), undefined);
 const body =
     JSON.stringify({
         native_channels: {
@@ -281,7 +315,11 @@ assert.match(
 matcher.window.location = { href: "capacitor://localhost/index.html" };
 matcher.URL = URL;
 vm.runInContext(
-    functions("src/plugins/m3u-proxy.ts", ["isLocalCapacitorCompanionUrl"]),
+    functions(
+        "src/plugins/m3u-proxy.ts",
+        ["isLocalCapacitorCompanionUrl"],
+        "setupCapacitorCompanionShim"
+    ),
     matcher
 );
 assert.equal(matcher.isLocalCapacitorCompanionUrl("/m3u/match-channels"), true);

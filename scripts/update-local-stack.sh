@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # PUBLIC ENTRY POINT - update the local macOS stack.
 #
-# Rebuilds JS + Rust via install-ottplay-local-service.sh (certs preserved),
-# reloads hls-proxy + ottplay launchd agents, verifies all HTTPS ports.
+# Rebuilds JS + Rust via install-ottplay-local-service.sh, reloads the local
+# launchd agents, and verifies all four HTTP origins (:8443-8446).
 #
 # Usage: scripts/update-local-stack.sh
 # Env: OTTPLAY_*, SKIP_HLS_RELOAD=1 (same as install-ottplay-local-service)
@@ -29,7 +29,7 @@ if [ "${SKIP_HLS_RELOAD:-0}" != "1" ] && [ -f "$HLS_PLIST" ]; then
 fi
 
 if [ -f "$HLS_PLIST" ]; then
-    if curl -s -o /dev/null -m 3 "http://127.0.0.1:8090/" 2>/dev/null; then
+    if curl --noproxy '*' -s -o /dev/null -m 3 "http://127.0.0.1:8090/" 2>/dev/null; then
         echo "hls-proxy :8090 ok"
     else
         echo "warning: hls-proxy :8090 not responding" >&2

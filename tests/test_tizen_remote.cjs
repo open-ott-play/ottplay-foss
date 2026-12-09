@@ -1,12 +1,20 @@
+const numericKeyState = require("./helpers/numeric-key-state.cjs");
+const {
+    attachSourceAliases,
+    sourceNames,
+} = require("./helpers/english-source-fixture.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const ts = require("typescript");
 const acorn = require("acorn");
+const { JSDOM } = require("jsdom");
+const { localizationRuntime } = require("./helpers/localization-runtime.cjs");
 
 const root = path.resolve(__dirname, "..");
 function source(file, names) {
+    names = sourceNames(file, names);
     const text = fs.readFileSync(path.join(root, file), "utf8");
     const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
     const selected = names
@@ -31,41 +39,45 @@ function source(file, names) {
 }
 const adapters = {
     shipped: fs.readFileSync(
-        path.join(root, "stb/samsung/tizen/stb.js"),
+        path.join(root, "devices/samsung/tizen/device.js"),
         "utf8"
     ),
-    typescript: source("src/stb/samsung/tizen/stb.ts"),
+    typescript: source("src/devices/samsung/tizen/device.ts"),
 };
 let handlers =
+    localizationRuntime() +
+    source("src/utils/helpers.ts", ["metadataText"]) +
     source("src/core/index.ts", ["stbEventToKeyCode"]) +
-    source("src/keyhandler/index.ts", [
+    source("src/key-handler/index.ts", [
+        "cancelNativeListInertia",
         "keyHandler",
-        "handleListKey",
         "handleMainKey",
         "toggleMainPlayback",
     ]) +
-    source("src/index.ts", ["selectLang"]) +
+    source("src/index.ts", [
+        "selectLang",
+        "loadInterfaceLanguage",
+        "checkTauriUpdatesAfterLanguage",
+    ]) +
     source("src/provider/index.ts", ["firstRun"]);
 const useBundle = process.argv.includes("--bundle");
 if (useBundle) {
-    const bundle = fs.readFileSync(
-        path.join(root, "dist/stbPlayer.js"),
-        "utf8"
-    );
+    const bundle = fs.readFileSync(path.join(root, "dist/player.js"), "utf8");
     const ast = acorn.parse(bundle, { ecmaVersion: 5 });
     const selected = new Map();
     function includeDeclaration(name) {
         if (selected.has(name)) return;
         const declarations = ast.body.filter(
             (node) =>
-                node.type === "FunctionDeclaration" && node.id.name === name
+                (node.type === "FunctionDeclaration" &&
+                    node.id.name === name) ||
+                (node.type === "VariableDeclaration" &&
+                    node.declarations.some((item) => item.id.name === name))
         );
         assert.equal(
             declarations.length,
             1,
-            "The classic bundle must expose one production " +
-                name +
-                " function"
+            "The classic bundle must expose one production " + name + " binding"
         );
         const declaration = declarations[0];
         selected.set(name, bundle.slice(declaration.start, declaration.end));
@@ -83,20 +95,29 @@ if (useBundle) {
                 else if (value && typeof value === "object") visit(value);
             }
         }
-        visit(declaration.body);
+        visit(declaration.body || declaration);
     }
     for (const name of [
+        "cancelNativeListInertia",
         "keyHandler",
-        "handleListKey",
         "handleMainKey",
         "toggleMainPlayback",
         "selectLang",
+        "loadInterfaceLanguage",
+        "checkTauriUpdatesAfterLanguage",
+        "metadataText",
         "firstRun",
         "stbEventToKeyCode",
+        "legacyPlayerBindings",
+        "installEnglishPlayerAliases",
     ])
         includeDeclaration(name);
-    handlers = Array.from(selected.values()).join("\n");
+    handlers =
+        localizationRuntime("dist/player.js") +
+        Array.from(selected.values()).join("\n");
 }
+
+handlers = numericKeyState() + handlers;
 
 // Independent platform contract, from Samsung's Remote Control guide:
 // https://developer.samsung.com/smarttv/develop/guides/user-interaction/remote-control.html
@@ -139,10 +160,18 @@ const officialCodes = {
 function fixture(code, nativeMode = "working") {
     const calls = [];
     const registered = [];
-    const elements = {};
+    const dom = new JSDOM("<!doctype html><html><body></body></html>");
+    const document = dom.window.document;
+    const elements = { body: document.body, html: document.documentElement };
     const storage = { ottplaylang: "_eng" };
     function element(id) {
-        return (elements[id] ||= { innerHTML: "", style: {} });
+        if (!elements[id]) {
+            const node = document.createElement("div");
+            node.id = id;
+            document.body.appendChild(node);
+            elements[id] = node;
+        }
+        return elements[id];
     }
     const chain = { hide() {}, is: () => false };
     const baseInit = () => {
@@ -155,11 +184,7 @@ function fixture(code, nativeMode = "working") {
         baseStbInit: baseInit,
         btnDiv: () => "",
         console: { log() {} },
-        document: {
-            body: element("body"),
-            documentElement: element("html"),
-            getElementById: element,
-        },
+        document,
         edit_dealer() {},
         edit_dealer_remote() {},
         focus() {},
@@ -169,12 +194,14 @@ function fixture(code, nativeMode = "working") {
         isSelectBox: false,
         listCaptionElement: element("listCaption"),
         listDetail: element("listDetail"),
+        listElement: element("list_window"),
         listPodval: element("listPodval"),
         loadProv(provider) {
             calls.push(["loadProv", provider]);
             if (!provider) w.firstRun();
         },
         loadSettings() {},
+        nativeListInertia: null,
         nofun() {},
         optionsList: () => calls.push("settings"),
         playType: 0,
@@ -215,8 +242,22 @@ function fixture(code, nativeMode = "working") {
     }
     w.window = w;
     vm.createContext(w);
+    require("./helpers/screen-runtime.cjs")(w);
     vm.runInContext(handlers, w);
+    // This remote-key fixture begins after a successful English bootstrap.
+    // A stored language alone no longer represents a loaded dictionary.
+    vm.runInContext(
+        fs.readFileSync(path.join(root, "locales/english.js"), "utf8"),
+        w
+    );
+    w.applyLanguageMetadata("_eng");
+    if (useBundle) {
+        // Extracted production handlers depend on the production bootstrap's
+        // live alias map. Load it from this artifact, never from source fixtures.
+        w.installEnglishPlayerAliases(w);
+    } else attachSourceAliases(w);
     vm.runInContext(code, w);
+    if (!process.argv.includes("--bundle")) attachSourceAliases(w);
     function key(keyCode) {
         w.keyHandler({
             keyCode,
@@ -224,7 +265,15 @@ function fixture(code, nativeMode = "working") {
             stopPropagation() {},
         });
     }
-    return { calls, elements, key, registered, storage, w };
+    return {
+        calls,
+        close: () => dom.window.close(),
+        elements,
+        key,
+        registered,
+        storage,
+        w,
+    };
 }
 
 for (const [name, code] of Object.entries(adapters)) {
@@ -275,7 +324,7 @@ for (const [name, code] of Object.entries(adapters)) {
     f.w.selectLang();
     assert.equal(f.elements.listCaption.innerHTML, "Choose language");
     f.key(13);
-    assert.equal(f.elements.listCaption.innerHTML, "First Run Setup");
+    assert.equal(f.elements.listCaption.innerHTML, "First-run setup");
     f.key(13);
     assert.equal(f.storage.ottplayprov, "demo", "OK activates the menu item");
     assert.deepEqual(f.calls.at(-1), ["loadProv", "demo"]);
@@ -290,6 +339,11 @@ for (const [name, code] of Object.entries(adapters)) {
     assert.equal(f.calls.at(-1), "menu", "Tools opens the main menu");
 
     f.w.liveStop = () => f.calls.push("live-toggle");
+    assert.equal(
+        f.w.pauseLivePlayback,
+        f.w.liveStop,
+        "A late device replacement is visible through the production alias"
+    );
     f.key(10252);
     assert.equal(f.calls.at(-1), "live-toggle");
     let playing = true;
@@ -330,11 +384,13 @@ for (const [name, code] of Object.entries(adapters)) {
         else assert.deepEqual(broken.registered, []);
         broken.w.selectLang();
         broken.key(13);
-        assert.equal(broken.elements.listCaption.innerHTML, "First Run Setup");
+        assert.equal(broken.elements.listCaption.innerHTML, "First-run setup");
+        broken.close();
     }
+    f.close();
 }
 console.log(
     "Samsung Tizen remote keys, real UI handlers and registration failures passed (" +
-        (useBundle ? "dist/stbPlayer.js" : "source") +
+        (useBundle ? "dist/player.js" : "source") +
         ")"
 );

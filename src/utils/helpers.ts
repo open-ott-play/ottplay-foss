@@ -6,41 +6,20 @@
  */
 
 /**
- * Create a DOM Event in a cross-browser compatible way.
- *
- * @param type - The event type name (e.g. `'click'`, `'customEvent'`).
- * @returns A new `Event` object.
- *
- * @sideEffects
- * Falls back to `document.createEvent('Event')` + `initEvent` when the
- * `new Event()` constructor is unavailable (legacy IE).
- */
-export function createNewEvent(type: string): Event {
-    var event: Event;
-    try {
-        event = new Event(type);
-    } catch (_e) {
-        event = document.createEvent("Event");
-        event.initEvent(type, false, false);
-    }
-    return event;
-}
-
-/**
  * Send a client feedback message to the default `/report_feedb` endpoint.
  *
  * @param message - The message string to report.
  *
  * @sideEffects
- * Delegates to `PostFeedback()` which buffers and asynchronously POSTs
+ * Delegates to `queueFeedbackPost()` which buffers and asynchronously POSTs
  * feedback data to the server.
  */
-export function client_feedb(message: string): void {
-    PostFeedback(message, "/report_feedb");
+export function sendClientFeedback(message: string): void {
+    queueFeedbackPost(message, "/report_feedb");
 }
 
-var FeedbPOST: (msg: string) => void = function (msg: string): void {
-    PostFeedback(msg, "/report_feedb");
+var sendFeedback: (msg: string) => void = function (msg: string): void {
+    queueFeedbackPost(msg, "/report_feedb");
 };
 
 /**
@@ -58,7 +37,7 @@ var FeedbPOST: (msg: string) => void = function (msg: string): void {
  * - On flush, performs an AJAX POST request to `{host}/api/feedback`
  *   using jQuery (`$.ajax`) if available.
  */
-export function PostFeedback(data: any, endpoint?: string): void {
+export function queueFeedbackPost(data: any, endpoint?: string): void {
     try {
         _fbBuffer.push({
             msg: data,
@@ -101,7 +80,7 @@ var _fbTimer: any = null;
  * Used for responsive scaling of UI elements in an STB environment where
  * 1280×720 is the reference resolution.
  */
-export function getWidthK(): number {
+export function getViewportWidthScale(): number {
     return window.innerWidth / 1280;
 }
 
@@ -114,14 +93,34 @@ export function getWidthK(): number {
  * Used for responsive scaling of UI elements in an STB environment where
  * 1280×720 is the reference resolution.
  */
-export function getHeightK(): number {
+export function getViewportHeightScale(): number {
     return window.innerHeight / 720;
+}
+
+/** Shared video/mask geometry on the 1280 x 720 design canvas. */
+export function listPreviewRect(
+    theme: number,
+    mirrored: number
+): {
+    height: number;
+    left: number;
+    top: number;
+    width: number;
+} {
+    var width = theme === 2 ? 440 : theme === 1 ? 417 : 512;
+    var left = theme === 2 ? 40 : theme === 1 ? 85 : 10;
+    return {
+        height: theme === 2 ? 248 : theme === 1 ? 243 : 288,
+        left: mirrored ? 1280 - left - width : left,
+        top: theme === 2 ? 100 : theme === 1 ? 110 : 62,
+        width: width,
+    };
 }
 
 /**
  * Live `#listIn` content height (padding excluded), or 0 if not laid out.
  * Forces a layout read so Tauri/WKWebView does not report a stale height
- * before caption/podval chrome finishes.
+ * before caption/footer chrome finishes.
  */
 export function listInContentHeight(): number {
     try {
@@ -141,14 +140,32 @@ export function listInContentHeight(): number {
     }
 }
 
-/**
- * Always honor List settings `pageSize` (OTT default 25).
- * Do not shrink pageSize to invent a "fit" cap — keep the cursor on-screen
- * by paging/scrolling like OTT/`setFontSize`, not by reducing row count.
- * Kept as a named helper for call-site compatibility.
- */
+/** Read the validated application text scale, including older unset profiles. */
+export function uiFontScale(): number {
+    var value = (window as any).sUiFontScale;
+    return typeof value === "number" &&
+        value >= 20 &&
+        value <= 200 &&
+        Math.floor(value) === value
+        ? value / 100
+        : 1;
+}
+
+/** Scale authored absolute units, leaving inherited and relative sizes alone. */
+export function uiFontSize(value: string): string {
+    var scale = uiFontScale();
+    if (scale === 1) return value;
+    return value.replace(
+        /(^|[^a-z\d_-])(-?\d*\.?\d+)(px|vh|vw|pt)\b/gi,
+        function (_match, prefix, number, unit) {
+            return prefix + Number(number) * scale + unit;
+        }
+    );
+}
+
+/** Preserve the saved row count while making enlarged text fit visible pages. */
 export function listFitPageSize(wanted: number): number {
-    return Math.max(1, wanted | 0);
+    return Math.max(1, Math.floor((wanted | 0) / Math.max(1, uiFontScale())));
 }
 
 /**
@@ -161,9 +178,14 @@ export function listFitPageSize(wanted: number): number {
  */
 export function listRowHeight(pageSize: number): number {
     var ps = Math.max(1, pageSize | 0);
+    // Font sizing also runs before the list becomes visible on first open.
+    var theme = (window as any).sInterfaceTheme;
+    var chrome = theme === 2 ? 180 : theme === 1 ? 210 : 130;
     var classic = Math.max(
         1,
-        Math.floor((window.innerHeight - 130 * getHeightK()) / ps)
+        Math.floor(
+            (window.innerHeight - chrome * getViewportHeightScale()) / ps
+        )
     );
     var avail = listInContentHeight();
     if (avail > 40) {
@@ -238,12 +260,14 @@ export function packListRowBoxes(
     return h;
 }
 
-// Expose globally for UI code that uses window.getWidthK / window.getHeightK
+// Expose globally for UI code that uses window.getViewportWidthScale / window.getViewportHeightScale
 if (typeof window !== "undefined") {
-    (window as any).getWidthK = getWidthK;
-    (window as any).getHeightK = getHeightK;
+    (window as any).getViewportWidthScale = getViewportWidthScale;
+    (window as any).getViewportHeightScale = getViewportHeightScale;
     (window as any).listInContentHeight = listInContentHeight;
     (window as any).listFitPageSize = listFitPageSize;
+    (window as any).uiFontScale = uiFontScale;
+    (window as any).uiFontSize = uiFontSize;
     (window as any).listRowHeight = listRowHeight;
     (window as any).packListRowBoxes = packListRowBoxes;
 }
@@ -263,6 +287,57 @@ export function formatTwoDigits(num: number): string {
 }
 
 /**
+ * Convert a Unix timestamp (seconds since epoch) to a "HH:MM:SS" time string.
+ *
+ * @param e - Unix timestamp in seconds.
+ * @returns string — Formatted as "HH:MM:SS".
+ */
+export function formatClockTime(e: number): string {
+    var t = new Date(e * 1e3);
+    return (
+        formatTwoDigits(t.getHours()) +
+        ":" +
+        formatTwoDigits(t.getMinutes()) +
+        ":" +
+        formatTwoDigits(t.getSeconds())
+    );
+}
+
+/** Format a finite playback position independently of the system timezone. */
+export function formatPlaybackTime(seconds: number): string {
+    seconds = Math.max(Math.round(seconds), 0);
+    var hours = Math.floor(seconds / 3600);
+    return (
+        (hours ? hours + ":" : "") +
+        ("0" + Math.floor((seconds % 3600) / 60)).slice(-2) +
+        ":" +
+        ("0" + (seconds % 60)).slice(-2)
+    );
+}
+
+/**
+ * Virtual timeshift window when EPG is missing: 1 hour lookback on the left,
+ * live playhead at ~80% (15 min headroom on the right).
+ */
+export function virtualTimeshiftProg(nowSec?: number): {
+    name: string;
+    descr: string;
+    time: number;
+    time_to: number;
+} {
+    var now = nowSec != null ? nowSec : Date.now() / 1000;
+    var lookback = 3600;
+    var fill = 0.8;
+    var total = lookback / fill;
+    return {
+        descr: "",
+        name: "",
+        time: now - lookback,
+        time_to: now - lookback + total,
+    };
+}
+
+/**
  * Convert a Unix timestamp (seconds since epoch) to an `HH:MM` string.
  *
  * @param timestamp - Seconds since 1970-01-01 UTC.
@@ -275,56 +350,6 @@ export function time2time(timestamp: number): string {
         ":" +
         formatTwoDigits(date.getMinutes())
     );
-}
-
-/**
- * Convert a Unix timestamp to a formatted date-time string.
- *
- * @param timestamp - Seconds since 1970-01-01 UTC.
- * @returns A string in the format `"DD.MM.YYYY HH:MM"` using local time.
- */
-export function time2dateStr(timestamp: number): string {
-    var date = new Date(timestamp * 1000);
-    return (
-        formatTwoDigits(date.getDate()) +
-        "." +
-        formatTwoDigits(date.getMonth() + 1) +
-        "." +
-        date.getFullYear() +
-        " " +
-        time2time(timestamp)
-    );
-}
-
-/**
- * Convert a duration in seconds to `"H:MM:SS"` format.
- *
- * @param totalSeconds - A non-negative duration in seconds.
- * @returns A formatted string (e.g. `"1:05:30"` for 3930 seconds).
- *
- * @remarks
- * Hours can exceed 23 for very long durations. Minutes and seconds are
- * always zero-padded to two digits.
- */
-export function secondsToText(totalSeconds: number): string {
-    var h = Math.floor(totalSeconds / 3600);
-    var m = Math.floor((totalSeconds % 3600) / 60);
-    var s = Math.floor(totalSeconds % 60);
-    return h + ":" + formatTwoDigits(m) + ":" + formatTwoDigits(s);
-}
-
-/**
- * Format playback position and duration as a readable string.
- *
- * @param position - Current playback position in seconds.
- * @param duration - Total duration in seconds.
- * @returns A string in the format `"H:MM:SS / H:MM:SS"`.
- *
- * @remarks
- * Both values are formatted via `secondsToText` and joined with `" / "`.
- */
-export function positionToText(position: number, duration: number): string {
-    return secondsToText(position) + " / " + secondsToText(duration);
 }
 
 /**
@@ -383,25 +408,6 @@ export function log(elementId: string, text: string): void {
 }
 
 /**
- * Check whether a script or CSS `<link>` with the given URL is already in
- * the document.
- *
- * @param url - A substring of the `href` attribute to search for.
- * @returns `true` if at least one `<link>` element contains the URL substring.
- *
- * @remarks
- * Only checks `<link>` elements (stylesheets). Does not inspect `<script>`
- * tags despite the function name mentioning scripts.
- */
-export function checkIfIncluded(url: string): boolean {
-    var links = document.getElementsByTagName("link");
-    for (var i = 0; i < links.length; i++) {
-        if (links[i].href.indexOf(url) !== -1) return true;
-    }
-    return false;
-}
-
-/**
  * Dynamically load a JavaScript `<script>` element into a given container.
  *
  * @param url       - The script source URL.
@@ -411,28 +417,51 @@ export function checkIfIncluded(url: string): boolean {
  *
  * @sideEffects
  * - Creates and appends a `<script>` element to `location`.
- * - Sets `crossOrigin = 'anonymous'` if the property is supported.
+ * - Sets `crossOrigin = 'anonymous'` for non-file resources if supported.
  * - On error: logs to console, calls `alert()`, and invokes `errorCb`.
  */
 export function loadScript(
     url: string,
     successCb: (() => void) | null,
     errorCb: ((e: Error) => void) | null,
-    location: HTMLElement
+    location: HTMLElement,
+    readOnly?: "favorites-recovery"
 ): void {
+    // Fixed recovery graph evaluation is read-only and never wakes playback.
+    var recoveryRead =
+        readOnly === "favorites-recovery" &&
+        /\/dist\/favorites-transfer\.js(?:\?[^#]*)?$/.test(url);
+    var standby = (window as any).__ottStandby;
+    if (standby && standby.blocked() && !recoveryRead) {
+        if (errorCb) errorCb(standby.error());
+        return;
+    }
+    var release =
+        standby && !recoveryRead
+            ? standby.track(function () {})
+            : function () {};
     var script = document.createElement("script");
     script.src = url;
     script.type = "text/javascript";
-    if (typeof (script as any).crossOrigin !== "undefined")
+    if (script.crossOrigin !== undefined && !/^file:/.test(script.src))
         (script as any).crossOrigin = "anonymous";
-    if (successCb) script.onload = successCb;
+    script.onload = function () {
+        release();
+        if (successCb) successCb();
+    };
     script.onerror = function () {
+        release();
         var err = new Error("Error loading: " + url);
         console.error(err);
         alert(err.message);
         if (typeof errorCb === "function") errorCb(err);
     };
-    location.appendChild(script);
+    try {
+        location.appendChild(script);
+    } catch (error) {
+        release();
+        throw error;
+    }
 }
 
 /**
@@ -469,9 +498,10 @@ export function loadJS(
 export function getScriptDOM(
     url: string,
     successCb: (() => void) | null,
-    errorCb: ((e: Error) => void) | null
+    errorCb: ((e: Error) => void) | null,
+    readOnly?: "favorites-recovery"
 ): void {
-    loadScript(url, successCb, errorCb, document.body);
+    loadScript(url, successCb, errorCb, document.body, readOnly);
 }
 
 /**
@@ -577,15 +607,15 @@ export function hasTmdbService(): boolean {
  *          falsy or `url` is empty.
  *
  * @remarks
- * Width and height are scaled by `getWidthK()` / `getHeightK()` relative to
+ * Width and height are scaled by `getViewportWidthScale()` / `getViewportHeightScale()` relative to
  * the 1280×720 baseline. Base values: width = 133px, height = 200px,
  * margin = width/15. Does NOT insert DOM elements — returns an HTML string
  * for callers to use (e.g. via `innerHTML`).
  */
 export function getThumbnail(url: string): string {
     if ((window as any).sThumbnail && url) {
-        var w = Math.floor(133 * getWidthK());
-        var h = Math.floor(200 * getHeightK());
+        var w = Math.floor(133 * getViewportWidthScale());
+        var h = Math.floor(200 * getViewportHeightScale());
         var m = Math.floor(w / 15);
         return (
             '<div class="img" style="background-image: url(\'' +
@@ -612,7 +642,7 @@ export function getThumbnail(url: string): string {
  * name. In the original codebase it may have been intended for server-side
  * error reporting; currently it only logs to console.
  */
-export function ErrPOST(msg: any): void {
+export function logPlayerError(msg: any): void {
     if (msg) console.log("[ERR]", msg);
 }
 
@@ -627,7 +657,7 @@ export function ErrPOST(msg: any): void {
  * environments). Iterates over each character: `h = imul(h ^ charCode, 387420489)`.
  * Finalises with `h ^ (h >>> 9)`. Not cryptographically secure.
  */
-export function TSH(str: string): number {
+export function hashString32(str: string): number {
     for (var i = 0, h = 9; i < str.length; ) {
         h = Math.imul(h ^ str.charCodeAt(i++), 387420489);
     }

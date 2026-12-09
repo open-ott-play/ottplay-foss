@@ -1,0 +1,177 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["local>victron-venus/venus-os-ci-toolkit:renovate-fleet"],
+  "gitIgnoredAuthors": [
+    "319626568+californiantiramisu@users.noreply.github.com"
+  ],
+  "enabledManagers": [
+    "cargo",
+    "custom.jsonata",
+    "custom.regex",
+    "dockerfile",
+    "github-actions",
+    "gradle",
+    "npm",
+    "pep621",
+    "pip-compile",
+    "pip_requirements"
+  ],
+  "ignorePaths": [
+    "**/vendor/**",
+    "**/node_modules/**",
+    "**/fixtures/**",
+    "**/tools/browser-compatibility/**",
+    "security/provider/**",
+    "build-support/tls-armv7/**"
+  ],
+  "packageRules": [
+    {
+      "description": "Keep the API 22 flavor on Capacitor 6; Capacitor 8 calls API 24 during bridge startup. Review Android 5.1/6 support before a major upgrade.",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["android/compat/package.json"],
+      "matchPackageNames": [
+        "@capacitor/android",
+        "@capacitor/app",
+        "@capacitor/core"
+      ],
+      "allowedVersions": "<7"
+    },
+    {
+      "description": "Keep AGP 8 until a separate Gradle 9 and built-in Kotlin migration is validated for both Android distributions.",
+      "matchManagers": ["gradle"],
+      "matchFileNames": ["android/build.gradle"],
+      "matchPackageNames": ["com.android.tools.build:gradle"],
+      "allowedVersions": "/^8\\./"
+    },
+    {
+      "description": "Keep the API 22 flavor on AppCompat 1.7.1; 1.8 requires API 23. Review the AAR manifests before changing this compatibility boundary.",
+      "matchManagers": ["gradle"],
+      "matchFileNames": ["android/compat/variables.gradle"],
+      "matchPackageNames": [
+        "androidx.appcompat:appcompat",
+        "androidx.appcompat:appcompat-resources"
+      ],
+      "allowedVersions": "/^1\\.7\\.1$/"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchFileNames": ["/^[^/]+$/"],
+      "matchPackageNames": ["*"],
+      "groupName": "npm-lockfile",
+      "groupSlug": "npm-lockfile",
+      "separateMajorMinor": false,
+      "separateMinorPatch": false
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchFileNames": ["/^[^/]+$/"],
+      "matchPackageNames": ["@tauri-apps/api"],
+      "allowedVersions": "<2.12.0"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchFileNames": ["/^[^/]+$/"],
+      "matchPackageNames": ["ultracite"],
+      "allowedVersions": "<7.10.3 || >8.0.1"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchFileNames": ["/^[^/]+$/"],
+      "matchPackageNames": ["typescript"],
+      "allowedVersions": "<6"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchFileNames": ["/^[^/]+$/"],
+      "matchPackageNames": ["video.js"],
+      "allowedVersions": "<8"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchFileNames": ["/^[^/]+$/"],
+      "matchPackageNames": ["@videojs/http-streaming"],
+      "allowedVersions": "<3"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchFileNames": ["package.json"],
+      "groupName": "npm-lockfile",
+      "groupSlug": "npm-lockfile",
+      "separateMajorMinor": false
+    },
+    {
+      "description": "General Cargo updates require the reviewed native migration; the coupled updater exception follows below.",
+      "matchManagers": ["cargo"],
+      "enabled": false
+    },
+    {
+      "description": "Update both updater bindings together; 2.13 requires migrating the patched native WebView stack.",
+      "matchManagers": ["npm", "cargo"],
+      "matchPackageNames": [
+        "@tauri-apps/plugin-updater",
+        "tauri-plugin-updater"
+      ],
+      "matchFileNames": ["package.json", "src-tauri/Cargo.toml"],
+      "enabled": true,
+      "groupName": "Tauri updater bindings",
+      "groupSlug": "tauri-updater",
+      "minimumGroupSize": 2,
+      "groupSingleUpdates": false,
+      "separateMajorMinor": false,
+      "separateMinorPatch": false,
+      "rangeStrategy": "pin",
+      "allowedVersions": ">=2.12.0 <2.13.0",
+      "automerge": false
+    },
+    {
+      "description": "Toolkit references remain pinned until the vendored release engine and its local adaptations migrate together. The github-actions manager must be included: it owns the reusable-workflow `uses:` pins, and moving only those leaves the coupled `toolkit-ref` input and `fuzzing.toolkit_ref` behind, which fails the CI configuration contract.",
+      "matchManagers": ["github-actions", "custom.regex", "custom.jsonata"],
+      "matchDepNames": ["victron-venus/venus-os-ci-toolkit"],
+      "enabled": false
+    },
+    {
+      "description": "Windows installer qualification depends on the reviewed bundle transformation for CLI 2.12.6.",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["package.json"],
+      "matchPackageNames": ["@tauri-apps/cli"],
+      "allowedVersions": "=2.12.6"
+    },
+    {
+      "description": "Formatter output is qualified at Biome 2.6.8; a newer formatter requires a coordinated repository-wide reformat.",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["package.json"],
+      "matchPackageNames": ["@biomejs/biome"],
+      "allowedVersions": "=2.6.8"
+    },
+    {
+      "description": "Ultracite 8.3.0 is qualified with the pinned Biome formatter; newer releases require a reviewed formatting migration.",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["package.json"],
+      "matchPackageNames": ["ultracite"],
+      "allowedVersions": "=8.3.0"
+    }
+  ],
+  "pip_requirements": {
+    "managerFilePatterns": ["/(^|/)requirements[^/]*\\.(txt|pip)$/"],
+    "ignorePaths": [
+      "**/vendor/**",
+      "**/node_modules/**",
+      "**/fixtures/**",
+      "**/tools/browser-compatibility/**",
+      "security/provider/**",
+      "build-support/tls-armv7/**",
+      "requirements-test.txt"
+    ]
+  },
+  "vulnerabilityAlerts": {
+    "groupName": "{{#if (or (equals depName \"@tauri-apps/plugin-updater\") (equals depName \"tauri-plugin-updater\"))}}Tauri updater bindings{{else}}{{#if (or (equals manager \"github-actions\") (equals manager \"custom.regex\") (equals manager \"custom.jsonata\"))}}GitHub Actions and reusable workflows{{else}}Security update: {{{depName}}}{{/if}}{{/if}}",
+    "groupSlug": "{{#if (or (equals depName \"@tauri-apps/plugin-updater\") (equals depName \"tauri-plugin-updater\"))}}tauri-updater{{else}}{{#if (or (equals manager \"github-actions\") (equals manager \"custom.regex\") (equals manager \"custom.jsonata\"))}}ci-workflows{{else}}{{{datasource}}}-{{{depNameSanitized}}}-vulnerability{{/if}}{{/if}}"
+  },
+  "description": [
+    "Native Cargo upgrades require a reviewed migration; only the coupled Tauri updater pair is automated.",
+    "GitHub vulnerability alerts and normal scheduled updates remain enabled; automatic security overrides must not bypass these constraints."
+  ],
+  "pip-compile": {
+    "managerFilePatterns": ["/^requirements\\-test\\.txt$/"]
+  }
+}

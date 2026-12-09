@@ -6,11 +6,11 @@ const vm = require("node:vm");
 const ts = require("typescript");
 
 const source = fs.readFileSync(
-    path.join(__dirname, "../prov/edem/prov.js"),
+    path.join(__dirname, "../providers/edem/provider.js"),
     "utf8"
 );
 const ast = ts.createSourceFile(
-    "prov.js",
+    "provider.js",
     source,
     ts.ScriptTarget.Latest,
     true
@@ -57,6 +57,7 @@ function parseSearch(query) {
         options.complete();
     };
     vm.createContext(context);
+    context.OttPlayCore = require("./helpers/shared-core-runtime.cjs")(context);
     vm.runInContext(declaration.getText(ast), context);
     context._getMediaArray("search?search=" + query, () => {
         completed = true;

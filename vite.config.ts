@@ -1,5 +1,5 @@
+import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-import { parse } from "acorn";
 import { execFileSync, execSync } from "child_process";
 import {
     cpSync,
@@ -12,23 +12,106 @@ import {
     writeFileSync,
 } from "fs";
 import { basename, dirname, join, resolve } from "path";
-import { minify } from "terser";
 import { fileURLToPath } from "url";
 import { defineConfig } from "vite";
+
+function createControlDiscoveryBootstrap(
+    url: string | undefined,
+    sha256: string | undefined
+): string {
+    if (url === undefined && sha256 === undefined) return "";
+    const invalid = () => new Error("Invalid control discovery build profile");
+    if (
+        typeof url !== "string" ||
+        !url ||
+        url.length > 2048 ||
+        /[\s\\?#]/.test(url) ||
+        typeof sha256 !== "string" ||
+        !/^[0-9a-f]{64}$/.test(sha256)
+    )
+        throw invalid();
+    let parsed: URL;
+    try {
+        parsed = new URL(url);
+    } catch {
+        throw invalid();
+    }
+    if (
+        parsed.protocol !== "https:" ||
+        !parsed.hostname ||
+        parsed.username ||
+        parsed.password ||
+        parsed.search ||
+        parsed.hash
+    )
+        throw invalid();
+    // The digest is build provenance, not runtime response verification.
+    // Preserve every explicit deployment override, including null/empty.
+    return (
+        'if(typeof window.__OTT_CONTROL_DISCOVERY_URL__==="undefined"){\n' +
+        "window.__OTT_CONTROL_DISCOVERY_URL__=" +
+        JSON.stringify(url) +
+        ";\nwindow.__OTT_CONTROL_DISCOVERY_SHA256__=" +
+        JSON.stringify(sha256) +
+        ";\n}\n"
+    );
+}
+
+const controlDiscoveryBootstrap = createControlDiscoveryBootstrap(
+    process.env.OTTPLAY_CONTROL_DISCOVERY_URL,
+    process.env.OTTPLAY_CONTROL_DISCOVERY_SHA256
+);
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // Load the helper from its own CommonJS module so Vite's config bundler does
 // not rewrite its TypeScript dependency into a file-URL require.
 const classicRequire = createRequire(import.meta.url);
+const { ensureMediaRuntime } = classicRequire(
+    resolve(__dirname, "scripts/media-runtime-cache.cjs")
+);
+const { optimizeClassic } = classicRequire(
+    resolve(__dirname, "scripts/classic-optimizer.cjs")
+);
+const { CLASSIC_PLAYER_NAME_POLICY } = classicRequire(
+    resolve(__dirname, "scripts/classic-function-names.cjs")
+);
+const {
+    clearBuildSizeReports,
+    collectBundleMeasurement,
+    writeBuildBundleReport,
+} = classicRequire(resolve(__dirname, "scripts/classic-size.cjs"));
 const { stageNativeRuntime } = classicRequire(
     resolve(__dirname, "scripts/native-runtime.cjs")
+);
+const { stage: stageHostedEpg } = classicRequire(
+    resolve(__dirname, "scripts/hosted-epg.cjs")
+);
+const { stageHomeIntegration } = classicRequire(
+    resolve(__dirname, "scripts/home-integration-assets.cjs")
+);
+const { stageOfflineShell } = classicRequire(
+    resolve(__dirname, "scripts/offline-shell.cjs")
+);
+const { stageHostedSwop } = classicRequire(
+    resolve(__dirname, "scripts/hosted-swop.cjs")
 );
 const { configureNativeDev } = classicRequire(
     resolve(__dirname, "scripts/native-dev.cjs")
 );
-const { assembleClassic, CLASSIC_MODULES } = classicRequire(
-    resolve(__dirname, "scripts/classic-bundle.cjs")
+const { embedPlayerBuildIdentity } = classicRequire(
+    resolve(__dirname, "scripts/player-build-identity.cjs")
 );
+const {
+    assembleClassic,
+    CLASSIC_MAIN_MODULES,
+    CLASSIC_PROVIDER_BUNDLES,
+    CLASSIC_OPTIONAL_BUNDLES,
+} = classicRequire(resolve(__dirname, "scripts/classic-bundle.cjs"));
+const { isRetiredRuntimeScript } = classicRequire(
+    resolve(__dirname, "scripts/runtime-assets.cjs")
+);
+// Verify and stage the pinned compiler output before any build/dev staging.
+classicRequire(resolve(__dirname, "scripts/shared-core.cjs")).stage();
 const androidFlavor = process.env.OTTPLAY_ANDROID_FLAVOR;
 if (androidFlavor && androidFlavor !== "full" && androidFlavor !== "play") {
     throw new Error("Unknown Android distribution: " + androidFlavor);
@@ -52,16 +135,23 @@ const privateAssetDirectories = new Set([
     "build",
 ]);
 
-function copyRuntimeAssets(source: string, destination: string): void {
+function copyRuntimeAssets(
+    source: string,
+    destination: string,
+    includeBrowserApp = true
+): void {
     // Replace copied trees so previously staged local logs also disappear.
     // Only public runtime assets belong in native bundles; never follow links.
     rmSync(destination, { force: true, recursive: true });
     cpSync(source, destination, {
         filter(path) {
+            if (isRetiredRuntimeScript(path)) return false;
             const name = basename(path);
             if (name.startsWith(".") || privateAssetDirectories.has(name)) {
                 return false;
             }
+            // Installation metadata and artwork belong only to browser builds.
+            if (!includeBrowserApp && name === "browser-app") return false;
             const info = lstatSync(path);
             if (info.isSymbolicLink()) {
                 throw new Error("Runtime asset must not be a symlink: " + path);
@@ -69,28 +159,34 @@ function copyRuntimeAssets(source: string, destination: string): void {
             return (
                 info.isDirectory() ||
                 (info.isFile() &&
-                    /\.(html|js|css|json|png|gif|ico|jpe?g|svg|ttf|otf|eot|woff2?)$/i.test(
+                    (/\.(html|js|css|json|webmanifest|txt|png|gif|ico|jpe?g|svg|ttf|otf|eot|woff2?)$/i.test(
                         name
-                    ))
+                    ) ||
+                        /^(?:pako|sax)-LICENSE$/.test(name)))
             );
         },
         recursive: true,
     });
 }
 
-// Full displays icon.png at startup; the Play distribution excludes that artwork.
+// Full displays the player logo at startup; Play excludes that artwork.
 // Keep packaged assets explicit instead of copying every source image.
 function stagePlayerAssets(
     source: string,
     destination: string,
     flavor = "full"
 ): void {
-    rmSync(destination, { force: true, recursive: true });
-    mkdirSync(destination, { recursive: true });
+    for (const directory of ["styles", "images", "locales"]) {
+        rmSync(join(destination, directory), { force: true, recursive: true });
+        mkdirSync(join(destination, directory), { recursive: true });
+    }
     if (flavor !== "full" && flavor !== "play") {
         throw new Error("Unknown player asset distribution: " + flavor);
     }
-    const files = flavor === "play" ? ["1280.css"] : ["1280.css", "icon.png"];
+    const files =
+        flavor === "play"
+            ? ["styles/player.css"]
+            : ["styles/player.css", "images/player-logo.png"];
     for (const file of files) {
         const asset = join(source, file);
         if (!existsSync(asset)) {
@@ -98,28 +194,48 @@ function stagePlayerAssets(
         }
         copyRuntimeAssets(asset, join(destination, file));
     }
-    for (const file of readdirSync(source)) {
-        if (/^_.*\.js$/i.test(file)) {
-            copyRuntimeAssets(join(source, file), join(destination, file));
+    for (const file of readdirSync(join(source, "locales"))) {
+        if (/^[a-z]+(?:-[a-z]+)*\.js$/.test(file)) {
+            copyRuntimeAssets(
+                join(source, "locales", file),
+                join(destination, "locales", file)
+            );
         }
     }
 }
 
-function autoPlaybackScript(srcRoot: string): string {
+function autoPlaybackScript(srcRoot: string, name = "auto-playback"): string {
     // PiP and the classic main bundle execute the same compiled watchdog.
     return readFileSync(
-        join(srcRoot, "build/core/auto-playback.js"),
+        join(srcRoot, "build/core/" + name + ".js"),
         "utf8"
     ).replace(/^export /gm, "");
 }
 
+// Capacitor serves the nested /dist scripts; flat build copies are unused.
+function removeDuplicatePlayerAssets(directory: string): void {
+    for (const file of [
+        "player.js",
+        ...Object.keys(CLASSIC_PROVIDER_BUNDLES).map(
+            (kind) => "provider-" + kind + ".js"
+        ),
+        ...Object.keys(CLASSIC_OPTIONAL_BUNDLES).map((name) => name + ".js"),
+    ]) {
+        const flat = join(directory, file);
+        const nested = join(directory, "dist", file);
+        if (!readFileSync(flat).equals(readFileSync(nested)))
+            throw new Error("Mismatched native player copies: " + file);
+        rmSync(flat);
+    }
+}
+
 // Stage a Mode A-like web root for Tauri Mode B (frontendDist).
-// Boot resolves host + "/dist/stbPlayer.js", "/stb/...", "/fonts/...", etc.
-// Vite still writes Mode A artifacts to dist/ (stbPlayer.js + index.html);
+// Boot resolves host + "/dist/player.js", "/devices/...", "/fonts/...", etc.
+// Vite still writes Mode A artifacts to dist/ (player.js + index.html);
 // Tauri serves the *contents* of frontendDist as "/", so we nest
-// dist/stbPlayer.js inside the stage dir instead of pointing at ../dist.
-// Capacitor webDir "dist" gets the same nested path via dist/dist/stbPlayer.js
-// (written in generateBundle) so Cap keeps the identical boot URL contract.
+// dist/player.js inside the stage dir instead of pointing at ../dist.
+// Capacitor's separate dist-mobile stage preserves /dist/player.js too;
+// its contents are served from the web root, like the Tauri stage.
 function stageTauriFrontend(
     srcRoot: string,
     distDir: string,
@@ -146,23 +262,37 @@ function stageTauriFrontend(
         autoPlaybackScript(srcRoot)
     );
 
-    // Nested dist/stbPlayer.js so /dist/stbPlayer.js resolves
-    const bundleSrc = join(distDir, "stbPlayer.js");
+    writeFileSync(
+        join(stageDir, "buffer-policy.js"),
+        autoPlaybackScript(srcRoot, "buffer-policy")
+    );
+
+    // Nested dist/player.js so /dist/player.js resolves
+    const bundleSrc = join(distDir, "player.js");
     if (existsSync(bundleSrc)) {
         mkdirSync(join(stageDir, "dist"), { recursive: true });
-        cpSync(bundleSrc, join(stageDir, "dist", "stbPlayer.js"));
+        cpSync(bundleSrc, join(stageDir, "dist", "player.js"));
+        for (const file of [
+            ...Object.keys(CLASSIC_PROVIDER_BUNDLES).map(
+                (kind) => "provider-" + kind + ".js"
+            ),
+            ...Object.keys(CLASSIC_OPTIONAL_BUNDLES).map(
+                (name) => name + ".js"
+            ),
+        ])
+            cpSync(join(distDir, file), join(stageDir, "dist", file));
     }
 
     // Preserve nested vendor paths (lg/webos, samsung/tizen, etc.).
-    const stbDir = join(srcRoot, "stb");
+    const stbDir = join(srcRoot, "devices");
     if (existsSync(stbDir)) {
-        copyRuntimeAssets(stbDir, join(stageDir, "stb"));
+        copyRuntimeAssets(stbDir, join(stageDir, "devices"));
     }
 
-    // stbPlayer: CSS, images, language packs (_*.js)
-    const stbPlayerSrc = join(srcRoot, "stbPlayer");
-    if (existsSync(stbPlayerSrc)) {
-        stagePlayerAssets(stbPlayerSrc, join(stageDir, "stbPlayer"));
+    stagePlayerAssets(srcRoot, stageDir);
+    stageHomeIntegration(srcRoot, stageDir);
+    for (const directory of ["hosted", "swop-input"]) {
+        copyRuntimeAssets(join(distDir, directory), join(stageDir, directory));
     }
 
     // js player libs
@@ -182,8 +312,8 @@ function stageTauriFrontend(
         }
     }
 
-    // fonts/ + prov/ (full trees used at runtime)
-    for (const dir of ["fonts", "prov"] as const) {
+    // fonts/ + providers/ (full trees used at runtime)
+    for (const dir of ["fonts", "providers"] as const) {
         const src = join(srcRoot, dir);
         if (existsSync(src)) {
             copyRuntimeAssets(src, join(stageDir, dir));
@@ -208,9 +338,9 @@ export default defineConfig(({ mode }) => ({
         emptyOutDir: false,
         outDir: "dist",
         rollupOptions: {
-            // Use src/index.ts as placeholder entry (exists, compiles OK).
-            // generateBundle() overwrites dist/stbPlayer.js anyway.
-            input: resolve(__dirname, "src/index.ts"),
+            // TypeScript and the classic linker own the real graph. Avoid
+            // transforming a second bundle that generateBundle never uses.
+            input: "virtual:classic-build",
         },
         write: false,
     },
@@ -226,7 +356,8 @@ export default defineConfig(({ mode }) => ({
                     if (
                         pathname !== "/pip.html" &&
                         pathname !== "/pip-player.js" &&
-                        pathname !== "/auto-playback.js"
+                        pathname !== "/auto-playback.js" &&
+                        pathname !== "/buffer-policy.js"
                     ) {
                         next();
                         return;
@@ -239,8 +370,12 @@ export default defineConfig(({ mode }) => ({
                     );
                     res.setHeader("Cache-Control", "no-store");
                     res.end(
-                        pathname === "/auto-playback.js"
-                            ? autoPlaybackScript(__dirname)
+                        pathname === "/auto-playback.js" ||
+                            pathname === "/buffer-policy.js"
+                            ? autoPlaybackScript(
+                                  __dirname,
+                                  pathname.slice(1, -3)
+                              )
                             : readFileSync(
                                   resolve(
                                       __dirname,
@@ -255,8 +390,37 @@ export default defineConfig(({ mode }) => ({
         },
         {
             apply: "build",
+            load(id) {
+                if (id === "\0virtual:classic-build") return "";
+            },
+            name: "classic-build-entry",
+            resolveId(id) {
+                if (id === "virtual:classic-build")
+                    return "\0virtual:classic-build";
+            },
+        },
+        {
+            apply: "build",
             enforce: "post",
             async generateBundle() {
+                clearBuildSizeReports(__dirname);
+                let source: string | null = process.env.GITHUB_SHA || null;
+                try {
+                    source = execFileSync("git", ["rev-parse", "HEAD"], {
+                        cwd: __dirname,
+                        encoding: "utf8",
+                        stdio: ["ignore", "pipe", "ignore"],
+                    }).trim();
+                } catch {
+                    // Exported Docker contexts may have no Git metadata.
+                }
+                const sizeContext = { attempt: randomUUID(), source };
+                const media = await ensureMediaRuntime(__dirname);
+                console.log(
+                    media.rebuilt
+                        ? "Rebuilt media runtime"
+                        : "Verified media runtime: reused unchanged assets"
+                );
                 // Step 1: tsc compile (produces build/*.js)
                 console.log("Step 1: tsc compile...");
                 if (androidFlavor) {
@@ -278,6 +442,15 @@ export default defineConfig(({ mode }) => ({
                         androidCompileRoot,
                         androidFlavor
                     );
+                    // Static cryptographic primitives are not TypeScript output.
+                    // Keep the isolated Android link root complete as well.
+                    mkdirSync(join(androidCompileRoot!, "js/vendor"), {
+                        recursive: true,
+                    });
+                    cpSync(
+                        resolve(__dirname, "js/vendor/sjcl-pin.js"),
+                        join(androidCompileRoot!, "js/vendor/sjcl-pin.js")
+                    );
                 } else {
                     execFileSync(
                         process.execPath,
@@ -286,56 +459,127 @@ export default defineConfig(({ mode }) => ({
                     );
                 }
 
-                // Step 2: concatenate with stripModule
+                // Step 2: link the ordered modules and their checked classic ABI.
                 console.log("Step 2: concatenate...");
                 const outDir = androidFlavor
                     ? resolve(androidOutput!)
                     : resolve(__dirname, "dist");
                 mkdirSync(outDir, { recursive: true });
+                if (androidFlavor) clearBuildSizeReports(outDir);
+                // Retire old public paths even when rebuilding an existing dist.
+                for (const retired of [
+                    "stbPlayer",
+                    "stb",
+                    "prov",
+                    "stbPlayer.js",
+                ])
+                    rmSync(join(outDir, retired), {
+                        force: true,
+                        recursive: true,
+                    });
 
                 let bundle = assembleClassic(
                     androidFlavor ? androidCompileRoot : __dirname,
-                    CLASSIC_MODULES
+                    CLASSIC_MAIN_MODULES
                 );
+
+                // All shipped stages consume this common bundle. Bind the
+                // explicit profile to its identity before native/browser copies.
+                if (controlDiscoveryBootstrap)
+                    bundle = controlDiscoveryBootstrap + bundle;
 
                 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
                 const version = pkg.version || "local";
-                bundle = bundle.replace(/__OTTP_VERSION__/g, version);
-
-                const outPath = join(outDir, "stbPlayer.js");
-                writeFileSync(outPath, bundle);
-                console.log(
-                    "Concatenated: dist/stbPlayer.js (" +
-                        bundle.length +
-                        " bytes)"
+                bundle = embedPlayerBuildIdentity(
+                    bundle.replace(/__OTTP_VERSION__/g, version),
+                    __dirname,
+                    {
+                        requireReleaseSource:
+                            Boolean(process.env.RELEASE_CHANNEL) ||
+                            existsSync(
+                                resolve(__dirname, ".release-plan.json")
+                            ),
+                    }
                 );
 
-                // Step 3: minify with terser (same options as rewrite)
-                console.log("Step 3: minify with terser...");
-                const result = await minify(bundle, {
-                    compress: { defaults: false },
-                    ecma: 5,
-                    mangle: false,
-                    module: false,
-                    output: { comments: false },
-                });
-                if (result.error) throw result.error;
-                // Parsing the final output catches syntax that minification cannot downlevel.
-                parse(result.code, { ecmaVersion: 5, sourceType: "script" });
+                const outPath = join(outDir, "player.js");
+                // Optimize local implementation details while preserving the classic ABI.
+                console.log("Step 3: optimize ES5 classic bundle...");
+                const result = await optimizeClassic(
+                    bundle,
+                    CLASSIC_PLAYER_NAME_POLICY
+                );
+                const size = collectBundleMeasurement(
+                    result.code,
+                    "dist/player.js"
+                );
                 writeFileSync(outPath, result.code);
+                // Emit each implementation once; the selected provider loader
+                // fetches its family without downloading every other factory.
+                for (const name of readdirSync(outDir)) {
+                    if (/^provider-.*\.js$/.test(name))
+                        rmSync(join(outDir, name));
+                }
+                const providerKinds = Object.keys(
+                    CLASSIC_PROVIDER_BUNDLES
+                ).filter(
+                    (kind) =>
+                        androidFlavor !== "play" ||
+                        kind === "plex" ||
+                        kind === "stalker" ||
+                        kind === "m3u"
+                );
+                for (const kind of providerKinds) {
+                    const providerSource = assembleClassic(
+                        androidFlavor ? androidCompileRoot : __dirname,
+                        CLASSIC_PROVIDER_BUNDLES[kind]
+                    ).replace(/__OTTP_VERSION__/g, version);
+                    const providerResult = await optimizeClassic(
+                        providerSource,
+                        CLASSIC_PLAYER_NAME_POLICY
+                    );
+                    writeFileSync(
+                        join(outDir, "provider-" + kind + ".js"),
+                        providerResult.code
+                    );
+                }
+                for (const [name, files] of Object.entries(
+                    CLASSIC_OPTIONAL_BUNDLES
+                )) {
+                    const source = assembleClassic(
+                        androidFlavor ? androidCompileRoot : __dirname,
+                        files as string[]
+                    );
+                    const asset = await optimizeClassic(
+                        source,
+                        CLASSIC_PLAYER_NAME_POLICY
+                    );
+                    writeFileSync(join(outDir, name + ".js"), asset.code);
+                }
                 console.log(
-                    "Minified: dist/stbPlayer.js (" +
-                        result.code.length +
-                        " bytes)"
+                    "Classic bundle: " +
+                        result.report.inputBytes +
+                        " -> " +
+                        size.bytes +
+                        " bytes (gzip " +
+                        size.gzipBytes +
+                        ")"
                 );
 
                 // Copy index.html with version substituted
                 const indexSrc = resolve(__dirname, "index.html");
                 if (existsSync(indexSrc)) {
-                    let html = readFileSync(indexSrc, "utf8").replace(
-                        /__OTTP_VERSION__/g,
-                        version
-                    );
+                    // Same-version beta deployments must not reuse a cached player URL.
+                    const assetVersion =
+                        version +
+                        "-" +
+                        createHash("sha256")
+                            .update(result.code)
+                            .digest("hex")
+                            .slice(0, 16);
+                    let html = readFileSync(indexSrc, "utf8")
+                        .replace(/__OTTP_ASSET_VERSION__/g, assetVersion)
+                        .replace(/__OTTP_VERSION__/g, version);
                     if (androidFlavor === "play") {
                         // The favicon is another copy of the excluded startup logo.
                         html = html.replace(
@@ -361,14 +605,26 @@ export default defineConfig(({ mode }) => ({
                     cpSync(join(__dirname, "favicon.ico"), favicon);
                 }
 
-                // Cap webDir is "dist" (contents served as "/"). Boot still
-                // loads host+"/dist/stbPlayer.js" (Mode A / Tauri contract), so
-                // nest a copy at dist/dist/stbPlayer.js for Capacitor.
+                // Native roots retain the /dist/player.js bootstrap URL.
+                // Prepare the nested copy before staging Capacitor separately
+                // into dist-mobile and applying its native transformations.
+                rmSync(join(outDir, "dist"), { force: true, recursive: true });
                 mkdirSync(join(outDir, "dist"), { recursive: true });
-                cpSync(outPath, join(outDir, "dist", "stbPlayer.js"));
-                console.log("Nested Cap contract: dist/dist/stbPlayer.js");
+                cpSync(outPath, join(outDir, "dist", "player.js"));
+                for (const file of [
+                    ...providerKinds.map((kind) => "provider-" + kind + ".js"),
+                    ...Object.keys(CLASSIC_OPTIONAL_BUNDLES).map(
+                        (name) => name + ".js"
+                    ),
+                ])
+                    cpSync(join(outDir, file), join(outDir, "dist", file));
+                console.log("Nested Cap contract: dist/dist/player.js");
                 // Retire media left by older builds; demo streams now live on here.now.
                 rmSync(join(outDir, "demo"), { force: true, recursive: true });
+                rmSync(join(outDir, "diagnostics"), {
+                    force: true,
+                    recursive: true,
+                });
                 // Older Mode A packaging wrote release archives into Capacitor's
                 // web root, embedding an entire stale player in iOS applications.
                 for (const file of [
@@ -379,8 +635,13 @@ export default defineConfig(({ mode }) => ({
                 }
 
                 // Ship the same local device and library fallbacks in Capacitor as on the web.
-                for (const dir of ["fonts", "prov", "stb", "js"] as const) {
-                    if (dir === "stb" && androidFlavor === "play") {
+                for (const dir of [
+                    "fonts",
+                    "providers",
+                    "devices",
+                    "js",
+                ] as const) {
+                    if (dir === "devices" && androidFlavor === "play") {
                         // Android uses its device shim and the HTML5 PC fallback.
                         // Do not ship legacy branded/device-specific shells.
                         for (const device of ["android", "pc"]) {
@@ -391,51 +652,71 @@ export default defineConfig(({ mode }) => ({
                         }
                         continue;
                     }
-                    if (dir === "prov" && androidFlavor === "play") {
+                    if (dir === "providers" && androidFlavor === "play") {
                         stagePlayProviders(__dirname, join(outDir, dir));
                         continue;
                     }
                     const src = join(__dirname, dir);
                     if (existsSync(src)) {
-                        copyRuntimeAssets(src, join(outDir, dir));
+                        copyRuntimeAssets(
+                            src,
+                            join(outDir, dir),
+                            dir !== "js" || !androidFlavor
+                        );
                     }
                 }
 
-                // Cap webDir must also ship stbPlayer language packs (_*.js) +
-                // CSS/images. Previously only stageTauriFrontend got them, so
-                // Cap iOS loaded /stbPlayer/_eng.js → 404 → "lang loading fail".
-                const stbPlayerSrc = join(__dirname, "stbPlayer");
-                if (existsSync(stbPlayerSrc)) {
-                    const dest = join(outDir, "stbPlayer");
-                    stagePlayerAssets(
-                        stbPlayerSrc,
-                        dest,
-                        androidFlavor || "full"
-                    );
-                    if (androidFlavor === "play") {
-                        // This translation belongs to the excluded legacy adapter.
-                        const locale = join(dest, "_eng.js");
-                        writeFileSync(
-                            locale,
-                            readFileSync(locale, "utf8").replace(
-                                /^\s*"Loading from Edem API\.\.\.":.*\r?\n/m,
-                                ""
-                            )
-                        );
-                    }
-                    console.log(
-                        "Copied Cap stbPlayer assets → dist/stbPlayer/"
+                // All targets receive the same styles, logo and language packs.
+                stagePlayerAssets(__dirname, outDir, androidFlavor || "full");
+                stageHomeIntegration(__dirname, outDir);
+                stageHostedEpg(outDir);
+                await stageHostedSwop(
+                    outDir,
+                    resolve(androidCompileRoot || __dirname, "build")
+                );
+                if (androidFlavor === "play") {
+                    // This translation belongs to the excluded legacy adapter.
+                    const locale = join(outDir, "locales/english.js");
+                    writeFileSync(
+                        locale,
+                        readFileSync(locale, "utf8").replace(
+                            /^\s*"Loading from Edem API\.\.\.":.*\r?\n/m,
+                            ""
+                        )
                     );
                 }
 
                 // Stage Mode A-like tree for Tauri Mode B (src-tauri/frontend).
-                // Mode A companion still serves dist/stbPlayer.js + repo-root
-                // stb/fonts/prov/js — URL shapes unchanged.
+                // Mode A companion still serves dist/player.js + repo-root
+                // devices/fonts/providers/js — URL shapes unchanged.
                 if (androidFlavor) {
                     stageNativeRuntime(outDir, "capacitor");
+                    // The retained legacy Android export also applies native
+                    // transformations before its final size gate.
+                    writeBuildBundleReport(
+                        outDir,
+                        result.report,
+                        CLASSIC_MAIN_MODULES,
+                        ["player.js", "dist/player.js"],
+                        providerKinds,
+                        {
+                            ...sizeContext,
+                            mode: "android-" + androidFlavor,
+                            nativeEntrySource: result.code,
+                        }
+                    );
                     return;
                 }
+                stageOfflineShell(outDir);
                 if (mode === "server") {
+                    writeBuildBundleReport(
+                        __dirname,
+                        result.report,
+                        CLASSIC_MAIN_MODULES,
+                        ["dist/player.js"],
+                        undefined,
+                        { ...sizeContext, mode: "server" }
+                    );
                     execFileSync(
                         process.execPath,
                         ["scripts/check-es5.cjs", "--server-only"],
@@ -452,7 +733,16 @@ export default defineConfig(({ mode }) => ({
                 // Its own clean stage shares modern dependencies with Tauri.
                 const mobileDir = resolve(__dirname, "dist-mobile");
                 copyRuntimeAssets(outDir, mobileDir);
+                removeDuplicatePlayerAssets(mobileDir);
                 stageNativeRuntime(mobileDir, "capacitor");
+                writeBuildBundleReport(
+                    __dirname,
+                    result.report,
+                    CLASSIC_MAIN_MODULES,
+                    undefined,
+                    undefined,
+                    sizeContext
+                );
                 // Only the server/legacy assets are constrained to ES5. Native
                 // vendor files are checked against their pinned npm bytes.
                 execSync("node scripts/check-es5.cjs", {

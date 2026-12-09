@@ -1,4 +1,39 @@
-import { hasTmdbService, metadataCssUrl, metadataText } from "./utils/helpers";
+import { popupActionId } from "./compatibility/legacy-names";
+import { installStandby } from "./core/standby";
+import { applyLanguageMetadata, normalizeSearchText } from "./localization";
+import {
+    languageAssetPath,
+    languageLocaleTag,
+    languageNames,
+} from "./localization/assets";
+import { accessMediaPlugin, prepareAccessMedia } from "./plugins/access-media";
+import { installLocalMedia } from "./plugins/local-media";
+import { installMediaCompanion } from "./plugins/media-companion-loader";
+import { createSettingsEditor } from "./settings/editor";
+import {
+    parseInterfaceColorConfig,
+    serializeInterfaceColors,
+} from "./settings/interface-colors";
+import {
+    editSettingsText,
+    exportSettingsUI,
+    importSettingsUI,
+} from "./settings/transfer-ui";
+import { validDeviceToken, validSwopClientId } from "./shared/wire-contracts";
+import { showSettingsRecovery } from "./storage/recovery-ui";
+import {
+    applyInterfaceColors,
+    interfaceColorPreview,
+    interfaceColorRgb,
+} from "./ui/interface-colors";
+import { createModernActions } from "./ui/modern-actions";
+import {
+    hasTmdbService,
+    listPreviewRect,
+    metadataCssUrl,
+    metadataText,
+    uiFontScale,
+} from "./utils/helpers";
 /**
  * OTT-play FOSS — main entry point.
  * Wires all modules together and exposes globals for backward compat.
@@ -7,40 +42,45 @@ import { hasTmdbService, metadataCssUrl, metadataText } from "./utils/helpers";
  * - Initialize storage, UI, and STB emulation layer.
  * - Load language files and provider scripts.
  * - Provide the settings subsystem (stbOptions, settingsInterface, etc.).
- * - Expose every function/constant on window.* for legacy compatibility.
+ * - Publish the legacy provider/device interface on window.*.
  * - Handle playback (channel and media), channel list display, archive mode.
  * - Manage sleep timers, info bar, PiP, preview, and cloud settings sync.
  *
- * ─── BUILD CONSTRAINT: duplicate function bodies required ─────────────────
- * `vite.config.ts` runs `tsc` then `stripModule()` (inline, `enforce: "post"`)
- * which removes every `import`/`export` line, then concatenates all .js files
- * in the fixed `MODULES` order and runs terser to produce `dist/stbPlayer.js`.
- * The legacy code in this file uses top-level `function X` declarations
- * (not `export function`), which become global function declarations after
- * the strip step and therefore land in the bundle as callable symbols.
- *
- * New code lives in `src/app/*.ts` and `src/view/*.ts` as proper ES modules
- * with named exports — those are tree-shaken at the TypeScript level
- * (imports become references), but their body is inlined into the bundle
- * in the `MODULES` order. The legacy `function X` blocks further down are
- * therefore REQUIRED for the bundle to work: they provide the surface that
- * the concat step turns into globals for non-module callers (stbPlayer,
- * dune plugins, runtime providers).
- *
- * Do NOT delete these duplicates as part of the ES-module refactor. The
- * full migration to post-bundle architecture (drop the concat pipeline,
- * use real ES modules, drop the globals) is tracked separately.
- * ──────────────────────────────────────────────────────────────────────────
+ * Build contract: TypeScript emits ES5 modules; the classic linker removes
+ * module syntax and combines them in dependency order. Top-level declarations
+ * remain public in legacy modules because separately loaded device/provider
+ * scripts use them. Audited private modules expose only an explicit window API.
+ * The optimizer preserves those bindings, property names and function names
+ * (menu preferences persist callback.name). Only compiler-generated helpers
+ * with identical verified implementations are shared by the linker.
+ * TypeScript does not tree-shake implementations. Remove or move a function
+ * only after checking its runtime callers and the classic global contract.
  */
 
 // Polyfills (must run first)
 import "./polyfills";
 
+import {
+    createCommandServer,
+    createCommandServerTransport,
+    normalizeCommandServerAddress,
+} from "./plugins/command-server";
+import { createControlDiscovery } from "./plugins/control-discovery";
+import { installDiagnosticsController } from "./plugins/diagnostics-controller";
+import { nativePromiseToJq } from "./plugins/jquery-bridge";
 import { createLocalHttpRemote } from "./plugins/local-http-remote";
 import { setupCapacitorCompanionShim } from "./plugins/m3u-proxy";
 import { MobileNativeMedia } from "./plugins/mobile-native-media";
-import { installTauriHttpTransport } from "./plugins/native-http";
-import { setupStalkerPortalShim } from "./plugins/stalker-portal";
+import { resolveNativePlugin, tauriInvoke } from "./plugins/native-bridge";
+import { captureNativeMemoryHint } from "./plugins/native-memory";
+import { installRemoteLifecycle } from "./plugins/remote-lifecycle";
+import { installRemoteScreenshot } from "./plugins/remote-screenshot";
+import { installRuntimeDebug } from "./plugins/runtime-debug";
+import "./plugins/native-http";
+import {
+    StalkerPortal,
+    setupStalkerPortalShim,
+} from "./plugins/stalker-portal";
 
 // Utils
 import * as encoding from "./utils/encoding";
@@ -58,10 +98,10 @@ import {
     addFavoritesList,
     addToFavorites,
     applyChannelTvgShift,
-    arrayGetCurProg,
     aSubs,
     aZooms,
     bucketsList,
+    captureChannelPreference,
     catIndex,
     cats,
     catsArray,
@@ -70,7 +110,6 @@ import {
     curList,
     deleteFavoritesList,
     detailEPG,
-    doGetCurProg,
     enterPinAndSetAccess,
     enterPinCode,
     epg,
@@ -80,17 +119,15 @@ import {
     epgKeyHandler,
     epgList,
     epgListAlpha,
-    epglisted,
-    epgPodval,
+    epgListMode,
     epgreturn,
-    epgShow_miniproc,
     epgTimezoneHours,
     favoritesArray,
+    fetchChannelGuide,
     fileArchive,
     getActiveFavoritesListName,
+    getChannelEpgCached,
     getChannelUrl,
-    getCurProgData,
-    getEPGchanelCached,
     getMediaDescr,
     handleNumberInput,
     ifParentalAccessChId,
@@ -98,12 +135,14 @@ import {
     itemEPG,
     listEpgArray,
     listFavoritesLists,
+    loadEpgListData,
     type MediaHistoryEntry,
     medFavorites,
     medHistory,
     mediaSelects,
     mediaUrls,
     nextChannel,
+    observeCurrentProgramme,
     parentalArray,
     parentControlSetup,
     playArchive,
@@ -113,53 +152,48 @@ import {
     prevArr,
     prevChannel,
     primaryIndex,
+    publishChannelProgrammeRows,
+    publishGuideReminders,
     recordsList,
     removeFromFavorites,
     renameFavoritesList,
+    renderCategoryRecordings,
+    renderEpgFooter,
+    renderGuideView,
+    replayFromLiveOffset,
     saveChannelsCats,
     selectEpg,
     setActiveFavoritesList,
-    setCurProg,
     setCurrent,
     setEpgTimer,
     setParentAccess,
     shiftArchive,
-    shiftArchiveSelect,
-    sInfoSwitch,
-    sMedCount,
-    sPlayers,
-    sRWfun,
-    sStopPlay,
-    timeShift,
+    showPlaybackSeekDialog,
     updateArchiveInfo,
 } from "./channels";
 // Localization
-import {
-    _,
-    loadLanguage,
-    translate,
-    translations,
-    useGraphicIcons,
-} from "./localization";
+import { _, translate, translations, useGraphicIcons } from "./localization";
 // Settings
 import {
     applyTimezoneSetting,
+    beginSettingsDraft,
     defaultSettings,
     exportSettings,
     importSettings,
+    installSettingsFacade,
     loadSettings,
     normalizeSeekDuration,
     type PlayerSettings,
     saveSettings,
     settings,
+    timezoneOffsets,
 } from "./settings";
 import { cloudLoadSettings, cloudSendSettings } from "./settings/cloud";
-import { setSleepTimeout } from "./settings/sleepTimer";
+import { setSleepTimeout } from "./settings/sleep-timer";
 // Storage
 import {
     getMacAddress,
     providerDelItem,
-    providerGetBool,
     providerGetItem,
     providerGetJson,
     providerGetNum,
@@ -171,18 +205,20 @@ import {
     stbDelItem,
     stbGetAllItems,
     stbGetItem,
+    stbGetNotificationSetting,
+    stbGetPersistedItem,
     stbSetItem,
     storage,
 } from "./storage";
-import { client_feedb, PostFeedback } from "./utils/helpers";
+import { queueFeedbackPost, sendClientFeedback } from "./utils/helpers";
 
-// Sync channels to window.channels and window.chanels (alias) so provider scripts and UI can access it globally
+// Publish the canonical channel map; the compatibility module links legacy access.
 (window as any).channels = channels;
-(window as any).chanels = channels;
 
 // Core
 import {
     bufferSizes,
+    captureAspectTarget,
     loadAllOptions,
     playerMode,
     playerModeNames,
@@ -204,8 +240,10 @@ import {
     stbPause,
     stbPlay,
     stbPlayPip,
+    stbResume,
     stbSetBuffer,
     stbSetPosTime,
+    stbSetStandby,
     stbSetVolume,
     stbSetWindow,
     stbStop,
@@ -242,20 +280,21 @@ import {
 // UI — popup functions
 import {
     backColorDialog,
-    btnDiv,
     changeSelect,
     closeList,
     colorDialog,
     confirmBox,
     editKey1,
     editKey2,
+    epgTimeColorDialog,
+    epgTimeCssColor,
     exitPortal,
+    formatSeekOffset,
+    hideInfoBarWhenReady,
     hsvToRgb,
     infoBarHide,
-    infoBarHideT,
     infoBox,
     infoList,
-    infoProgramm,
     initBackgroundIntervals,
     playPipChannel,
     popBuckets,
@@ -270,17 +309,19 @@ import {
     popTogglePip,
     popupList,
     refreshAudioBadge,
-    restoreCPD,
-    saveCPD,
+    renderButtonHint,
+    restoreListPanelState,
+    saveListPanelState,
     selColorDialog,
+    setInfoInteraction,
     setSelect,
-    showChanelInfo,
+    showChannelInfo,
     showEditKey1,
     showEditKey2,
     showPage,
+    showProgramInfo,
     showSelectBox,
     showShift,
-    step2text,
     strDOWN,
     strFF,
     strLEFT,
@@ -296,7 +337,7 @@ import {
     strSubt,
     strUP,
     uiInit,
-    updateChanelInfo,
+    updateChannelInfo,
     updateMediaInfo,
 } from "./ui";
 
@@ -305,8 +346,24 @@ declare var $: any;
 
 // Command handler (push commands via webhook)
 import { type Command, handleCommand, showPopup } from "./commands";
+import { readPlayerState } from "./commands/player-state";
+import { readNotificationsEnabled } from "./commands/remote-notifications";
+import { executeRemoteRequest } from "./commands/remote-requests";
+import { remotePlayerInfo } from "./commands/remote-restart";
 // Key handler
-import { dispatchKey, keyHandler, keys } from "./keyhandler";
+import {
+    dispatchKey,
+    keyHandler,
+    keys,
+    ottBandViewportHeight,
+    ottBottomInfoBandStart,
+    ottInBottomInfoBand,
+} from "./key-handler";
+import { installEmbedBridge } from "./plugins/embed-bridge";
+import { showHomeIntegration } from "./plugins/home-integration";
+import { createKiosk } from "./plugins/kiosk";
+import { bindKioskScreen } from "./plugins/kiosk-screen";
+import { installRemoteInspection } from "./plugins/remote-inspect";
 // Provider — only import what actually exists
 import {
     edit_dealer,
@@ -314,26 +371,38 @@ import {
     isPlayDistribution,
     loadChannels,
     loadProv,
-    noProvParam,
-    noSelProv,
     optionsList,
     restart,
-    selectProvaider,
+    showProviderSelection,
+    toggleProviderSelectionVisibility,
+    toggleProviderSettingsVisibility,
 } from "./provider";
 
 // duneAddSettings — initially null, set by provider scripts
 declare var duneAddSettings: ((_index: number) => void) | null;
 
-// nofun — no-op callback used by firstRun list
+// noop — no-op callback used by firstRun list
 /** A no-op function used as a placeholder callback in list entries and popup menus. */
-function nofun(): void {}
+function noop(): void {}
 
 // Version
 var PLAYER_VERSION = "__OTTP_VERSION__";
 
 // Backward compat globals (were defined in old monolithic bundle)
-// itemWith — channel list item width, updated by showPage()
-(window as any).itemWith = 735;
+// channelListItemWidth — channel list item width, updated by showPage()
+(window as any).channelListItemWidth = 735;
+// Capability probes must tolerate privacy-restricted native storage access.
+function hasReadableLocalStorage(): boolean {
+    try {
+        var nativeStorage = window.localStorage;
+        if (!nativeStorage) return false;
+        nativeStorage.getItem("");
+        return true;
+    } catch (_storageAccess) {
+        return false;
+    }
+}
+
 // client_can — capability detection for provider scripts
 (window as any).client_can_https = false;
 (window as any).client_can = {
@@ -341,7 +410,7 @@ var PLAYER_VERSION = "__OTTP_VERSION__";
     is_maple:
         typeof navigator !== "undefined" &&
         navigator.userAgent.indexOf("Maple 6") !== -1,
-    localstorage: typeof window.localStorage !== "undefined",
+    localstorage: hasReadableLocalStorage(),
     websocket: typeof window.WebSocket !== "undefined",
 };
 (window as any).client_can.crossxhr =
@@ -358,12 +427,12 @@ var deviceType = "";
 var epgDomain = "";
 
 // Parental PIN
-var parentPIN = "1234";
+declare var parentPIN: string;
 
 // Hide menus list
 var hideMenus: string[] = [];
 
-// Sleep timer — now in src/settings/sleepTimer.ts (Phase C)
+// Sleep timer — now in src/settings/sleep-timer.ts (Phase C)
 // Info timeout
 var infoTimeout: any = null;
 
@@ -372,22 +441,19 @@ var numberBuffer = "";
 var numberTimeout: any = null;
 
 // List state
-var isListVisible = false;
+declare var isListVisible;
 var listSelectionIndex = 0;
-var listDataArray: any[] = [];
-var getListItemFn: Function | null = null;
-var detailListActionFn: Function | null = null;
-var listKeyHandlerFn: Function | null = null;
-var selIndex = 0;
-var listArray: any[] = [];
+declare var listDataArray: any[];
+declare var getListItemFn: Function | null;
+declare var detailListActionFn: Function | null;
+declare var listKeyHandlerFn: Function | null;
+declare var selIndex;
+declare var listArray: any[];
 
 // Edit mode
-var isEditMode = false;
-var editCaption = "";
 var editValue = "";
 
 // Select box
-var isSelectBox = false;
 
 // PiP state
 var pipIndex: number | null = null;
@@ -397,80 +463,11 @@ var pipCatIndex = 0;
 var previewChan: any = null;
 var previewTimer: any = null;
 
-// Popup menu — SOLE concat-time allocator for popupActions/Array/Detail.
-// Keep src/app/state.ts OFF MODULES while these `var`s exist (const/let there
-// would SyntaxError or silently fork a second array). ESM tests import state.ts.
-var popupActions: any[] = [
-    toggleAspectRatio,
-    toggleZoom,
-    toggleAudioTrack,
-    toggleSubtitle,
-    popPrevProg,
-    popPause,
-    popStop,
-    popShift,
-    popTogglePip,
-    popStopPip,
-    popBuckets,
-    popEpg,
-    popRecords,
-    popMedia,
-    noProvParam,
-    nofun,
-    optionsList,
-    restart,
-    exitPortal,
-    infoList,
-];
-var popupArray: string[] = (window as any).popupArray || [
-    "Toggle Aspect Ratio",
-    "Toggle Zoom Mode",
-    "Switch sound track",
-    "Switch subtitle",
-    "Return to previous channel",
-    "Pause/Play",
-    "Restart stream / Live",
-    "Rewind",
-    "Call PiP / PiP exchange",
-    "Close PiP",
-    "Category selection",
-    "Show EPG and archive for channel",
-    "Show list of channel archive records",
-    "Show Media Library",
-    "",
-    "",
-    "Settings",
-    "Restart player",
-    "Exit player",
-    "Information",
-];
-var popupDetail: any[] = (window as any).popupDetail || [
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    "Show rewind window",
-    null,
-    null,
-    null,
-    null,
-    "Show list of channel archive records without duplication",
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-];
-
-// FCC multi-fav UI: append "Favorite lists" to the popup menu
-popupActions.push(popFavLists);
-popupArray.push("Favorite lists");
-popupDetail.push(null);
+// Provider codecs retain their array ABI; the registry owns built-in identities.
+var initialMenu = (window as any).__ottMenuRegistry.defaults(window as any);
+var popupActions: any[] = initialMenu.actions;
+var popupArray: string[] = (window as any).popupArray || initialMenu.labels;
+var popupDetail: any[] = (window as any).popupDetail || initialMenu.details;
 
 var savedPopup: {
     ver: string;
@@ -501,7 +498,7 @@ function indexOfAction(arr: any[], action: any): number {
  * @param action - The action function to find.
  * @returns Index in optionsArr, or -1.
  */
-function optIndexOf(action: any): number {
+function findOptionIndex(action: any): number {
     return indexOfAction(optionsArr, action);
 }
 
@@ -511,8 +508,8 @@ function optIndexOf(action: any): number {
  * @param action - The action to remove. No-op if not found.
  * Side effects: Mutates optionsArr.
  */
-function delOption(action: any): void {
-    var idx = optIndexOf(action);
+function removeOption(action: any): void {
+    var idx = findOptionIndex(action);
     if (idx > -1) optionsArr.splice(idx, 1);
 }
 
@@ -527,7 +524,7 @@ function delOption(action: any): void {
  * Side effects: Mutates listArray (via global reference cast).
  * No-op if label is empty or action not found.
  */
-function addBtn2menu(arr: any[], action: any, label: string): void {
+function prependMenuButtonHint(arr: any[], action: any, label: string): void {
     if (!label) return;
     var idx = indexOfAction(arr, action);
     if (idx > -1)
@@ -576,14 +573,13 @@ var TMDb: any = {
             function (s: string) {
                 return s;
             };
-        const getHeightK =
-            (window as any).getHeightK ||
+        const getViewportHeightScale =
+            (window as any).getViewportHeightScale ||
             function () {
                 return 1;
             };
-        const api_lang =
-            TMDb.la[(window as any).stbGetItem?.("ottplaylang")] || "en";
-        function item2descr(item: any): string {
+        const api_lang = TMDb.locale();
+        function renderMediaDescription(item: any): string {
             function it(val: any, title?: string): string {
                 return val
                     ? (title ? "<b>" + _(title) + ": </b>" : "") +
@@ -617,7 +613,7 @@ var TMDb: any = {
                     else if (val.job === "Screenplay") script.push(val.name);
                 });
             }
-            const hk = getHeightK();
+            const hk = getViewportHeightScale();
             const poster = item.poster_path
                 ? "https://image.tmdb.org/t/p/w500/" + item.poster_path
                 : "";
@@ -666,7 +662,7 @@ var TMDb: any = {
             );
         }
         function show() {
-            $("#dialogbox").html(item2descr(TMDb.data)).show();
+            $("#dialogbox").html(renderMediaDescription(TMDb.data)).show();
             (window as any).dialogBoxKeyHandler = function (key: any) {
                 const keys = (window as any).keys || {};
                 if (key === keys.RETURN || key === keys.EXIT) {
@@ -681,20 +677,28 @@ var TMDb: any = {
                 return false;
             };
         }
+        const request = ++TMDb.request;
         if (TMDb.media_type_id === media_type + "/" + id) {
             show();
             return;
         }
-        TMDb.media_type_id = media_type + "/" + id;
+        TMDb.media_type_id = "";
+        TMDb.data = null;
         $.ajax({
             cache: false,
             data: { append_to_response: "credits", language: api_lang },
             dataType: "json",
             error: function (jqXHR: any) {
-                $("#dialogbox").html("<br>Get TMDb error!<br><br>");
-                console.log("getTMDB jqXHR:" + JSON.stringify(jqXHR));
+                if (TMDb.locale() !== api_lang || TMDb.request !== request)
+                    return;
+                $("#dialogbox").html(
+                    "<br>" + metadataText(_("Failed to load!")) + "<br><br>"
+                );
             },
             success: function (data: any) {
+                if (TMDb.locale() !== api_lang || TMDb.request !== request)
+                    return;
+                TMDb.media_type_id = media_type + "/" + id;
                 TMDb.data = data;
                 show();
             },
@@ -703,28 +707,27 @@ var TMDb: any = {
         });
     },
     hk: 1,
-    la: {
-        _arm: "hy",
-        _bel: "be",
-        _eng: "en",
-        _fra: "fr",
-        _ger: "de",
-        _gre: "el",
-        _heb: "he",
-        _hun: "hu",
-        _lat: "lv",
-        _lit: "lt",
-        _pol: "pl",
-        _por: "pt",
-        _rou: "ro",
-        _rus: "ru",
-        _spa: "es",
-        _tur: "tr",
-        _ukr: "uk",
+    locale: function (): string {
+        var language = languageLocaleTag(
+            (window as any).__ottInterfaceLanguage ||
+                stbGetItem("ottplaylang") ||
+                "_eng"
+        );
+        if (TMDb.currentLanguage !== language) {
+            TMDb.currentLanguage = language;
+            TMDb.request++;
+            TMDb.searchReady = false;
+            TMDb.media_type_id = "";
+            TMDb.query = "";
+            TMDb.results = [];
+            TMDb.data = null;
+        }
+        return language;
     },
     media_type_id: "",
     prepare: function () {},
     query: "",
+    request: 0,
     results: [] as any[],
     search: function (nam: string, itr?: number) {
         if (!hasTmdbService()) return;
@@ -734,8 +737,7 @@ var TMDb: any = {
             function (s: string) {
                 return s;
             };
-        const api_lang =
-            TMDb.la[(window as any).stbGetItem?.("ottplaylang")] || "en";
+        const api_lang = TMDb.locale();
         itr = itr || 0;
         nam = String(nam || "");
         nam = nam.replace(/["\u00AB\u00BB]/g, "");
@@ -752,12 +754,14 @@ var TMDb: any = {
         (window as any).dialogBoxKeyHandler = function () {
             $("#dialogbox").hide();
         };
+        const request = ++TMDb.request;
         if (!itr) {
-            if (nam !== TMDb.query) TMDb.query = nam;
-            else
+            if (nam === TMDb.query && TMDb.searchReady) {
                 switch (TMDb.results.length) {
                     case 0:
-                        $("#dialogbox").html("<br>" + _("Not found") + "!<br>");
+                        $("#dialogbox")
+                            .html("<br>" + _("Not found") + "!<br>")
+                            .show();
                         return;
                     case 1:
                         TMDb.get(
@@ -769,6 +773,10 @@ var TMDb: any = {
                         TMDb.select();
                         return;
                 }
+            }
+            TMDb.query = nam;
+            TMDb.results = [];
+            TMDb.searchReady = false;
         }
         switch (itr) {
             case 0:
@@ -792,6 +800,7 @@ var TMDb: any = {
                 break;
         }
         if (!name) {
+            TMDb.searchReady = true;
             $("#dialogbox").html("<br>" + _("Not found") + "!<br>");
             return;
         }
@@ -810,10 +819,15 @@ var TMDb: any = {
             },
             dataType: "json",
             error: function (jqXHR: any) {
-                $("#dialogbox").html("<br>Search TMDb error!<br><br>");
-                console.log("searchTMDB jqXHR:" + JSON.stringify(jqXHR));
+                if (TMDb.locale() !== api_lang || TMDb.request !== request)
+                    return;
+                $("#dialogbox").html(
+                    "<br>" + metadataText(_("Failed to load!")) + "<br><br>"
+                );
             },
             success: function (data: any) {
+                if (TMDb.locale() !== api_lang || TMDb.request !== request)
+                    return;
                 data.results = (data.results || []).filter(function (val: any) {
                     return (
                         val.media_type === "movie" || val.media_type === "tv"
@@ -826,6 +840,7 @@ var TMDb: any = {
                     });
                     if (!TMDb.results.length) TMDb.results = data.results;
                 }
+                TMDb.searchReady = TMDb.results.length > 0;
                 TMDb.sel = -1;
                 switch (TMDb.results.length) {
                     case 0:
@@ -846,11 +861,14 @@ var TMDb: any = {
             url: TMDb.apiPath("search/multi"),
         });
     },
+    searchReady: false,
     sel: -1,
     select: function () {
         const $ = (window as any).$;
         const keys = (window as any).keys || {};
-        TMDb.hk = (window as any).getHeightK ? (window as any).getHeightK() : 1;
+        TMDb.hk = (window as any).getViewportHeightScale
+            ? (window as any).getViewportHeightScale()
+            : 1;
         TMDb.fun = (window as any).sInfoSlide ? "animate" : "css";
         let s =
             '<span id="_sel">1</span>/' +
@@ -939,7 +957,7 @@ var TMDb: any = {
 };
 
 // Feedback
-// client_feedb and PostFeedback defined in utils/helpers.ts
+// sendClientFeedback and queueFeedbackPost defined in utils/helpers.ts
 
 // Performance stamps
 var perfStamps: string[] = [];
@@ -1009,11 +1027,21 @@ function initUIReferences(): void {
  * when settings.noSmall is set.
  */
 function setFontSize(): void {
-    pullSettingsFromWindow();
     pageSize = settings.pageSize;
+    var fontScale = uiFontScale();
+    var appearance = (window as any).__ottSubtitleAppearance;
+    if (appearance && appearance.scaleFonts) appearance.scaleFonts();
+    else if (fontScale !== 1) loadSubtitleAppearance();
+    setListPos();
     var $i1El = $i1 && typeof $i1.css === "function" ? $i1 : null;
     var e = window.innerHeight / 720;
     var t = window.innerWidth / 1280;
+    // Portrait browsers must not size text for a landscape TV of the same height.
+    // Keep row geometry and touch targets; only cap glyphs by the available width.
+    var textCap =
+        window.innerWidth < window.innerHeight
+            ? (28 * window.innerWidth) / 720
+            : Infinity;
     // Companion OTT setFontSize uses 90-chrome for glyph size; showPage rows
     // use 130-chrome / live #listIn via listRowHeight. fontShift shrinks
     // glyphs inside the row line-box. Clamp to the real row box so WKWebView
@@ -1029,30 +1057,29 @@ function setFontSize(): void {
     r = Math.max(r, 16 * e);
     // Keep glyphs inside the integer row box (WKWebView expands on overflow).
     // 0.98 uses the spare line-box under the 25th row after the +1 step bump.
-    r = Math.min(r, 40 * e, Math.max(10 * e, rowPx * 0.98));
-    $("#list").css("font-size", r + "px");
-    $("#testFont").css("font-size", r + "px");
-    $("#permanentTime").css("font-size", r + "px");
+    r = Math.min(r, 40 * e, Math.max(10 * e, rowPx * 0.98), textCap);
+    $("#list, #testFont, #permanentTime").css(
+        "font-size",
+        r * fontScale + "px"
+    );
 
-    r = Math.max(r, 22 * e);
-    if ($i1El) $i1El.css("font-size", r + "px");
-    $("#numprog").css("font-size", r + "px");
-    $("#dialogbox").css("font-size", r + "px");
+    r = Math.min(Math.max(r, 22 * e), textCap);
+    if ($i1El) $i1El.css("font-size", r * fontScale + "px");
+    $("#numprog, #dialogbox").css("font-size", r * fontScale + "px");
 
     r = Math.min(r, 28 * e);
-    $("#listCaption").css("font-size", r + "px");
-    $("#listPodval").css("font-size", r + "px");
+    $("#listCaption, #listPodval").css("font-size", r * fontScale + "px");
     $("#permanentTime")
-        .toggle(settings.permanentTime !== 0)
+        .toggle(settings.permanentTime !== 0 && !isListVisible)
         .toggleClass("osd", settings.permanentTime !== 2)
         .css("background-color", "");
+    stbSetOsdOpacity(settings.osdOpacity * 10);
 
     var s = (window as any).__ottNativeFontFamilies
         ? ""
         : "Helvetica, Arial, sans-serif";
     $("body").css("font-family", fontFamilyList[settings.fontSize] + s);
 
-    $("#info").css("padding", 20 * e + "px");
     $("#numprog").css({
         left: 20 * e + "px",
         padding: 10 * e + "px",
@@ -1060,53 +1087,16 @@ function setFontSize(): void {
     });
     $("#permanentTime").css({
         padding: 10 * e + "px " + 10 * t + "px",
-        right: 20 * e + "px",
-        top: 20 * t + "px",
+        right: 20 * t + "px",
+        top: 20 * e + "px",
     });
-    $("#launch").css({ "font-size": 16 * e + "px", padding: 100 * e + "px" });
+    $("#launch").css({
+        "font-size": 20 * e * fontScale + "px",
+        padding: 100 * e + "px",
+    });
     $("logo").css({ margin: 100 * e + "px" });
-    $("#list").css({ margin: 10 * e + "px " + 10 * t + "px" });
-    $("#listCaption").css({
-        height: 52 * e + "px",
-        "line-height": 52 * e + "px",
-        padding: "0 " + 12 * t + "px",
-    });
-    $("#listTime").css({ "font-size": 22 * e + "px", width: 88 * t + "px" });
-    $("#list_s").css({ "font-size": 16 * e + "px" });
-    $("#listPodval").css({
-        height: 52 * e + "px",
-        "line-height": 52 * e + "px",
-        padding: "0 " + 12 * t + "px",
-    });
-    $("#listDetail").css({
-        bottom: 52 * e + 1 + "px",
-        padding: 10 * e + "px " + 14 * t + "px",
-        top: 330 * e + "px",
-        width: 514 * t + 1 + "px",
-    });
-    $("#listPopUp").css({
-        bottom: 52 * e + 1 + "px",
-        margin: 10 * e + "px",
-        padding: 14 * e + "px " + 18 * t + "px",
-    });
-    $("#listIn").css({
-        bottom: 52 * e + 1 + "px",
-        left: 522 * t + "px",
-        padding: 4 * e + "px 0px",
-        top: 52 * e + 1 + "px",
-    });
-    $("#listAbout").css({
-        bottom: 52 * e + 1 + "px",
-        left: 522 * t + "px",
-        padding: 14 * e + "px " + 16 * t + "px",
-        top: 52 * e + 1 + "px",
-    });
-    $("#listEdit").css({
-        bottom: 52 * e + 1 + "px",
-        left: 522 * t + "px",
-        padding: 14 * e + "px " + 16 * t + "px",
-        top: 52 * e + 1 + "px",
-    });
+    $("#listTime").css("font-size", 22 * e * fontScale + "px");
+    $("#list_s").css({ "font-size": 16 * e * fontScale + "px" });
     $("#info1").css({ padding: 20 * e + "px " + 20 * t + "px" });
     $("#picon").css({ height: 80 * e + "px", width: 80 * t + "px" });
     $("#channel").css({
@@ -1115,17 +1105,15 @@ function setFontSize(): void {
     });
     $("#channel_number").css({ width: 70 * t + "px" });
     $("#progress_div").css({ margin: 6 * e + "px 0px " + 4 * e + "px 0px" });
-    $("#progress").css({ height: 8 * e + "px" });
-    $("#progress_r").css({ height: 8 * e + "px" });
-    $("#begin_time").css({ "font-size": 22 * e + "px", width: 70 * t + "px" });
-    $("#end_time").css({ "font-size": 22 * e + "px", width: 70 * t + "px" });
-    $("#programm_name").css({ width: 900 * t + "px" });
-    $("#nbegin_time").css({ "font-size": 20 * e + "px", width: 70 * t + "px" });
-    $("#nend_time").css({ "font-size": 20 * e + "px", width: 70 * t + "px" });
-    $("#nprogramm_name").css({ width: 900 * t + "px" });
-    $("#data").css({ "font-size": 22 * e + "px", width: 80 * t + "px" });
-    $("#current_s").css({ "font-size": 16 * e + "px" });
-    $("#video_res").css({ "font-size": 16 * e + "px" });
+    $("#progress, #progress_r").css({ height: 8 * e + "px" });
+    var dataFontPx = Math.min(22 * e, textCap) * fontScale;
+    $("#data").css({
+        "font-size": dataFontPx + "px",
+        width: 80 * t + "px",
+    });
+    $("#current_s, #video_res").css({
+        "font-size": (dataFontPx * 16) / 22 + "px",
+    });
     $("#descr").css({
         margin: "0px 0px " + 20 * e + "px 0px",
         padding: "0px " + 100 * t + "px",
@@ -1175,16 +1163,47 @@ function setFontSize(): void {
     try {
         var n = $("#testFont"),
             i = n.css("font-size");
-        n.css("font-size", 22 * e).text("9");
-        var a = n.width();
-        n.text("").css("font-size", i);
+        n.css("font-size", 22 * e * fontScale).text("9");
+        var a = n.width() || 22 * e * fontScale * 0.625;
         var o = a * 7;
+        n.css("font-size", dataFontPx).text("9");
+        var dataWidth = (n.width() || dataFontPx * 0.625) * 7;
+        // Reserve the full clock, including seconds, for proportional fonts.
+        for (var clockDigit = 0; clockDigit < 10; clockDigit++) {
+            var clockPair = String(clockDigit) + clockDigit;
+            n.text(clockPair + ":" + clockPair + ":" + clockPair);
+            dataWidth = Math.max(dataWidth, n.width() || 0);
+        }
+        // Audio tracks can arrive after layout. Measure a visible copy so the
+        // badge never pushes the clock offscreen when it appears later.
+        n.empty().append(
+            $("#audio_badge")
+                .clone()
+                .removeAttr("id")
+                .css("display", "inline-block")
+        );
+        dataWidth = Math.ceil(
+            dataWidth + (n.width() || dataFontPx * 2) + dataFontPx * 0.5
+        );
+        n.text("").css("font-size", i);
         if (o) {
-            $("#picon").css({ width: o + "px" });
-            $("#data").css({ width: o + "px" });
+            // A narrow portrait viewport may need a smaller picon, while the
+            // clock keeps the same font cap as the rest of the information bar.
+            var piconWidth = Math.min(o, Math.max(0, 1160 * t - dataWidth));
+            $("#picon").css({ width: piconWidth + "px" });
             $("#listTime").css({ width: o + "px" });
-            $("#channel").css({ width: 1200 * t - o * 2 + "px" });
-            $("#descr").css({ padding: "0px " + (o + 20 * t) + "px" });
+            $("#data").css({ width: dataWidth + "px" });
+            $("#channel").css({
+                width: 1200 * t - piconWidth - dataWidth + "px",
+            });
+            $("#descr").css({
+                padding:
+                    "0px " +
+                    (dataWidth + 20 * t) +
+                    "px 0px " +
+                    (piconWidth + 20 * t) +
+                    "px",
+            });
         }
     } catch (ex) {
         console.error(ex);
@@ -1195,43 +1214,50 @@ function setFontSize(): void {
         var n2 = $("#testFont"),
             i2 = n2.css("font-size"),
             l2 = $i1El ? $i1El.css("font-size") : "22px";
+        var fontPx = parseFloat(l2) || 22 * e;
         n2.css("font-size", l2).text("9");
-        var a2 = n2.width();
-        n2.text("").css("font-size", i2);
-        if (a2) {
-            var w = a2 * 6;
-            // ~2 inline-block HTML whitespace gaps between begin/name/end
-            var gap = Math.max(8, Math.round(a2));
-            $("#channel_number").css({ width: w + "px" });
-            $("#begin_time").css({ "font-size": "inherit", width: w + "px" });
-            $("#end_time").css({ "font-size": "inherit", width: w + "px" });
-            // Legacy: channel.width - digitWidth*12 (= begin + end columns)
-            var chW = $("#channel").width() || 1040 * t;
-            var nameW = Math.max(40, chW - w * 2 - gap);
-            $("#programm_name").css({ width: nameW + "px" });
-            $("#nbegin_time").css({ "font-size": "inherit", width: w + "px" });
-            $("#nend_time").css({ "font-size": "inherit", width: w + "px" });
-            $("#nprogramm_name").css({ width: nameW + "px" });
+        var a2 = n2.width() || fontPx * 0.625;
+        var clockWidth = 0;
+        // Digits need not be tabular, and the colon can be wider than a digit.
+        for (var digit = 0; digit < 10; digit++) {
+            var pair = String(digit) + digit;
+            n2.text(pair + ":" + pair + ":" + pair);
+            clockWidth = Math.max(clockWidth, n2.width() || 0);
         }
+        n2.text("").css("font-size", i2);
+        // The half-em padding is inside each start clock's border box.
+        // Do not rely on HTML whitespace to separate the clock and title.
+        var w = Math.ceil(Math.max(clockWidth, a2 * 8) + fontPx * 0.5);
+        // ~2 inline-block HTML whitespace gaps between begin/name/end
+        var gap = Math.max(8, Math.round(a2));
+        $("#channel_number").css({ width: a2 * 8 + "px" });
+        $("#begin_time, #end_time, #nbegin_time, #nend_time").css({
+            "font-size": "inherit",
+            width: w + "px",
+        });
+        // Reserve both time columns and the inline whitespace in the row.
+        var chW = $("#channel").width() || 1040 * t;
+        var nameW = Math.max(40, chW - w * 2 - gap);
+        $("#programm_name, #nprogramm_name").css({
+            width: nameW + "px",
+        });
     } catch (ex) {
         console.error(ex);
     }
 
-    // Hide elements in small-screen mode
-    if (settings.noSmall) {
-        $(".no_small").hide();
-    }
+    $(".no_small").toggle(!settings.noSmall);
 
     try {
         if (typeof (window as any).stbCSS === "function")
             (window as any).stbCSS();
         $("#descr").css(
             "max-height",
-            (660 - $("#channel").height()) * e + "px"
+            Math.max(0, 660 * e - $("#channel").height()) + "px"
         );
     } catch (ex) {
         console.error(ex);
     }
+    if (isListVisible) showPage();
 }
 
 /**
@@ -1243,19 +1269,73 @@ function setFontSize(): void {
  * #listDetail, #listPopUp via jQuery.
  */
 function setListPos(): void {
-    pullSettingsFromWindow();
-    var e = window.innerWidth / 1280;
-    var t = window.innerHeight / 720;
-    var r = settings.listPosition ? 0 : 522 * e;
-    var s = settings.listPosition ? 522 * e : 0;
-    var n = settings.listPosition ? 738 * e : 0;
-    $("#listIn").css({ left: r + "px", right: s + "px" });
-    $("#listAbout").css({ left: r + "px", right: s + "px" });
-    $("#listEdit").css({ left: r + "px", right: s + "px" });
-    $("#listDetail").css({ left: n + "px" });
-    $("#listPopUp").css({ left: n + "px" });
-    n = settings.noSmall ? 30 * t + 1 : 330 * t;
-    $("#listDetail").css({ top: n + "px" });
+    var x = window.innerWidth / 1280;
+    var y = window.innerHeight / 720;
+    var pli = settings.interfaceTheme === 1;
+    var studio = settings.interfaceTheme === 2;
+    var flipped = settings.listPosition;
+    var inset = studio ? 40 : pli ? 60 : 0;
+    var split = studio ? 520 : pli ? 530 : 522;
+    var top = studio ? 100 * y : pli ? 110 * y : 52 * y + 1;
+    var bottom = studio ? 80 * y : pli ? 100 * y : top;
+    var preview = listPreviewRect(settings.interfaceTheme, flipped);
+    $("#list").css({
+        margin: pli || studio ? "0" : 10 * y + "px " + 10 * x + "px",
+    });
+    var lineHeight = (studio ? 72 : pli ? 88 : 52) * y + "px";
+    $("#listCaption, #listPodval").css({
+        height: (studio ? 74 : pli ? 90 : 52) * y,
+        "line-height": lineHeight,
+        padding: "0 " + (studio ? 40 : pli ? 85 : 12) * x + "px",
+    });
+    $("#listTime").css({
+        height: lineHeight,
+        "line-height": lineHeight,
+        right: inset * x,
+        width: (pli ? 150 : 88) * x,
+    });
+    $("#listIn, #listAbout, #listEdit").css({
+        bottom: bottom,
+        left: (flipped ? inset : split) * x,
+        right: (flipped ? split : inset) * x,
+        top: top,
+    });
+    $("#listIn").css("padding", pli || studio ? "0" : 4 * y + "px 0");
+    $("#listAbout, #listEdit").css("padding", 14 * y + "px " + 16 * x + "px");
+    $("#listDetail, #listPopUp").css({
+        bottom: bottom,
+        left: (pli || studio ? preview.left : flipped ? 738 : 0) * x,
+    });
+    $("#listDetail").css({
+        padding: pli || studio ? "0" : 10 * y + "px " + 14 * x + "px",
+        top: studio
+            ? (settings.noSmall ? 100 : 368) * y
+            : pli
+              ? (settings.noSmall ? 110 : 360) * y
+              : settings.noSmall
+                ? top
+                : 330 * y,
+        width: pli || studio ? preview.width * x : 514 * x + 1,
+    });
+    $("#listPopUp").css({
+        margin: 10 * y,
+        padding: 14 * y + "px " + 18 * x + "px",
+    });
+    // The opaque mask and the video use the same rectangle, including mirroring.
+    $("#_t").css("height", preview.top * y);
+    $("#_b").css("top", (preview.top + preview.height) * y);
+    $("#_l").css("width", preview.left * x);
+    $("#_r").css("left", (preview.left + preview.width) * x);
+}
+
+/** Convert validated Classic H,S at fixed V, or background H,V at S=100. */
+function classicColorRgb(value: string, brightness?: number): string {
+    var pair = value.split(",");
+    return hsvToRgb(
+        Number(pair[0]),
+        brightness ? Number(pair[1]) : 100,
+        brightness || Number(pair[1])
+    ).join(",");
 }
 
 /**
@@ -1269,65 +1349,80 @@ function setListPos(): void {
  * osdOpacity, listPosition.
  */
 function setColor(): void {
-    pullSettingsFromWindow();
+    var custom = parseInterfaceColorConfig(settings.uiColorConfig || "");
+    var colors = custom ? custom.colors : {};
+    var pliHd = settings.interfaceTheme === 1;
+    var studio = settings.interfaceTheme === 2;
+    $("body").toggleClass("theme-pli-hd", pliHd);
+    $("body").toggleClass("theme-studio", studio);
+    $("body").toggleClass(
+        "hide-list-separators",
+        settings.showListSeparators === 0
+    );
+    bodyColor = colors.text || (studio ? "#f0f3f1" : "#f0f0f0");
     $("body").css("color", bodyColor);
-    // sSHLcolSel -> curColorB (selection background), H,S at lightness 50
-    var selCv = settings.highlightColorSel.split(",");
-    curColorB =
-        "rgb(" +
-        hsvToRgb(Number.parseInt(selCv[0]), Number.parseInt(selCv[1]), 50).join(
-            ","
-        ) +
-        ")";
-    // sSHLcolor -> curColor (selection foreground), H,S at lightness 100
-    var fgCv = settings.highlightColor.split(",");
-    curColor =
-        "rgb(" +
-        hsvToRgb(Number.parseInt(fgCv[0]), Number.parseInt(fgCv[1]), 100).join(
-            ","
-        ) +
-        ")";
+    // PLi-HD's selectedFG / selectedBG. Keep the saved Classic palette intact.
+    curColorB = studio
+        ? "#2b4437"
+        : pliHd
+          ? "#303240"
+          : "rgb(" + classicColorRgb(settings.highlightColorSel, 50) + ")";
+    curColor = studio
+        ? "#8bddb8"
+        : pliHd
+          ? "#fcc000"
+          : "rgb(" + classicColorRgb(settings.highlightColor, 100) + ")";
+    curColorB = colors.selection || curColorB;
+    curColor = colors.accent || curColor;
     // Keep window.* in sync — itemEPG / listDetail / getListItem read w.curColor.
     window.curColor = curColor;
+    // EPG nodes may already be visible when the theme changes.
+    $(".ott-epg-current-title, .ott-epg-detail-title").css("color", curColor);
+    var epgTextColor = colors.epgTime || epgTimeCssColor(settings.epgTimeColor);
+    document.documentElement.style.setProperty(
+        "--ott-epg-time-color",
+        epgTextColor
+    );
+    // DOM properties remain usable when Classic has no CSS-variable support.
+    $(".ott-epg-time").css("color", epgTextColor);
     window.curColorB = curColorB;
     window.bodyColor = bodyColor;
+    // A row may have been created while overrides were active. Restore its
+    // legacy inline fallback too, so removing the owned sheet is a full reset.
+    $(
+        "#listIn .item.ott-selected, #dialogbox .ott-color-selected, #listEdit .ott-selected, #listAbout .ott-selected, #numprog [aria-pressed='true']"
+    ).css({
+        "background-color": curColorB,
+        color: curColor,
+    });
 
-    $("#listCaption").css("border-bottom", "2px solid " + curColor);
-    $("#listPodval").css("border-top", "1px solid " + curColor);
-    $("#listPopUp").css("border", "1px solid " + curColor);
+    var borderColor = studio ? "#2b3430" : pliHd ? "#555555" : curColor;
+    borderColor = colors.border || borderColor;
+    $("#listCaption").css("border-bottom", "2px solid " + borderColor);
+    $("#listPodval").css("border-top", "1px solid " + borderColor);
+    $("#listPopUp, #dialogbox").css("border", "1px solid " + borderColor);
     $("#progress").css("background-color", curColor);
     if ($tooltipSpan && typeof $tooltipSpan.css === "function") {
         $tooltipSpan.css({ "background-color": curColorB, color: curColor });
     }
     $("#programm_name2").css("color", curColor);
-    $("#dialogbox").css("border", "1px solid " + curColor);
     try {
         if (tooltip && tooltip.style)
             tooltip.style.border =
-                3 * (window.innerHeight / 720) + "px solid " + curColor;
+                (pliHd ? 1 : 3) * (window.innerHeight / 720) +
+                "px solid " +
+                borderColor;
     } catch (e) {
         console.error(e);
     }
     stbSetOsdOpacity(settings.osdOpacity * 10);
 
-    // Window frame elements — match stbSetWindow hole (margin 10 + caption 52).
-    var e = window.innerHeight / 720;
-    var t = window.innerWidth / 1280;
-    var frameTop = 10 * e + 52 * e;
-    $("#_t").css("height", frameTop);
-    $("#_b").css("top", frameTop + 288 * e);
-    var listFrameLeft = settings.listPosition ? 758 : 10;
-    $("#_l").css("width", listFrameLeft * t);
-    $("#_r").css("left", (listFrameLeft + 512) * t);
-
-    // Background color from sSHLcolorB
-    var bgCv = settings.highlightColorB.split(",");
-    var bgColor =
-        "rgb(" +
-        hsvToRgb(Number.parseInt(bgCv[0]), 100, Number.parseInt(bgCv[1])).join(
-            ","
-        ) +
-        ")";
+    var bgColor = studio
+        ? "#0e1114"
+        : pliHd
+          ? "#000000"
+          : "rgb(" + classicColorRgb(settings.highlightColorB) + ")";
+    bgColor = colors.background || bgColor;
     $(".list_back").css("background-color", bgColor);
     $("#listPopUp").css("background-color", bgColor);
 }
@@ -1344,17 +1439,22 @@ function setColor(): void {
  * Side effects: CSS background-color on .osd elements.
  */
 function stbSetOsdOpacity(val: number): void {
-    var cv = settings.highlightColorB.split(",");
-    $(".osd").css(
-        "background-color",
-        "rgba(" +
-            hsvToRgb(Number.parseInt(cv[0]), 100, Number.parseInt(cv[1])).join(
-                ","
-            ) +
-            "," +
-            val / 100 +
-            ")"
+    var rgb =
+        settings.interfaceTheme === 2
+            ? "14,17,20"
+            : settings.interfaceTheme === 1
+              ? "8,8,8"
+              : classicColorRgb(settings.highlightColorB);
+    var custom = parseInterfaceColorConfig(settings.uiColorConfig || "");
+    var surface = custom && (custom.colors.surface || custom.colors.background);
+    if (surface) rgb = interfaceColorRgb(surface);
+    $(".osd").css("background-color", "rgba(" + rgb + "," + val / 100 + ")");
+    // Reduce notification background opacity by 20%, without dimming the text.
+    document.documentElement.style.setProperty(
+        "--ott-notify-alpha",
+        String(Math.min(1, val / 100 + 0.08) * 0.8)
     );
+    applyInterfaceColors(document, settings.uiColorConfig || "", val);
 }
 
 /**
@@ -1363,13 +1463,11 @@ function stbSetOsdOpacity(val: number): void {
  * showEditKey2 (and persists sEditor=1). On STB, routes from settings.editor
  * / window.sEditor like original stbPlayer.js.
  *
- * Side effects: pullSettingsFromWindow(); may stbSetItem("sEditor"); assigns
  * window.editKey and window.showEditKey.
  */
 function setEditor(): void {
     // Match setListPos/setColor: settings may have been updated via window.s*
     // (first-run / STB settings) while the channels module binding stays at 0.
-    pullSettingsFromWindow();
     var w = window as any;
     var isPc =
         typeof w.__TAURI__ !== "undefined" ||
@@ -1377,10 +1475,7 @@ function setEditor(): void {
     // Cap Mode B mobile: system keyboard via showEditKey2 (same as desktop).
     // Do not treat generic ott_device=android STB builds as Cap.
     var isCap = typeof w.Capacitor !== "undefined";
-    // channels exports `var sEditor = 0`, which becomes window.sEditor in the
-    // concat bundle. pullSettingsFromWindow can then clobber settings.editor
-    // back to 0 even when localStorage has sEditor=1. Re-read storage on PC/Cap
-    // and always prefer the native input line for those shells.
+    // Native shells support only the system input line.
     if (isPc || isCap) {
         // Desktop/Cap: native input only (OSK remains for non-Cap STB via sEditor=0).
         var raw =
@@ -1388,7 +1483,7 @@ function setEditor(): void {
         settings.editor = 1;
         w.sEditor = 1;
         if (typeof w.stbSetItem === "function" && String(raw) !== "1") {
-            w.stbSetItem("sEditor", "1");
+            saveSettings({ editor: 1 });
         }
     }
     if (settings.editor && typeof w.showEditKey2 === "function") {
@@ -1407,7 +1502,6 @@ function setEditor(): void {
  * Side effects: DOM mutations via setPipPosition().
  */
 function setPipPosBuf(): void {
-    pullSettingsFromWindow();
     setPipPosition();
 }
 
@@ -1423,7 +1517,7 @@ function setPipPosBuf(): void {
  * Edge case: This is a simplified stub — the full channel list with EPG
  * and progress bars is rendered by _channelsList in the provider module.
  */
-function showChanelsList(): void {
+function showFallbackCategoryList(): void {
     isListVisible = true;
     listDataArray = catsArray.slice();
     listSelectionIndex = catIndex >= 0 ? catIndex : 0;
@@ -1466,9 +1560,9 @@ function updateMediaInfoDisplay(): void {
 var mediaCheckTimer: any = null;
 
 /**
- * Detect whether the current playback is an archive recording (stream with
- * a finite duration > 180s and < 1,000,000s). If so, sets playType to
- * -99999999999 and resets playTime to 0.
+ * Detect finite channel media. Local videos accept any positive finite duration;
+ * other providers retain the > 180s and < 1,000,000s recording heuristic.
+ * Reclassifies playback without replacing its session or backend.
  *
  * Side effects: Updates window.playType, window.playTime; calls
  * updateMediaInfoDisplay(). Clears mediaCheckTimer.
@@ -1477,14 +1571,23 @@ function checkMedia(): void {
     clearTimeout(mediaCheckTimer);
     if (video) {
         var duration = stbGetLen();
+        var driver = (window as any).__ottActiveProviderDriver;
+        var localFile = driver && driver.id === "offline";
         if (
-            duration &&
-            duration > 180 &&
-            duration !== Number.POSITIVE_INFINITY &&
-            duration < 1000000
+            duration > 0 &&
+            isFinite(duration) &&
+            (localFile || (duration > 180 && duration < 1000000))
         ) {
-            window.playTime = 0;
-            window.playType = -99999999999;
+            var playback = (window as any).__ottClassicPlayback;
+            if (playback && typeof playback.command === "function")
+                playback.command({
+                    duration: duration,
+                    type: "finite-channel",
+                });
+            else {
+                window.playTime = 0;
+                window.playType = -99999999999;
+            }
             updateMediaInfoDisplay();
         }
     }
@@ -1492,16 +1595,24 @@ function checkMedia(): void {
 
 // Unload handler
 
-/**
- * Persist the current channel position and reset playType on page unload.
- *
- * Side effects: Calls setCurrent() and sets window.playType = 0.
- * When in archive/vod mode (playType > 0 or === -1e11), the continue-watch
- * bookmark is saved with the live position cleared and archive fields kept.
- */
+/** Persist the active target without changing playback when the page is hidden. */
 function body_onUnload(): void {
-    setCurrent(catIndex, primaryIndex);
-    window.playType = 0;
+    var playback = (window as any).__ottClassicPlayback;
+    if (playback && typeof playback.snapshot === "function") {
+        try {
+            var backend = (window as any).__ottCoreBackendPeek?.();
+            var handle = backend && backend.current();
+            if (handle && handle.active()) handle.sample();
+        } catch (_) {
+            // Keep the last observed clock if the decoder is already retiring.
+        }
+        var state = playback.snapshot();
+        playback.checkpoint(state, true);
+        // VOD has its own resume history. A hidden channel remains selected and
+        // must not become its own "previous channel" entry.
+        if (state.historyTarget && state.historyTarget.kind === "vod")
+            setCurrent(catIndex, -1);
+    } else setCurrent(catIndex, primaryIndex);
 }
 
 /**
@@ -1534,7 +1645,7 @@ if (navigator.userAgent.search(/Maple/i) === -1) {
             /* ignore */
         }
     } else if ((window as any).attachEvent) {
-        client_feedb("is window.attachEvent");
+        sendClientFeedback("is window.attachEvent");
         (window as any).attachEvent("onbeforeunload", body_onUnload);
         (window as any).attachEvent("onunload", body_onUnload);
     }
@@ -1546,16 +1657,15 @@ if (navigator.userAgent.search(/Maple/i) === -1) {
  * Called at the beginning of startPlayer(). Emits a performance stamp
  * and logs to console. Stub for future startup logic.
  */
-function onPlayerStart(): void {
-    console.log("onPlayerStart");
-}
+function onPlayerStart(): void {}
 
 // Language selection
 
 /**
- * Show the language selection list. Renders a list of 20 languages,
+ * Show system/manual language choices and search while preserving stored IDs.
+ * Renders all packaged languages,
  * saves the selection to stb storage, loads the corresponding language
- * JS file from /stbPlayer/{code}.js, then proceeds to loadProv() or
+ * JS file from /locales/{language}.js, then proceeds to loadProv() or
  * optionsList depending on duneAddSettings availability.
  *
  * Side effects: Writes 'ottplaylang' to stb storage; dynamically loads
@@ -1567,7 +1677,62 @@ function onPlayerStart(): void {
  *   navigates to optionsList instead of loadProv / stbExit.
  * - If no language was previously selected, the launch element is hidden.
  */
-function selectLang(): void {
+/** One bounded owner for runtime locale downloads, including late scripts. */
+function loadInterfaceLanguage(
+    code: string,
+    done: (loaded: boolean, reason?: string) => void,
+    current?: () => boolean
+): () => void {
+    var w = window as any,
+        request = {},
+        finished = false;
+    w.__ottLanguagePending = request;
+    w.__ottBootDictionary = w.keyStrings;
+    var previous = w.keyStrings;
+    function finish(loaded: boolean): void {
+        if (finished || w.__ottLanguagePending !== request) {
+            if (loaded) w.keyStrings = w.__ottBootDictionary;
+            if (!finished) {
+                finished = true;
+                clearTimeout(timer);
+                done(false, "superseded");
+            }
+            return;
+        }
+        finished = true;
+        clearTimeout(timer);
+        w.__ottLanguagePending = null;
+        loaded =
+            loaded &&
+            (!current || current()) &&
+            w.keyStrings !== previous &&
+            w.keyStrings &&
+            typeof w.keyStrings.lang === "string";
+        if (!loaded) w.keyStrings = w.__ottBootDictionary;
+        else {
+            w.__ottBootDictionary = w.keyStrings;
+            applyLanguageMetadata(code);
+        }
+        done(!!loaded);
+    }
+    var timer = setTimeout(function () {
+        finish(false);
+    }, 10000);
+    getScriptDOM(
+        hostUrl + languageAssetPath(code) + "?" + PLAYER_VERSION,
+        function () {
+            finish(true);
+        },
+        function () {
+            finish(false);
+        }
+    );
+    return function () {
+        finish(false);
+    };
+}
+
+function selectLang(forceReload?: boolean, startup?: boolean): void {
     var langCodes = [
         "_eng",
         "_arm",
@@ -1589,111 +1754,270 @@ function selectLang(): void {
         "_tur",
         "_ukr",
         "_uzb",
+        "_ind",
+        "_vie",
+        "_may",
+        "_dut",
+        "_cze",
+        "_swe",
+        "_aze",
+        "_kaz",
+        "_ara",
+        "_chi",
+        "_jpn",
+        "_kor",
+        "_per",
+        "_hin",
+        "_ben",
+        "_urd",
+        "_pan",
+        "_mar",
+        "_tel",
+        "_tam",
+        "_guj",
+        "_kan",
+        "_mal",
+        "_nep",
+        "_sin",
+        "_tha",
+        "_bur",
+        "_khm",
+        "_swa",
+        "_fil",
+        "_fin",
+        "_dan",
+        "_nor",
+        "_est",
+        "_slo",
+        "_slv",
+        "_hrv",
+        "_srp",
+        "_geo",
+        "_alb",
+        "_bos",
+        "_mac",
+        "_ice",
+        "_cat",
+        "_baq",
+        "_glg",
+        "_gle",
+        "_mlt",
+        "_pus",
+        "_kur",
+        "_tgk",
+        "_kir",
+        "_tuk",
+        "_mon",
+        "_lao",
+        "_ori",
+        "_asm",
+        "_snd",
+        "_afr",
+        "_amh",
+        "_hau",
+        "_yor",
+        "_ibo",
+        "_som",
+        "_zul",
+        "_xho",
+        "_mlg",
+        "_kin",
     ];
-    var langNames = [
-        "English",
-        "Armenian - Հայերեն",
-        "Belarusian - Беларуская",
-        "Bulgarian - Български",
-        "French - Français",
-        "German - Deutsch",
-        "Greek - Ελληνικά",
-        "Hebrew - עברית",
-        "Hungarian - Magyar",
-        "Italian - Italiano",
-        "Latvian - Latviski",
-        "Lithuanian - Lietuvių",
-        "Polish - Polski",
-        "Portuguese - Português",
-        "Romanian - Română",
-        "Russian - Русский",
-        "Spanish - Español",
-        "Turkish - Türkçe",
-        "Ukrainian - Українська",
-        "Uzbek - O'zbekcha",
-    ];
-    selIndex = langCodes.indexOf(stbGetItem("ottplaylang") || "");
-    var prevSelIndex = selIndex;
-    if (selIndex === -1) selIndex = 0;
-    listDataArray = langNames;
-    getListItemFn = function (item: any, _idx: number) {
-        return "&nbsp;&nbsp;" + item;
+    var languageHost = window as any,
+        standby = languageHost.__ottStandby,
+        generation = standby && standby.generation();
+    var currentCode = stbGetItem("ottplaylang") || "";
+    var cancelled = false,
+        query = "",
+        visibleCodes: string[] = [];
+    var cancelLanguageLoad: (() => void) | undefined;
+    function current(): boolean {
+        return (
+            !cancelled &&
+            listKeyHandlerFn === languageKeyHandler &&
+            (!standby ||
+                (languageHost.__ottStandby === standby &&
+                    standby.current(generation)))
+        );
+    }
+    function systemCode(): string {
+        return typeof languageHost.__ottDetectLanguage === "function"
+            ? languageHost.__ottDetectLanguage()
+            : "";
+    }
+    function resumeAfterLanguage(exit?: boolean): void {
+        if (startup || typeof duneAddSettings !== "function") {
+            if (exit === true) {
+                closeList();
+                stbExit();
+            } else {
+                loadProv();
+                checkTauriUpdatesAfterLanguage();
+            }
+        } else if (typeof languageHost.optionsList === "function") {
+            languageHost.optionsList(selectLang);
+            checkTauriUpdatesAfterLanguage();
+        }
+    }
+    function renderLanguages(): void {
+        var needle = normalizeSearchText(query);
+        visibleCodes = ["@system", "@search"].concat(
+            langCodes.filter(function (code) {
+                return (
+                    !needle ||
+                    normalizeSearchText(
+                        languageNames[code] +
+                            " " +
+                            languageLocaleTag(code) +
+                            " " +
+                            code
+                    ).indexOf(needle) !== -1
+                );
+            })
+        );
+        listDataArray = visibleCodes.map(function (code) {
+            if (code === "@system") return _("System language");
+            if (code === "@search")
+                return _("Search languages") + (query ? ": " + query : "");
+            return languageNames[code];
+        });
+        if (visibleCodes.length === 2) {
+            visibleCodes.push("@empty");
+            listDataArray.push(_("Not found"));
+        }
+        var selected =
+            stbGetItem("ottplaylangmode") === "system"
+                ? "@system"
+                : currentCode;
+        selIndex = visibleCodes.indexOf(selected);
+        if (selIndex < 0)
+            selIndex =
+                visibleCodes.length > 2 && visibleCodes[2] !== "@empty" ? 2 : 1;
+        showPage();
+    }
+    function searchLanguages(): void {
+        if (
+            languageHost.__ottLanguagePending ||
+            typeof languageHost.showEditKey !== "function"
+        )
+            return;
+        languageHost.editCaption = _("Search languages");
+        languageHost.editvar = query;
+        languageHost.setEdit = function () {
+            if (cancelled || listKeyHandlerFn !== languageKeyHandler) return;
+            query = String(languageHost.editvar || "").trim();
+            languageHost.setEdit = function () {};
+            renderLanguages();
+        };
+        languageHost.showEditKey(keys.ENTER);
+    }
+    getListItemFn = function (item: any) {
+        return "&nbsp;&nbsp;" + metadataText(item);
     };
     detailListActionFn = function () {};
-    listKeyHandlerFn = function (key: number): boolean {
+    var languageKeyHandler = function (key: number): boolean {
         switch (key) {
+            case keys.RED:
+                searchLanguages();
+                return true;
             case keys.ENTER:
-                console.log(
-                    "TRACE selectLang ENTER prevSelIndex=" +
-                        prevSelIndex +
-                        " selIndex=" +
-                        selIndex
-                );
-                if (prevSelIndex === selIndex) {
-                    if (typeof duneAddSettings !== "function") loadProv();
-                    else if (typeof (window as any).optionsList === "function")
-                        (window as any).optionsList(selectLang);
-                } else {
-                    stbSetItem("ottplaylang", langCodes[selIndex]);
-                    (window as any).keyStrings = {};
-                    getScriptDOM(
-                        hostUrl +
-                            "/stbPlayer/" +
-                            langCodes[selIndex] +
-                            ".js?" +
-                            PLAYER_VERSION,
-                        function () {
-                            if (typeof duneAddSettings !== "function") {
-                                loadProv();
-                            } else if (
-                                typeof (window as any).optionsList ===
-                                "function"
-                            )
-                                (window as any).optionsList(selectLang);
-                        },
-                        function () {
-                            console.log("TRACE langJS load FAILED");
-                            infoBox("Error: failed to load language.");
-                        }
-                    );
+                if (languageHost.__ottLanguagePending) return true;
+                var choice = visibleCodes[selIndex];
+                if (choice === "@search") {
+                    searchLanguages();
+                    return true;
                 }
+                if (!choice || choice === "@empty") return true;
+                var automatic = choice === "@system";
+                var selectedLanguage = automatic ? systemCode() : choice;
+                if (!selectedLanguage) {
+                    infoBox(
+                        _("No supported system language. Choose a language.")
+                    );
+                    return true;
+                }
+                var selected = function (): void {
+                    cancelled = true;
+                    stbSetItem("ottplaylang", selectedLanguage);
+                    stbSetItem(
+                        "ottplaylangmode",
+                        automatic ? "system" : "manual"
+                    );
+                    applyLanguageMetadata(selectedLanguage);
+                    resumeAfterLanguage();
+                };
+                // A saved system language can outlive a failed boot download.
+                // Reuse only the dictionary that actually loaded this session.
+                if (
+                    languageHost.__ottInterfaceLanguage === selectedLanguage &&
+                    forceReload !== true
+                )
+                    selected();
+                else
+                    cancelLanguageLoad = loadInterfaceLanguage(
+                        selectedLanguage,
+                        function (loaded, reason) {
+                            if (!current() || reason === "superseded") return;
+                            if (loaded) selected();
+                            else infoBox(_("Failed to load!"));
+                        },
+                        current
+                    );
                 return true;
             case keys.EXIT:
-                if (typeof duneAddSettings === "function") return false;
+                if (!startup && typeof duneAddSettings === "function")
+                    return false;
             case keys.RETURN:
-                if (typeof duneAddSettings !== "function") {
-                    closeList();
-                    stbExit();
-                } else if (typeof (window as any).optionsList === "function")
-                    (window as any).optionsList(selectLang);
+                cancelled = true;
+                if (cancelLanguageLoad) cancelLanguageLoad();
+                resumeAfterLanguage(true);
                 return true;
         }
         return false;
     };
-    var listDetailEl = document.getElementById("listDetail");
-    if (listDetailEl) listDetailEl.innerHTML = "";
-    var listCaptionEl = document.getElementById("listCaption");
-    if (listCaptionEl) listCaptionEl.innerHTML = _("Choose language");
-    var listPodvalEl = document.getElementById("listPodval");
-    if (listPodvalEl)
-        listPodvalEl.innerHTML = btnDiv(keys.RETURN, strRETURN, "Close");
+    listKeyHandlerFn = languageKeyHandler;
+    function setLanguageHtml(id: string, html: string): void {
+        var element = document.getElementById(id);
+        if (element) element.innerHTML = html;
+    }
+    setLanguageHtml("listDetail", "");
+    setLanguageHtml("listCaption", _("Choose language"));
+    setLanguageHtml(
+        "listPodval",
+        renderButtonHint(keys.RETURN, strRETURN, "Close") +
+            renderButtonHint(keys.RED, "", "Search languages")
+    );
     var listPopUpEl = document.getElementById("listPopUp");
     if (listPopUpEl) listPopUpEl.style.display = "none";
-    showPage();
+    renderLanguages();
 }
 
-// Load provider callback (called after language JS loaded)
-
-/**
- * Callback invoked after a language script has been loaded.
- * Delegates to loadChannels(), then configures the player mode and player.
- *
- * Side effects: Calls loadChannels(), setPlayerMode(), and setPlayer().
- */
-function loadProvCallback(): void {
-    if (typeof loadChannels === "function") loadChannels();
-    setPlayerMode(sPlayers);
-    if (typeof setPlayer === "function") setPlayer();
+function startupError(
+    launch: HTMLElement | null,
+    label: string,
+    error: any
+): void {
+    if (launch) {
+        launch.appendChild(document.createElement("br"));
+        launch.appendChild(document.createElement("br"));
+        launch.appendChild(document.createElement("b")).textContent = _(
+            "Player could not start"
+        );
+        launch.appendChild(
+            document.createTextNode(
+                label +
+                    " " +
+                    (error != null && error.name != null
+                        ? error.name
+                        : "Error") +
+                    ": " +
+                    (error != null && error.message != null
+                        ? error.message
+                        : String(error))
+            )
+        );
+    }
+    console.error(error);
 }
 
 // Main entry point
@@ -1710,15 +2034,16 @@ function loadProvCallback(): void {
  * Edge case: Wrapped in try/catch — exceptions are displayed in #launch.
  */
 export function startPlayer(): void {
+    if (showSettingsRecovery()) return;
     // Cap/Tauri boot leaves hostUrl ""; language packs + icons resolve via
-    // absolute "/stbPlayer/…". Prefer location.origin when present so nested
+    // absolute "/locales/…". Prefer location.origin when present so nested
     // Cap paths and capacitor://localhost match CSS/bundle host.
     try {
         if (!hostUrl) {
             var locHost =
                 (typeof (window as any).host === "string" &&
                     (window as any).host) ||
-                (window.location && window.location.origin) ||
+                ((window as any).location && (window as any).location.origin) ||
                 "";
             if (locHost && locHost !== "null" && locHost !== "file://") {
                 hostUrl = locHost;
@@ -1730,23 +2055,16 @@ export function startPlayer(): void {
     if (launchEl) {
         launchEl.innerHTML += "<br/>VER: " + PLAYER_VERSION;
     }
-    if (launchEl) {
-        var iid = (window as any).__iid as string | undefined;
-        launchEl.innerHTML +=
-            "<br/>IID: " + (iid ? "..." + iid.substr(-7) : "-");
-    }
 
     onPlayerStart();
 
     try {
-        console.log("startPlayer");
-
         // OTTPLAY_FULL_ONLY_BEGIN
         if (launchEl && !isPlayDistribution()) {
             launchEl.innerHTML +=
                 '<img src="' +
                 hostUrl +
-                "/stbPlayer/icon.png?" +
+                "/images/player-logo.png?" +
                 PLAYER_VERSION +
                 '" style="position: absolute; left: 100px; bottom:100px;" height="30%" alt=""/>';
         }
@@ -1756,23 +2074,161 @@ export function startPlayer(): void {
 
         uiInit();
         initBackgroundIntervals();
-        (window as any).listPodval = (window as any).listPodvalElement;
+        var deviceHost = window as any;
+        if (deviceHost.__ottDevice) deviceHost.__ottDevice.dispose();
+        deviceHost.__ottDevice = deviceHost.__ottDeviceAdapter.create({
+            capabilities: function () {
+                return {
+                    audio:
+                        typeof (window as any).stbAudioTracksExists ===
+                            "function" &&
+                        (window as any).stbAudioTracksExists(),
+                    pip: typeof (window as any).stbPlayPip === "function",
+                    subtitles:
+                        typeof (window as any).stbSubtitleExists ===
+                            "function" && !!(window as any).stbSubtitleExists(),
+                };
+            },
+            clearInterval: function (id: number) {
+                (window as any).clearInterval(id);
+            },
+            command: function (command: any) {
+                deviceHost.__ottClassicPlayback.command(command);
+            },
+            duration: function () {
+                return typeof (window as any).stbGetLen === "function"
+                    ? (window as any).stbGetLen()
+                    : NaN;
+            },
+            importLegacy: function () {
+                return deviceHost.__ottClassicPlayback.importLegacy();
+            },
+            isManaged: function () {
+                return (
+                    (window as any).stbPlay ===
+                    deviceHost.__ottCoreTransport.play
+                );
+            },
+            key: function (event: any) {
+                return (window as any).stbEventToKeyCode(event);
+            },
+            keys: function () {
+                return deviceHost.keys;
+            },
+            now: function () {
+                return Date.now();
+            },
+            playing: function () {
+                return (window as any).stbIsPlaying();
+            },
+            position: function () {
+                return typeof (window as any).stbGetPosTime === "function"
+                    ? (window as any).stbGetPosTime()
+                    : NaN;
+            },
+            route: function () {
+                return deviceHost.ott_device;
+            },
+            setInterval: function (callback: () => void, delay: number) {
+                return (window as any).setInterval(callback, delay);
+            },
+        });
+        deviceHost.__ottDevice.start();
+        (window as any).listFooter = (window as any).listFooterElement;
         if (typeof stbInit === "function" && (stbInit() as any) !== false) {
             onStbReady();
         }
     } catch (e) {
-        if (launchEl) {
-            launchEl.innerHTML +=
-                "<br/><br/><b>Exception:</b> name " +
-                e.name +
-                ", message " +
-                e.message;
-        }
-        console.error(e);
+        startupError(launchEl, "startPlayer", e);
     }
 }
 
 // Post-STB-init setup
+
+/** Reuse the successful early dictionary and commit first-run auto selection. */
+function loadStartupLanguage(): boolean {
+    var languageHost = window as any;
+    // Retire any pre-standby language picker/download, including when startup
+    // reuses the active dictionary and therefore starts no replacement request.
+    languageHost.__ottLanguagePending = null;
+    var standby = languageHost.__ottStandby;
+    var generation = standby && standby.generation();
+    function current(): boolean {
+        return (
+            !standby ||
+            (languageHost.__ottStandby === standby &&
+                standby.current(generation))
+        );
+    }
+    var lang = stbGetItem("ottplaylang");
+    // A wake reuses this session's verified dictionary, not a stale saved code
+    // from an unsupported system language or a failed first-boot download.
+    var active =
+        Object.prototype.hasOwnProperty.call(languageNames, lang) &&
+        languageHost.__ottInterfaceLanguage === lang &&
+        languageHost.__ottBootDictionary === languageHost.keyStrings
+            ? lang
+            : "";
+    var bootLanguage = (window as any).__ottBootLanguage;
+    (window as any).__ottBootLanguage = null;
+    var preloaded =
+        bootLanguage &&
+        Object.prototype.hasOwnProperty.call(
+            languageNames,
+            bootLanguage.code
+        ) &&
+        bootLanguage.dictionary === (window as any).keyStrings;
+    var automatic = stbGetItem("ottplaylangmode") === "system" || !lang;
+    if (automatic) {
+        lang =
+            preloaded && bootLanguage.automatic
+                ? String(bootLanguage.code)
+                : active;
+        if (lang) {
+            stbSetItem("ottplaylang", lang);
+            stbSetItem("ottplaylangmode", "system");
+        }
+    }
+    var launchEl = document.getElementById("launch");
+    if (!lang) {
+        if (launchEl) {
+            launchEl.style.display = "none";
+            if (typeof (window as any).clearBootHide === "function")
+                (window as any).clearBootHide();
+        }
+        if (current()) selectLang(undefined, true);
+        return false;
+    }
+
+    function ready(): void {
+        if (!current()) return;
+        (window as any).__ottBootDictionary = (window as any).keyStrings;
+        loadProv();
+        checkTauriUpdatesAfterLanguage();
+    }
+    if (
+        (preloaded && bootLanguage.code === lang) ||
+        (active && active === lang)
+    ) {
+        // Keep the script-load callback's ordering: onStbReady must install
+        // native HTTP/EPG shims before a saved provider starts its first request.
+        applyLanguageMetadata(lang);
+        setTimeout(ready, 0);
+        return true;
+    }
+    loadInterfaceLanguage(lang, function (loaded) {
+        if (!current()) return;
+        if (loaded) ready();
+        else {
+            var el = document.getElementById("launch");
+            if (el) el.style.display = "none";
+            if (typeof (window as any).clearBootHide === "function")
+                (window as any).clearBootHide();
+            selectLang(true, true);
+        }
+    });
+    return true;
+}
 
 /**
  * Called after stbInit() completes. Responsible for:
@@ -1781,45 +2237,117 @@ export function startPlayer(): void {
  * - Syncing PlayerSettings to window.* globals
  * - Initialising UI references and applying visual settings
  * - Saving the current popup state for provider-switch restoration
- * - Loading the language file and then launching the provider / options
+ * - Loading the language file and then launching the provider
  * - Preparing TMDb if available
  *
- * Side effects: Extensive — calls loadSettings(), applySettingsToWindow(),
+ * Side effects: Extensive — calls loadSettings(), installSettingsFacade(),
  * setTimezone(), setFontSize(), setListPos(), setColor(), setEditor(),
  * setPipPosBuf(), setSleepTimeout(); loads language JS; calls loadProv()
- * or optionsList().
+ * to resume the configured source.
  *
  * Edge case: If no language is set, calls selectLang() directly and returns.
  * Wrapped in try/catch — exceptions are displayed in #launch.
  */
 function onStbReady(): void {
     try {
-        // Merge device-specific key mappings from window.keys (set by stb/{device}/stb.js)
+        // Merge device-specific key mappings from window.keys (set by devices/{device}/device.js)
         if (typeof (window as any).keys !== "undefined") {
             Object.assign(keys, (window as any).keys);
         }
         // Load all settings
         loadSettings();
         // Sync PlayerSettings → window.* for settings submenu compatibility
-        applySettingsToWindow(settings);
-        (window as any).__ottLocalHttpRemote.init();
+        installSettingsFacade(window as any);
+        (window as any).__ottKiosk.init();
+        var recoverySettings: any = {};
+        ["command_server", "local_http", "language", "swop"].forEach(
+            function (group) {
+                try {
+                    var raw = storage.get("__ottRemoteLifecycleToken_" + group);
+                    var record = raw && raw.length <= 32768 && JSON.parse(raw);
+                    if (
+                        record &&
+                        record.version === 1 &&
+                        record.state === "pending" &&
+                        record.previous &&
+                        typeof record.previous === "object"
+                    )
+                        recoverySettings[group] = record.previous;
+                } catch (_) {}
+            }
+        );
+        var previousHttp = recoverySettings.local_http;
+        if (previousHttp)
+            (window as any).__ottLocalHttpRemote
+                .configure(
+                    {
+                        code: previousHttp.localHttpDeviceCode,
+                        enabled: previousHttp.localHttpEnabled === 1,
+                        url: previousHttp.localCmdUrl,
+                    },
+                    false
+                )
+                .catch(function () {});
+        else (window as any).__ottLocalHttpRemote.init();
+        (window as any).__ottRemoteNotifications.setEnabled(
+            readNotificationsEnabled(window)
+        );
+        // Keep the prior route alive while recovery loads; desired bytes stay intact.
+        var initialControl = recoverySettings.command_server || settings;
+        (window as any).__ottCommandServer.configure(
+            {
+                address: initialControl.commandServerAddress,
+                enabled: initialControl.commandServerEnabled === 1,
+                token: initialControl.commandServerToken,
+            },
+            !recoverySettings.command_server
+        );
+        // A crash after saving but before acknowledgement resumes the guarded
+        // transition. Its private journal is never a portable setting.
+        if (Object.keys(recoverySettings).length)
+            getScriptDOM(
+                hostUrl +
+                    "/dist/remote-settings-lifecycle.js?" +
+                    PLAYER_VERSION,
+                function () {
+                    var w = window as any;
+                    if (w.__ottRemoteLifecycleFields)
+                        w.__ottRemoteLifecycleFields.restore(w, function () {
+                            return remotePlayerInfo(w).runtime;
+                        });
+                }
+            );
+        // Start connection-authorized diagnostics after saved settings and the
+        // controller's initial configure callback have completed.
+        if (!(window as any).__ottRemoteDiagnostics) initRemoteDiagnostics();
         // Device UUID for remote control / swop allowlist; optional /local/swop.json
         if (typeof (window as any).ensureDeviceClientId === "function")
             (window as any).ensureDeviceClientId();
+        // A pending command-server change owns the connection until recovery
+        // settles. Blank desired settings can be a disconnect, not a new install.
+        if (!recoverySettings.command_server)
+            (window as any).__ottControlDiscovery.start();
         if (typeof (window as any).applyLocalSwopConfig === "function")
             (window as any).applyLocalSwopConfig();
+        installLocalMedia(window);
+        installMediaCompanion(window);
         initUIReferences();
 
         // Apply settings
         if (typeof stbSetBuffer === "function") stbSetBuffer();
         setTimezone();
         setFontSize();
+        (window as any).applySubtitleAppearance?.();
         setListPos();
         setColor();
         setEditor();
         setPipPosBuf();
         setSleepTimeout();
         closeList();
+        // Restore the application's presentation even when autoplay starts in
+        // fullscreen and the user never opens a catalogue. The optional UI
+        // load does not hold provider or decoder startup.
+        (window as any).setInterfaceMode?.();
 
         // Expose edit globals for provider scripts (stalker, edem, etc.)
         // Providers assign window.setEdit, window.editCaption, window.editvar directly
@@ -1830,52 +2358,20 @@ function onStbReady(): void {
         if (typeof (window as any).showEditKey === "undefined")
             (window as any).showEditKey = (window as any).showEditKey1;
 
-        // Save current popup state (read by loadProv when switching providers)
-        savedPopup.popupActions = popupActions.slice();
-        savedPopup.popupArray = popupArray.slice();
-        savedPopup.popupDetail = popupDetail.slice();
-        savedPopup.ver = version;
-
-        // Load language
-        var lang = stbGetItem("ottplaylang");
-        var launchEl = document.getElementById("launch");
-        if (!lang) {
-            console.log("TRACE no lang, calling selectLang()");
-            if (launchEl) {
-                launchEl.innerHTML += "<br/><b>No language selected !!!</b>";
-                launchEl.style.display = "none";
-                if (typeof (window as any).clearBootHide === "function")
-                    (window as any).clearBootHide();
-            }
-            selectLang();
-            return;
+        // Retain the pristine menu across wake; provider-owned/hidden entries
+        // must not become the baseline for the next provider mount.
+        if (!savedPopup.popupActions.length) {
+            savedPopup.popupActions = popupActions.slice();
+            savedPopup.popupArray = popupArray.slice();
+            savedPopup.popupDetail = popupDetail.slice();
+            savedPopup.ver = version;
         }
 
-        console.log("TRACE lang=" + lang + ", loading langJS");
-        getScriptDOM(
-            hostUrl + "/stbPlayer/" + lang + ".js?" + PLAYER_VERSION,
-            function () {
-                console.log("TRACE langJS loaded (onStbReady path)");
-                if (typeof duneAddSettings !== "function") loadProv();
-                else if (typeof (window as any).optionsList === "function")
-                    (window as any).optionsList(selectLang);
-            },
-            function () {
-                var el = document.getElementById("launch");
-                if (el) {
-                    el.innerHTML += "<br/><b>No language selected !!!</b>";
-                    el.style.display = "none";
-                }
-                if (typeof (window as any).clearBootHide === "function")
-                    (window as any).clearBootHide();
-                selectLang();
-            }
-        );
-
+        // Install native transports even if startup pauses for language selection.
         // Re-apply Tauri IPC override after provider script loads.
-        // This ensures the getEPGchanel override persists even when provider scripts
-        // attempt to reset window.getEPGchanel (as they do in loadProv → getScriptDOM callback).
-        if (typeof window.__TAURI__ !== "undefined") {
+        // This ensures the getChannelEpg override persists even when provider scripts
+        // attempt to reset window.getChannelEpg (as they do in loadProv → getScriptDOM callback).
+        if (typeof (window as any).__TAURI__ !== "undefined") {
             setupTauriEpgOverride();
             setupTauriEpgCacheReady();
             setupTauriCompanionShim();
@@ -1887,70 +2383,39 @@ function onStbReady(): void {
                 setupStalkerPortalShim();
         }
 
-        if (TMDb && TMDb.prepare) TMDb.prepare();
+        window.__ottStandby.ready(function () {
+            if (window.__ottStandby.blocked()) {
+                stbSetStandby(true);
+                return;
+            }
+            if (TMDb && TMDb.prepare) TMDb.prepare();
+            loadStartupLanguage();
+        });
     } catch (e) {
-        var launchEl2 = document.getElementById("launch");
-        if (launchEl2) {
-            launchEl2.innerHTML +=
-                "<br/><br/><b>Exception.StbReady:</b> name " +
-                e.name +
-                ", message " +
-                e.message;
-        }
-        console.error(e);
+        startupError(document.getElementById("launch"), "onStbReady", e);
     }
 }
-
-// Auto-start when DOM ready
-if (
-    typeof (window as any).ott_device === "undefined" ||
-    (window as any).ott_device === ""
-) {
-    if (document.readyState === "complete") {
-        startPlayer();
-    } else {
-        document.addEventListener("DOMContentLoaded", startPlayer);
-    }
-}
-
-console.log("player loaded!");
 
 // Expose globals for backward compat with HTML and other scripts
 declare var window: any;
-// @legacy-bridge: entry point — called by HTML on DOMContentLoaded or auto-start guard.
+// @legacy-bridge: HTML starts the player after the selected device adapter loads.
 // Required by: index.html (the only caller).
 window.startPlayer = startPlayer;
 // @legacy-bridge: post-init hook — merges window.keys, loads settings, starts provider.
-// Required by: stb/{device}/stb.js for device-specific key mappings.
+// Required by: devices/{device}/device.js for device-specific key mappings.
 window.onStbReady = onStbReady;
-// @legacy-bridge: keyboard dispatch — called by stb/{device}/stb.js on key events.
+// @legacy-bridge: keyboard dispatch — called by devices/{device}/device.js on key events.
 window.keyHandler = keyHandler;
 window._doKey = dispatchKey;
 window.keys = keys;
 
 // Tauri IPC detection and EPG override
-// When running under Tauri (Mode B), override getEPGchanel to use invoke()
-// When running in browser/STB (Mode A), leave getEPGchanel unchanged for provider HTTP fetch
+// When running under Tauri (Mode B), override getChannelEpg to use invoke()
+// When running in browser/STB (Mode A), leave getChannelEpg unchanged for provider HTTP fetch
 
 /**
- * Shared Tauri invoke helper. Uses @tauri-apps/api/core if available,
- * falls back to window.__TAURI__.invoke for bundled apps.
- */
-function tauriInvoke<T>(
-    command: string,
-    args: Record<string, unknown>
-): Promise<T> {
-    // Prefer core.invoke (Tauri v2 core API), fallback to global __TAURI__
-    const core = (window as any).__TAURI__?.core;
-    if (core?.invoke) {
-        return core.invoke(command, args) as Promise<T>;
-    }
-    return (window as any).__TAURI__.invoke(command, args) as Promise<T>;
-}
-
-/**
- * Setup Tauri EPG override for getEPGchanel. Uses Tauri IPC instead of HTTP fetch.
- * Mode A (browser/STB): leaves getEPGchanel unchanged — provider HTTP fetch path.
+ * Setup Tauri EPG override for getChannelEpg. Uses Tauri IPC instead of HTTP fetch.
+ * Mode A (browser/STB): leaves getChannelEpg unchanged — provider HTTP fetch path.
  * Mode B (Tauri): passes playlist channel name + epg_url hash so Rust can resolve
  *   xmltv_id via match_channel / epg_to_xmltv (same as companion /epg/{hash}).
  * Invoke arg keys must be Tauri 2 camelCase: channelId, timeShiftHours,
@@ -1958,14 +2423,21 @@ function tauriInvoke<T>(
  */
 
 /**
- * True when the webview is the embedded frontendDist (Mode B), not the
- * companion server on :8095. Companion keeps real /m3u/* HTTP routes.
+ * True when Tauri needs native companion routes (Mode B), including native dev.
+ * Local HTTP companions on ports 8443–8446 keep their real /m3u/* HTTP routes.
  */
 function isTauriEmbedMode(): boolean {
     if (typeof window.__TAURI__ === "undefined") return false;
     try {
-        const host = String(window.location.host || "");
-        if (/:(8095)\b/.test(host)) return false;
+        const location = window.location;
+        if (
+            String(location.protocol || "").toLowerCase() === "http:" &&
+            /^(127\.0\.0\.1|localhost):844[3-6]$/i.test(
+                String(location.host || "")
+            )
+        ) {
+            return false;
+        }
         return true;
     } catch (_e) {
         return true;
@@ -2104,48 +2576,11 @@ function setupTauriCompanionShim(): void {
     (window as any).__ottTauriAjaxShim = true;
     const origAjax = $.ajax.bind($);
     // jQuery retains serialization, converters, callback order and jqXHR state.
-    installTauriHttpTransport($, tauriInvoke);
-
-    function jqFromInvoke(invokePromise: Promise<string>, opts: any): any {
-        const dfd = $.Deferred();
-        invokePromise.then(
-            (text: string) => {
-                try {
-                    if (typeof opts.success === "function") {
-                        opts.success(text, "success", dfd);
-                    }
-                } catch (_e) {}
-                try {
-                    if (typeof opts.complete === "function") {
-                        opts.complete(dfd, "success");
-                    }
-                } catch (_e3) {}
-                dfd.resolve(text);
-            },
-            (err: any) => {
-                const msg = err != null ? String(err) : "proxy_fetch failed";
-                try {
-                    if (typeof opts.error === "function") {
-                        opts.error(
-                            { responseText: msg, status: 0 },
-                            "error",
-                            msg
-                        );
-                    }
-                } catch (_e2) {}
-                try {
-                    if (typeof opts.complete === "function") {
-                        opts.complete(dfd, "error");
-                    }
-                } catch (_e3) {}
-                dfd.reject(msg);
-            }
-        );
-        // jQuery 1.x: callers chain .done/.fail/.always on the return value.
-        return dfd.promise(dfd) as any;
-    }
+    window.installTauriHttpTransport($, tauriInvoke);
 
     $.ajax = function (urlOrOpts: any, maybeOpts?: any) {
+        if ((window as any).__ottStandby?.blocked())
+            return origAjax(urlOrOpts, maybeOpts);
         let opts: any;
         if (typeof urlOrOpts === "string") {
             opts = Object.assign({}, maybeOpts || {}, { url: urlOrOpts });
@@ -2177,11 +2612,13 @@ function setupTauriCompanionShim(): void {
                     ? "match_channels"
                     : "match_logos";
             const isLogos = cmd === "match_logos";
-            return jqFromInvoke(
+            return nativePromiseToJq(
+                $,
                 tauriInvoke<string>(cmd, { body, url }).then((text: string) =>
                     isLogos ? rewriteLogoUrls(text) : text
                 ),
-                opts
+                opts,
+                "proxy_fetch failed"
             );
         }
 
@@ -2247,8 +2684,12 @@ function setupTauriCompanionShim(): void {
                 }
                 return text;
             });
-            // jqFromInvoke types as Promise<string> but forwards whatever resolves.
-            return jqFromInvoke(invokePromise as Promise<any>, opts);
+            return nativePromiseToJq(
+                $,
+                invokePromise,
+                opts,
+                "proxy_fetch failed"
+            );
         }
 
         // Mode A companion: GET /version/<rel> → file metadata JSON.
@@ -2271,11 +2712,16 @@ function setupTauriCompanionShim(): void {
                 }
                 return text;
             });
-            return jqFromInvoke(invokePromise as Promise<any>, opts);
+            return nativePromiseToJq(
+                $,
+                invokePromise,
+                opts,
+                "proxy_fetch failed"
+            );
         }
 
         // Mode A companion: GET/POST /feedback/*, /api/*, POST /report_feedb.
-        // PostFeedback flushes to {host}/api/feedback — must work in embed.
+        // queueFeedbackPost flushes to {host}/api/feedback — must work in embed.
         {
             let pathOnly = url;
             const qIdx = pathOnly.indexOf("?");
@@ -2325,7 +2771,12 @@ function setupTauriCompanionShim(): void {
                     }
                     return text;
                 });
-                return jqFromInvoke(invokePromise as Promise<any>, opts);
+                return nativePromiseToJq(
+                    $,
+                    invokePromise,
+                    opts,
+                    "proxy_fetch failed"
+                );
             }
         }
 
@@ -2335,15 +2786,15 @@ function setupTauriCompanionShim(): void {
 
 function setupTauriEpgOverride(): void {
     if (typeof window.__TAURI__ === "undefined") return;
-    // Keep provider getEPGchanel intact. The shared cache chooses native XMLTV
+    // Keep provider getChannelEpg intact. The shared cache chooses native XMLTV
     // only for the built-in M3U companion, and delegates all provider APIs.
-    (window as any).getEPGchanelCurCached = getEPGchanelCached;
+    (window as any).getCachedChannelEpg = getChannelEpgCached;
 }
 
 /**
  * Listen for Rust `epg-cache-ready` (startup warm / refresh). Clears
  * old full schedules and time_request miss locks so channel list,
- * podval now/next, and EPG menu progressively refill once XMLTV is warm —
+ * footer now/next, and EPG menu progressively refill once XMLTV is warm —
  * matching Mode A companion where the cache is already hot at first paint.
  */
 function setupTauriEpgCacheReady(): void {
@@ -2357,17 +2808,17 @@ function setupTauriEpgCacheReady(): void {
     }
     eventApi
         .listen("epg-cache-ready", function (_ev: any) {
+            if ((window as any).__ottStandby?.blocked()) return;
             try {
-                console.log("[Tauri] epg-cache-ready — refilling EPG");
                 invalidateEpgCache(true);
-                // Visible channel list: re-queue getCurProgData via showPage.
+                // Visible channel list: re-queue observeCurrentProgramme via showPage.
                 if (
                     (window as any).isListVisible &&
                     typeof (window as any).showPage === "function"
                 ) {
                     (window as any).showPage();
                 }
-                // Podval / info1 for the playing channel.
+                // footer / info1 for the playing channel.
                 const curId =
                     typeof (window as any).curList !== "undefined" &&
                     typeof (window as any).primaryIndex === "number"
@@ -2375,9 +2826,9 @@ function setupTauriEpgCacheReady(): void {
                         : null;
                 if (
                     curId != null &&
-                    typeof (window as any).updateChanelInfo === "function"
+                    typeof (window as any).updateChannelInfo === "function"
                 ) {
-                    (window as any).updateChanelInfo(curId);
+                    (window as any).updateChannelInfo(curId);
                 }
             } catch (e) {
                 console.warn("[Tauri] epg-cache-ready handler failed:", e);
@@ -2401,30 +2852,69 @@ function setupTauriEpgCacheReady(): void {
  *
  * @param catIdx - Category index.
  * @param chIdx - Channel index within the category.
+ * @param fullscreen - Close the list after admitting a remote selection.
+ * @param admit - Optional pre-selection guard for a synchronous remote channel step.
+ * @param resume - Startup-only local file offset, bound to its source and channel.
+ * @param background - Keep the channel list open during natural media transitions.
+ * @param fromStart - Start an adjacent media file at zero instead of its saved position.
+ * @param committed - Optional callback after asynchronous media dispatch settles.
+ * @param postSelection - Persistent internal guard: selected=false after owned Stop,
+ * before selecting; selected=true (default) while the new media resolves.
+ * @param preserveInfo - The owned request already reset info before asynchronous work.
  *
- * Side effects: Calls stbStop(), setCurrent(), updateChanelInfo(),
- * showChanelInfo(), stbPlay(). Sets window.playType = 0. Creates a
+ * Side effects: Calls stbStop(), setCurrent(), updateChannelInfo(),
+ * showChannelInfo(), stbPlay(). Sets window.playType = 0. Creates a
  * setTimeout for checkMedia.
  *
  * Edge case: If the category doesn't exist, shows an error via infoBox()
- * and client_feedb(). If parental access is required, defers via callback.
+ * and sendClientFeedback(). If parental access is required, defers via callback.
  */
-function _playChannel(catIdx: number, chIdx: number): void {
-    console.log(
-        "[playChannel] catIdx=" +
-            catIdx +
-            " chIdx=" +
-            chIdx +
-            " catsArray.length=" +
-            catsArray.length
-    );
+function stopSourcePlayback(): void {
+    var stop = (window as any).__ottCoreTransport?.stopForSource;
+    if (typeof stop === "function") stop();
+    else stbStop();
+}
+function _playChannel(
+    catIdx: number,
+    chIdx: number,
+    fullscreen?: boolean,
+    admit?: () => boolean,
+    resume?: { channelId: string; position: number; sourceId: string },
+    background = false,
+    fromStart = false,
+    committed?: (ok: boolean) => void,
+    postSelection?: (loadingOwner?: any, selected?: boolean) => boolean,
+    preserveInfo = false
+): boolean | void {
+    var w = window as any;
+    if (w.__ottStandby?.blocked()) return false;
+    function resumeCurrent(): boolean {
+        return (
+            !resume ||
+            (w.__ottActiveProviderDriver?.id === "offline" &&
+                w.__ottClassicPlayback.sourceId() === resume.sourceId &&
+                String((cats[catsArray[catIdx]] || [])[chIdx]) ===
+                    resume.channelId &&
+                isFinite(resume.position) &&
+                resume.position >= 0)
+        );
+    }
+    if (!resumeCurrent()) return false;
+    if (admit && !admit()) return false;
+    var kiosk = w.__ottKiosk;
+    var kioskId = (cats[catsArray[catIdx]] || [])[chIdx];
+    if (kiosk && !kiosk.allowed(kioskId)) return;
+    if (w.__ottMedia && w.__ottMedia.cancelRequest)
+        w.__ottMedia.cancelRequest();
+    else if (w.providerMediaClient) w.providerMediaClient.cancel();
     if (catsArray[catIdx] === undefined) {
         infoBox(
-            "ERROR: Category #" +
-                catIdx +
-                " does not exist!<br /> Please select other"
+            _(
+                "ERROR: Category #%1 does not exist!<br>Please select another category.",
+                catIdx
+            )
         );
-        client_feedb(
+        sendClientFeedback(
             "category_trouble_playChannel: " +
                 catIdx +
                 " / " +
@@ -2433,86 +2923,258 @@ function _playChannel(catIdx: number, chIdx: number): void {
                 Object.keys(providerGetJson("cats", {})).length
         );
     }
-    if (
-        ifParentalAccessChId(cats[catsArray[catIdx]][chIdx], function () {
-            playChannel(catIdx, chIdx);
+    var requestedCategory = catsArray[catIdx];
+    var requestedId = cats[requestedCategory] && cats[requestedCategory][chIdx];
+    if (requestedId == null) return;
+    if (admit) {
+        // A relative remote step must never leave a PIN continuation that may
+        // execute after the request has failed or the channel list has changed.
+        if (
+            !admit() ||
+            !Array.isArray(w.parentalArray) ||
+            !w.__ottParental ||
+            (w.parentalArray.some(function (id: any) {
+                return String(id) === String(requestedId);
+            }) &&
+                w.__ottParental.needs("channels"))
+        )
+            return false;
+    } else if (
+        ifParentalAccessChId(requestedId, function () {
+            var category = catsArray.indexOf(requestedCategory);
+            var list = cats[requestedCategory];
+            var index = list ? list.indexOf(requestedId) : -1;
+            if (category >= 0 && index >= 0)
+                playChannel(
+                    category,
+                    index,
+                    fullscreen,
+                    admit,
+                    resume,
+                    background,
+                    fromStart,
+                    committed,
+                    postSelection,
+                    preserveInfo
+                );
         })
     ) {
-        console.log("[playChannel] blocked by parental");
         return;
     }
-    if (sStopPlay) stbStop();
+    if (kiosk && !kiosk.admit(requestedId)) return;
+    if (fullscreen) {
+        // A remote selection commits playback, rather than restoring the preview.
+        clearTimeout(w.previewTimer);
+        w.previewChan = null;
+        if (w.isListVisible) closeList(!admit);
+    }
+    // Closing a list can run cleanup that changes the provider or local policy.
+    if (admit && !admit()) return false;
+    // Natural EOF already retired its decoder. Stopping it again would cancel
+    // the completion guard before the next Local file can be admitted.
+    var stoppedForSelection = false;
+    var beforeStop: any = null;
+    var stoppedProof: any = null;
+    var stopDriver = w.__ottActiveProviderDriver;
+    var stopLoad = w.__ottCommandChannelLoad;
+    var stopCatalog = channels;
+    var stopGroups = cats;
+    var stopIdentity = w.__ottSourceIdentity;
+    var stopSource = stopIdentity?.current?.(w);
+    if (
+        settings.stopPlay &&
+        !(background && w.__ottClassicPlayback?.snapshot().phase === "stopped")
+    ) {
+        beforeStop = w.__ottClassicPlayback?.snapshot();
+        var stopSelection = w.__ottCoreTransport?.stopForSelection;
+        if (typeof stopSelection === "function") stoppedProof = stopSelection();
+        else stopSourcePlayback();
+        stoppedForSelection = true;
+    }
+    // The old cursor authorizes dispatch. The exact owned Stop ticket and the
+    // persistent policy guard authorize its deliberate generation transition.
+    if (stoppedForSelection) {
+        var afterStop = w.__ottClassicPlayback?.snapshot();
+        var wasActive = beforeStop?.target && beforeStop.phase !== "stopped";
+        if (
+            typeof stoppedProof !== "function" ||
+            !stoppedProof() ||
+            !beforeStop ||
+            !afterStop ||
+            afterStop.generation !==
+                beforeStop.generation + (wasActive ? 1 : 0) ||
+            (wasActive && afterStop.phase !== "stopped") ||
+            !!beforeStop.target !== !!afterStop.target ||
+            (beforeStop.target &&
+                (beforeStop.target.sourceId !== afterStop.target.sourceId ||
+                    beforeStop.target.channelId !==
+                        afterStop.target.channelId ||
+                    beforeStop.target.kind !== afterStop.target.kind ||
+                    beforeStop.target.archiveStart !==
+                        afterStop.target.archiveStart)) ||
+            (postSelection && !postSelection(undefined, false))
+        )
+            return false;
+    } else if (admit && !admit()) return false;
+    if (
+        stopDriver !== w.__ottActiveProviderDriver ||
+        stopLoad !== w.__ottCommandChannelLoad ||
+        stopCatalog !== channels ||
+        stopGroups !== cats ||
+        stopIdentity !== w.__ottSourceIdentity ||
+        stopSource !== stopIdentity?.current?.(w) ||
+        catsArray[catIdx] !== requestedCategory ||
+        !cats[requestedCategory] ||
+        cats[requestedCategory][chIdx] !== requestedId
+    )
+        return false;
+    if (!resumeCurrent()) return false;
     setCurrent(catIdx, chIdx);
+    if (!resumeCurrent()) return false;
     var channelId = curList[primaryIndex];
-    console.log(
-        "[playChannel] channelId=" +
-            channelId +
-            " url=" +
-            getChannelUrl(channelId)
-    );
-    updateChanelInfo(channelId);
-    if (sInfoSwitch) showChanelInfo(settings.infoTimeout);
-    (window as any).playType = 0;
+    var mediaItem =
+        channels[channelId] && (channels[channelId] as any).__ottMediaItem;
+    if (mediaItem && w.__ottMedia && w.__ottMedia.playChannel) {
+        var selectedDriver = w.__ottActiveProviderDriver;
+        var selectedLoad = w.__ottCommandChannelLoad;
+        var selectedRow = channels[channelId];
+        var selectedCatalog = channels;
+        var selectedIdentity = w.__ottSourceIdentity;
+        var selectedSource = selectedIdentity?.current?.(w);
+        // The fourth argument authorizes the old cursor synchronously. Once
+        // select() commits, the new selection owns asynchronous media work.
+        var selectedCurrent = function (loadingOwner?: any): boolean {
+            return (
+                selectedDriver === w.__ottActiveProviderDriver &&
+                selectedLoad === w.__ottCommandChannelLoad &&
+                selectedCatalog === w.channels &&
+                selectedRow === selectedCatalog[channelId] &&
+                mediaItem === (selectedRow as any).__ottMediaItem &&
+                selectedIdentity === w.__ottSourceIdentity &&
+                selectedSource === selectedIdentity?.current?.(w) &&
+                Array.isArray(w.catsArray) &&
+                w.catsArray[w.catIndex] === requestedCategory &&
+                Array.isArray(w.curList) &&
+                w.curList[w.primaryIndex] === channelId &&
+                !w.__ottStandby?.blocked() &&
+                kiosk === w.__ottKiosk &&
+                (!kiosk || kiosk.allowed(channelId)) &&
+                (!admit ||
+                    (Array.isArray(w.parentalArray) &&
+                        typeof w.__ottParental?.needs === "function" &&
+                        (!w.parentalArray.some(function (id: any) {
+                            return String(id) === String(channelId);
+                        }) ||
+                            !w.__ottParental.needs("channels")))) &&
+                (!postSelection || postSelection(loadingOwner, true))
+            );
+        };
+        clearTimeout(w.previewTimer);
+        w.previewChan = null;
+        if (w.isListVisible && !background) closeList();
+        if (
+            selectedDriver !== w.__ottActiveProviderDriver ||
+            selectedLoad !== w.__ottCommandChannelLoad ||
+            selectedRow !== channels[channelId]
+        )
+            return false;
+        return w.__ottMedia.playChannel(
+            mediaItem,
+            channelId,
+            selectedCurrent,
+            background,
+            fromStart
+                ? "start"
+                : w.commandChannelsReady === false ||
+                    (kiosk && kiosk.locked() && kiosk.allowed(channelId))
+                  ? "resume"
+                  : "prompt",
+            committed,
+            preserveInfo
+        );
+    }
+    if (
+        w.__ottClassicPlayback &&
+        typeof w.__ottClassicPlayback.command === "function"
+    ) {
+        if (
+            w.__ottClassicPlayback.command({
+                automatic: background,
+                channelId: channelId,
+                position: resume && resume.position,
+                type: "live",
+            }) === false
+        )
+            return false;
+    } else w.playType = 0;
+    if (!preserveInfo) setInfoInteraction(false);
+    updateChannelInfo(channelId);
+    if (settings.infoSwitch) showChannelInfo(settings.infoTimeout, null);
     if (typeof setPlayer === "function") setPlayer();
-    stbPlay(getChannelUrl(channelId));
-    clearTimeout((window as any)._tmedia);
-    (window as any)._tmedia = setTimeout(checkMedia, 2000);
+    stbPlay(getChannelUrl(channelId), resume && resume.position);
+    clearTimeout(w._tmedia);
+    w._tmedia = setTimeout(checkMedia, 2000);
+    return true;
 }
 
-/**
- * Internal implementation of playMedia. Starts playback of a media library
- * item: updates history, resets info bar elements, sets playType to a
- * sentinel value (-1e11), and calls stbPlay() with the item's stream URL.
- * If the item has a resume position, shows a "Continue watching?" confirmation.
- *
- * @param item - Media item object with properties: stream_url, title,
- *               logo_30x30, etc.
- *
- * Side effects: Mutates medHistory (unshift, splice), writes to DOM
- * (#picon, #channel_name, #nprogramm_name, #nbegin_time, #nend_time,
- * #programm_name, #progress_div, #progress_r, #progress, #begin_time,
- * #end_time, #programm_name2, #programm_duration, #programm_descr).
- * Calls stbStop(), stbPlay(), showChanelInfo().
- *
- * Edge case: If stream_url is a function, calls it to get the URL.
- * If mediaUrls last element is -1, resets mediaSelects[0] to 0.
- */
-function _playMedia(item: MediaHistoryEntry): void {
+/** Start a resolved MediaRef and render its metadata. The owned media journal chooses resume. */
+function _playMedia(
+    item: MediaHistoryEntry,
+    automatic = false,
+    preserveInfo = false
+): void {
+    if ((window as any).__ottStandby?.blocked()) return;
+    var kiosk = (window as any).__ottKiosk;
+    var channelLaunch =
+        (window as any).__ottMedia &&
+        (window as any).__ottMedia.channelLaunch &&
+        (window as any).__ottMedia.channelLaunch(item);
+    if (
+        kiosk &&
+        kiosk.enabled() &&
+        !(
+            (channelLaunch != null && kiosk.allowed(channelLaunch)) ||
+            (automatic &&
+                kiosk.locked() &&
+                typeof kiosk.allowedMedia === "function" &&
+                kiosk.allowedMedia(item && (item as any).__ottMediaRef))
+        )
+    )
+        return;
     if (!item) return;
+    var reference = (item as any).__ottMediaRef;
+    if (
+        reference &&
+        reference.sourceId !== (window as any).__ottMedia.sourceId()
+    )
+        return;
+    if (!automatic) {
+        if ((window as any).__ottMedia.cancelRequest)
+            (window as any).__ottMedia.cancelRequest();
+        else if ((window as any).providerMediaClient)
+            (window as any).providerMediaClient.cancel();
+    }
     var streamUrl =
         typeof item.stream_url === "function"
             ? item.stream_url()
             : item.stream_url;
     if (typeof streamUrl !== "string" || !streamUrl) return;
-    item.stream_url = streamUrl;
     // A delayed live-channel probe must not relabel the newly selected VOD item.
     clearTimeout((window as any)._tmedia);
     clearTimeout(mediaCheckTimer);
-    if (mediaUrls && mediaUrls[mediaUrls.length - 1] === -1)
-        mediaSelects[0] = 0;
-    setCurrent(catIndex, -1);
-    var resumePos = 0;
-    var historyIdx = medHistory.findIndex(function (e: MediaHistoryEntry) {
-        return e.stream_url === item.stream_url;
-    });
-    if (historyIdx !== -1) {
-        if (historyIdx === 0 && (window as any).playType === -1e11) return;
-        resumePos =
-            Math.floor((medHistory[historyIdx]?.current ?? 0) / 60) * 60;
-        medHistory.splice(historyIdx, 1);
-    }
-    medHistory.unshift(item);
-    var maxMedCount = [0, 10, 20, 30, 40, 50][sMedCount];
-    medHistory.splice(maxMedCount === undefined ? 20 : maxMedCount);
-    // Persist the newly selected item too, so history survives an interrupted session.
-    if ((window as any).sFavorites !== -1)
-        providerSetItem("medHistory", JSON.stringify(medHistory));
+    if (channelLaunch == null) setCurrent(catIndex, -1);
+    var media = (window as any).__ottMedia.prepare(item, streamUrl);
+    if (!media) return;
+    if (!preserveInfo) setInfoInteraction(false);
+    item = media.item;
+    var resumePos = media.resume;
+    var startupPosition = media.resumeStartup ? resumePos : undefined;
     $("#picon").css(
         "background-image",
         'url("' + metadataCssUrl(item.logo_30x30) + '")'
     );
     $("#channel_number").text(" ");
-    $("#channel_name").text(item.title);
+    $("#channel_name").text((window as any).__ottMedia.title(item));
     $("#nprogramm_name").html("&nbsp; ");
     $("#nbegin_time").text("");
     $("#nend_time").text("");
@@ -2526,22 +3188,91 @@ function _playMedia(item: MediaHistoryEntry): void {
     $("#programm_name2").text("");
     $("#programm_duration").text("");
     $("#programm_descr").html(getMediaDescr(item));
-    if (sInfoSwitch) showChanelInfo(settings.infoTimeout);
-    (window as any).playTime = 0;
-    (window as any).playType = -1e11;
-    if (sStopPlay) stbStop();
-    stbPlay(streamUrl);
-    if (resumePos)
+    if (settings.infoSwitch) showChannelInfo(settings.infoTimeout, null);
+    var mediaHost = window as any;
+    var mediaDriver = mediaHost.__ottActiveProviderDriver;
+    var mediaLoad = mediaHost.__ottCommandChannelLoad;
+    var mediaIdentity = mediaHost.__ottSourceIdentity;
+    var mediaSource = mediaIdentity?.current?.(mediaHost);
+    var mediaCurrent = function (): boolean {
+        return (
+            media.valid() &&
+            mediaDriver === mediaHost.__ottActiveProviderDriver &&
+            mediaLoad === mediaHost.__ottCommandChannelLoad &&
+            mediaIdentity === mediaHost.__ottSourceIdentity &&
+            mediaSource === mediaIdentity?.current?.(mediaHost) &&
+            !mediaHost.__ottStandby?.blocked() &&
+            kiosk === mediaHost.__ottKiosk &&
+            (!kiosk ||
+                !kiosk.enabled() ||
+                (channelLaunch != null && kiosk.allowed(channelLaunch)) ||
+                (automatic &&
+                    kiosk.locked() &&
+                    typeof kiosk.allowedMedia === "function" &&
+                    kiosk.allowedMedia(media.ref)))
+        );
+    };
+    if (!mediaCurrent()) return;
+    var mediaStopProof: (() => boolean) | null = null;
+    if (settings.stopPlay) {
+        var stopSelection = mediaHost.__ottCoreTransport?.stopForSelection;
+        if (typeof stopSelection === "function")
+            mediaStopProof = stopSelection();
+        else stopSourcePlayback();
+        if (!mediaStopProof || !mediaStopProof() || !mediaCurrent()) return;
+    }
+    var mediaGeneration = mediaHost.__ottClassicPlayback?.snapshot().generation;
+    if (
+        (window as any).__ottClassicPlayback &&
+        typeof (window as any).__ottClassicPlayback.command === "function"
+    ) {
+        if (
+            (window as any).__ottClassicPlayback.command({
+                automatic: media.automatic === true,
+                channelId: media.ref.itemId,
+                channelSelection: media.channel && media.channel.id,
+                item: item,
+                position: startupPosition,
+                sourceId: media.ref.sourceId,
+                type: "vod",
+            }) === false
+        )
+            return;
+    }
+    // The command may notify observers that synchronously replace this item.
+    if (!mediaCurrent()) return;
+    if (mediaHost.__ottClassicPlayback) {
+        var selectedMedia = mediaHost.__ottClassicPlayback.snapshot();
+        if (
+            selectedMedia.generation !== mediaGeneration + 1 ||
+            !selectedMedia.target ||
+            selectedMedia.phase === "stopped" ||
+            selectedMedia.target.sourceId !== media.ref.sourceId ||
+            selectedMedia.target.channelId !== media.ref.itemId ||
+            selectedMedia.target.kind !== "vod"
+        )
+            return;
+    }
+    stbPlay(streamUrl, startupPosition);
+    if (typeof (window as any).__ottClassicPlayback?.programme === "function")
+        updateMediaInfo();
+    if (resumePos && !media.resumeStartup)
         confirmBox(
-            _("Continue watching?") + "<br><br>" + step2text(resumePos),
+            _("Continue watching?") + "<br><br>" + formatSeekOffset(resumePos),
             function () {
+                var state = (window as any).__ottClassicPlayback.snapshot();
                 if (
-                    (window as any).playType === -1e11 &&
-                    medHistory[0] === item &&
-                    item.stream_url === streamUrl
+                    media.valid() &&
+                    state.phase !== "stopped" &&
+                    state.target &&
+                    state.target.kind === "vod" &&
+                    state.target.sourceId === media.ref.sourceId &&
+                    state.target.channelId === media.ref.itemId
                 )
                     stbSetPosTime(resumePos);
-            }
+            },
+            undefined,
+            10000
         );
 }
 
@@ -2553,7 +3284,7 @@ window.playChannel = playChannel;
 window._playMedia = _playMedia;
 window.playMedia = playMedia;
 
-window.showChanelsList = showChanelsList;
+window.showFallbackCategoryList = showFallbackCategoryList;
 // window.refreshchanelsList = refreshchanelsList; // not yet ported
 window.showPage = showPage;
 window.closeList = closeList;
@@ -2564,12 +3295,15 @@ window.showShift = showShift;
 window.showSelectBox = showSelectBox;
 window.infoBox = infoBox;
 window.confirmBox = confirmBox;
-window.updateChanelInfo = updateChanelInfo;
+window.updateChannelInfo = updateChannelInfo;
 window.updateMediaInfo = updateMediaInfo;
 window.refreshAudioBadge = refreshAudioBadge;
 window.stbPlay = stbPlay;
+(window as any).captureAspectTarget = captureAspectTarget;
+(window as any).captureChannelPreference = captureChannelPreference;
 window.stbStop = stbStop;
 window.stbPause = stbPause;
+window.stbResume = stbResume;
 window.stbContinue = stbContinue;
 window.stbIsPlaying = stbIsPlaying;
 window.stbToggleMute = stbToggleMute;
@@ -2589,38 +3323,134 @@ window.stbToggleAspectRatio = stbToggleAspectRatio;
 // set_fullscreen(false) when __ottTauriNativeFs (before exitPortal). No
 // global KeyL.
 
-// Tauri Mode B: override stbToggleStandby for best-effort sleep prevention.
-// Enter standby → allow_sleep (machine may sleep). Exit standby → prevent_sleep (keep awake).
+// Native wake locks are a configured device effect, not another transport wrapper.
 if (typeof window.__TAURI__ !== "undefined") {
-    (function () {
-        const orig = window.stbToggleStandby;
-        window.stbToggleStandby = function (): void {
-            if (typeof orig === "function") orig();
-            if (stbIsStandby()) {
-                // Entering standby: allow machine to sleep.
-                tauriInvoke<any>("allow_sleep", {})
-                    .then((r) => {
-                        if (!r?.ok) console.warn("[Tauri] allow_sleep:", r);
-                    })
-                    .catch((e: any) =>
-                        console.warn("[Tauri] allow_sleep failed:", e)
-                    );
-            } else {
-                // Exiting standby: prevent sleep while app is active.
-                tauriInvoke<any>("prevent_sleep", {})
-                    .then((r) => {
-                        if (!r?.ok) console.warn("[Tauri] prevent_sleep:", r);
-                    })
-                    .catch((e: any) =>
-                        console.warn("[Tauri] prevent_sleep failed:", e)
-                    );
-            }
-        };
-    })();
+    (window as any).__ottCoreTransport.configure({
+        standby: function (standby: boolean) {
+            tauriInvoke<any>(
+                standby ? "allow_sleep" : "prevent_sleep",
+                {}
+            ).catch(function (error: any) {
+                console.warn("[Tauri] sleep control failed:", error);
+            });
+        },
+    });
 }
 
 // Tauri Mode B: player volume only. video.volume is the app source of truth.
 // No OS system-volume change — matches commercial OTT behaviour.
+
+/** Read current playback metadata for either native shell at the time of each call. */
+function nativeMediaMetadata(): {
+    artist: string;
+    artworkUrl?: string;
+    durationSec?: number;
+    positionSec?: number;
+    seekable: boolean;
+    title: string;
+} {
+    let title = "OTT-play FOSS";
+    let artist = "Now playing";
+    let artworkUrl: string | undefined;
+    let durationSec: number | undefined;
+    let positionSec: number | undefined;
+    let seekable = false;
+    try {
+        const w = window as any;
+        const playType = typeof w.playType === "number" ? w.playType : 0;
+        const media = playType < 0 && w.__ottMedia && w.__ottMedia.current();
+        const movie = (media && media.payload) || {};
+        const chName =
+            playType < 0
+                ? String(movie.title || "")
+                : (document.getElementById("channel") as HTMLElement | null)
+                      ?.textContent ||
+                  (document.getElementById("cname") as HTMLElement | null)
+                      ?.textContent ||
+                  "";
+        if (chName && chName.trim()) title = chName.trim();
+        const curList = w.curList;
+        const primaryIndex = w.primaryIndex;
+        let chId: any;
+        if (
+            playType >= 0 &&
+            Array.isArray(curList) &&
+            typeof primaryIndex === "number" &&
+            curList[primaryIndex] != null
+        ) {
+            chId = curList[primaryIndex];
+        }
+        if (chId != null) {
+            if (typeof w.getChannelPicon === "function") {
+                const pic = w.getChannelPicon(String(chId));
+                if (pic && typeof pic === "string" && pic.trim()) {
+                    artworkUrl = pic.trim();
+                }
+            }
+        }
+        const ch =
+            playType < 0
+                ? movie
+                : chId != null && w.channels && w.channels[chId];
+        if (ch) {
+            const icon = ch.icon || ch.logo_30x30 || ch.logo || "";
+            if (!artworkUrl && typeof icon === "string" && icon.trim()) {
+                artworkUrl = icon.trim();
+            }
+            if (ch.channel_name && !chName) {
+                title = String(ch.channel_name);
+            }
+        }
+        // Live IPTV (playType === 0): not seekable. Archive/VOD only when
+        // duration is finite and usable.
+        const dur =
+            typeof w.stbGetLen === "function" ? Number(w.stbGetLen()) : NaN;
+        const pos =
+            typeof w.stbGetPosTime === "function"
+                ? Number(w.stbGetPosTime())
+                : NaN;
+        if (playType !== 0 && Number.isFinite(dur) && dur > 0 && dur < 1e7) {
+            seekable = true;
+            durationSec = dur;
+            if (Number.isFinite(pos) && pos >= 0) positionSec = pos;
+        }
+    } catch (_e) {}
+    const out: {
+        artist: string;
+        artworkUrl?: string;
+        durationSec?: number;
+        positionSec?: number;
+        seekable: boolean;
+        title: string;
+    } = { artist, seekable, title };
+    if (artworkUrl) out.artworkUrl = artworkUrl;
+    if (durationSec != null) out.durationSec = durationSec;
+    if (positionSec != null) out.positionSec = positionSec;
+    return out;
+}
+
+/** Keep native media-session timer receivers and metadata identical across hosts. */
+function nativeMediaSessionOptions(
+    send: (action: string, metadata: any) => void
+): any {
+    return {
+        backend: (window as any).__ottCoreBackend(),
+        clearInterval: function (id: number) {
+            window.clearInterval(id);
+        },
+        clearTimeout: function (id: number) {
+            window.clearTimeout(id);
+        },
+        metadata: nativeMediaMetadata,
+        send: send,
+        setInterval: function (callback: () => void, delay: number) {
+            return window.setInterval(callback, delay);
+        },
+        setTimeout: function (callback: () => void, delay: number) {
+            return window.setTimeout(callback, delay);
+        },
+    };
+}
 
 // Capacitor Mode C: native media bridges (volume, PiP, fullscreen, standby).
 // Mirrors Tauri Mode B shims below; gates on window.Capacitor so Mode A stays untouched.
@@ -2628,490 +3458,128 @@ if (typeof (window as any).Capacitor !== "undefined" && MobileNativeMedia) {
     (function () {
         const cap = MobileNativeMedia;
 
-        // Capacitor Mode C: override stbToggleStandby for native idle timer control.
-        // Enter standby → allowSleep (device may sleep). Exit standby → preventSleep (keep awake).
-        const origStandby = window.stbToggleStandby;
-        window.stbToggleStandby = function (): void {
-            if (typeof origStandby === "function") origStandby();
-            if (stbIsStandby()) {
-                cap.allowSleep().catch((e: any) =>
-                    console.warn("[Capacitor] allowSleep failed:", e)
-                );
-            } else {
-                cap.preventSleep().catch((e: any) =>
-                    console.warn("[Capacitor] preventSleep failed:", e)
-                );
-            }
-        };
-
-        // Capacitor Mode C: sync OS mixer with video.volume (video remains source of truth).
-        const origGet = window.stbGetVolume;
-        const origSet = window.stbSetVolume;
-        window.stbGetVolume = origGet;
-        window.stbSetVolume = function (v: number): void {
-            origSet(v);
-            cap.setVolume({ volume: v }).catch((e: any) =>
-                console.warn("[Capacitor] setVolume failed:", e)
-            );
-        };
-
-        // OTT PiP means a second channel. Android uses the shared muted video
-        // element; Activity PiP is a separate, explicitly requested OS action.
-        // Keep iOS's URL-aware AVPlayer implementation and its web fallback.
         const capacitorHost = (window as any).Capacitor;
-        const nativeSecondChannelPip =
+        const ios =
             typeof capacitorHost.getPlatform === "function" &&
             capacitorHost.getPlatform() === "ios";
-        const origPlayPip = window.stbPlayPip;
-        const origStopPip = window.stbStopPip;
-        let pipSession = 0;
-        let pipCommands: Promise<void> | null = null;
-        function queuePip(command: () => Promise<unknown>): void {
-            const pending = (pipCommands || Promise.resolve())
-                .then(command)
-                .then(
-                    () => {},
-                    (error: unknown) => {
-                        console.warn("[Capacitor] PiP command failed:", error);
-                    }
-                );
-            pipCommands = pending;
-            pending.then(() => {
-                if (pipCommands === pending) pipCommands = null;
-            });
-        }
-        window.stbPlayPip = function (url: string): void {
-            if (!nativeSecondChannelPip) {
-                if (typeof origPlayPip === "function") origPlayPip(url);
-                return;
-            }
-            const session = ++pipSession;
-            if (typeof origStopPip === "function") origStopPip();
-            queuePip(() => {
-                if (session !== pipSession) return Promise.resolve();
-                const fallback = (error: unknown): void => {
-                    if (session !== pipSession) return;
-                    console.warn(
-                        "[Capacitor] playPip failed, CSS fallback:",
-                        error
-                    );
-                    if (typeof origPlayPip === "function") origPlayPip(url);
-                };
-                return Promise.resolve()
-                    .then(() =>
-                        cap.playPip({
-                            loop: (window as any).ottplayDemoActive === true,
-                            url,
-                        })
-                    )
-                    .then((res) => {
-                        if (session !== pipSession) return;
-                        if (!res || !res.ok || res.unsupported) {
-                            fallback(res);
-                            return;
-                        }
-                        const el = document.getElementById("videopip");
-                        if (el) (el as HTMLElement).style.display = "none";
-                    }, fallback);
-            });
-        };
-        window.stbStopPip = function (): void {
-            if (!nativeSecondChannelPip) {
-                if (typeof origStopPip === "function") origStopPip();
-                return;
-            }
-            ++pipSession;
-            if (typeof origStopPip === "function") origStopPip();
-            // The in-flight native play must settle before its overlay can be stopped.
-            queuePip(() => cap.stopPip());
-        };
-
-        // Capacitor Mode C: full-window fullscreen.
-        const origToFull = window.stbToFullScreen;
-        const origSetWin = window.stbSetWindow;
-        window.stbToFullScreen = function (): void {
-            cap.setFullscreen({ fullscreen: true }).catch((e: any) =>
-                console.warn("[Capacitor] setFullscreen true failed:", e)
-            );
-            if (typeof origToFull === "function") origToFull();
-        };
-        window.stbSetWindow = function (): void {
-            cap.setFullscreen({ fullscreen: false }).catch((e: any) =>
-                console.warn("[Capacitor] setFullscreen false failed:", e)
-            );
-            if (typeof origSetWin === "function") origSetWin();
-        };
-
-        // Capacitor 4.5: background audio — iOS AVAudioSession.playback +
-        // Android mediaPlayback FGS. Wired to play/stop/pause/continue only
-        // on Cap path (Mode A / Tauri unchanged). Artwork + honest seek
-        // (live disables OS seek; VOD/archive when duration known).
-
-        const bgMeta = (): {
-            artist: string;
-            artworkUrl?: string;
-            durationSec?: number;
-            positionSec?: number;
-            seekable: boolean;
-            title: string;
-        } => {
-            let title = "OTT-play FOSS";
-            let artist = "Now playing";
-            let artworkUrl: string | undefined;
-            let durationSec: number | undefined;
-            let positionSec: number | undefined;
-            let seekable = false;
-            try {
-                const chName =
-                    (document.getElementById("channel") as HTMLElement | null)
-                        ?.textContent ||
-                    (document.getElementById("cname") as HTMLElement | null)
-                        ?.textContent ||
-                    "";
-                if (chName && chName.trim()) title = chName.trim();
-                const w = window as any;
-                const curList = w.curList;
-                const primaryIndex = w.primaryIndex;
-                let chId: any;
-                if (
-                    Array.isArray(curList) &&
-                    typeof primaryIndex === "number" &&
-                    curList[primaryIndex] != null
+        (window as any).__ottCoreTransport.configure({
+            fullscreen: function (fullscreen: boolean) {
+                cap.setFullscreen({ fullscreen: fullscreen }).catch(function (
+                    error: any
                 ) {
-                    chId = curList[primaryIndex];
-                }
-                if (chId != null) {
-                    if (typeof w.getChannelPicon === "function") {
-                        const pic = w.getChannelPicon(String(chId));
-                        if (pic && typeof pic === "string" && pic.trim()) {
-                            artworkUrl = pic.trim();
-                        }
+                    console.warn("[Capacitor] fullscreen failed:", error);
+                });
+            },
+            pip: ios
+                ? (window as any).__ottNativePip.create({
+                      error: function (error: any) {
+                          console.warn("[Capacitor] PiP failed:", error);
+                      },
+                      invoke: function (action: string, args: any) {
+                          return action === "play"
+                              ? cap.playPip(args)
+                              : cap.stopPip();
+                      },
+                      prepare: function (
+                          args: any,
+                          onCancel: (cancel: () => void) => void
+                      ) {
+                          return new Promise(function (resolve, reject) {
+                              var cancel = prepareAccessMedia(
+                                  args.url,
+                                  function (url) {
+                                      resolve(
+                                          Object.assign({}, args, { url: url })
+                                      );
+                                  },
+                                  function () {
+                                      reject(
+                                          new Error("Source sign-in required")
+                                      );
+                                  }
+                              );
+                              if (cancel) onCancel(cancel);
+                          });
+                      },
+                      ready: function () {
+                          var el = document.getElementById("videopip");
+                          if (el) el.style.display = "none";
+                      },
+                      request: function (url: string) {
+                          return {
+                              loop: (window as any).ottplayDemoActive === true,
+                              subtitle: _("Picture in Picture"),
+                              url: url,
+                          };
+                      },
+                      requireOk: true,
+                      serial: true,
+                  })
+                : null,
+            prepareSource: ios ? prepareAccessMedia : null,
+            standby: function (standby: boolean) {
+                (standby ? cap.allowSleep() : cap.preventSleep()).catch(
+                    function (error: any) {
+                        console.warn(
+                            "[Capacitor] sleep control failed:",
+                            error
+                        );
                     }
-                    const ch =
-                        (w.channels &&
-                            (w.channels[chId] || w.channels[String(chId)])) ||
-                        null;
-                    if (ch) {
-                        const icon = ch.icon || ch.logo_30x30 || ch.logo || "";
-                        if (
-                            !artworkUrl &&
-                            icon &&
-                            typeof icon === "string" &&
-                            icon.trim()
-                        ) {
-                            artworkUrl = icon.trim();
-                        }
-                        if (ch.channel_name && !chName) {
-                            title = String(ch.channel_name);
-                        }
-                    }
-                }
-                // Live IPTV (playType === 0): not seekable. Archive/VOD only when
-                // duration is finite and usable.
-                const playType =
-                    typeof w.playType === "number" ? w.playType : 0;
-                const dur =
-                    typeof w.stbGetLen === "function"
-                        ? Number(w.stbGetLen())
-                        : NaN;
-                const pos =
-                    typeof w.stbGetPosTime === "function"
-                        ? Number(w.stbGetPosTime())
-                        : NaN;
-                if (
-                    playType !== 0 &&
-                    Number.isFinite(dur) &&
-                    dur > 0 &&
-                    dur < 1e7
-                ) {
-                    seekable = true;
-                    durationSec = dur;
-                    if (Number.isFinite(pos) && pos >= 0) positionSec = pos;
-                }
-            } catch (_e) {}
-            const out: {
-                artist: string;
-                artworkUrl?: string;
-                durationSec?: number;
-                positionSec?: number;
-                seekable: boolean;
-                title: string;
-            } = { artist, seekable, title };
-            if (artworkUrl) out.artworkUrl = artworkUrl;
-            if (durationSec != null) out.durationSec = durationSec;
-            if (positionSec != null) out.positionSec = positionSec;
-            return out;
-        };
+                );
+            },
+            volume: function (volume: number) {
+                cap.setVolume({ volume: volume }).catch(function (error: any) {
+                    console.warn("[Capacitor] volume failed:", error);
+                });
+            },
+        });
 
-        let _bgPosTimer: ReturnType<typeof setInterval> | null = null;
-        let _bgMetaTimer: ReturnType<typeof setTimeout> | null = null;
-        let _bgSession = 0;
-        const stopBgPosTimer = (): void => {
-            _bgSession++;
-            if (_bgMetaTimer != null) {
-                clearTimeout(_bgMetaTimer);
-                _bgMetaTimer = null;
-            }
-            if (_bgPosTimer != null) {
-                clearInterval(_bgPosTimer);
-                _bgPosTimer = null;
-            }
-        };
-        const startBgPosTimer = (): void => {
-            stopBgPosTimer();
-            const session = _bgSession;
-            _bgPosTimer = setInterval(() => {
-                if (session !== _bgSession || !window.stbIsPlaying()) return;
-                try {
-                    const meta = bgMeta();
-                    if (!meta.seekable) return;
-                    cap.updateBackgroundAudio(meta).catch(() => {});
-                } catch (_e) {}
-            }, 2000);
-        };
-        const origPlay = window.stbPlay;
-        const origStop = window.stbStop;
-        const origPause = window.stbPause;
-        const origContinue = window.stbContinue;
-        // All ordinary playback uses the same backend as the TS browser build.
-        // A native ExoPlayer overlay cannot implement OTT's DOM layout, state,
-        // seek, mute, track selection and second-channel contracts by itself.
-        window.stbPlay = function (url: string, position?: number): void {
-            stopBgPosTimer();
-            const session = _bgSession;
-            if (typeof origPlay === "function") origPlay(url, position);
-            const meta = bgMeta();
-            cap.startBackgroundAudio(meta).catch((e: any) =>
-                console.warn("[Capacitor] startBackgroundAudio failed:", e)
-            );
-            // Duration often arrives after manifest; refresh shortly + tick if seekable.
-            _bgMetaTimer = setTimeout(() => {
-                if (session !== _bgSession) return;
-                _bgMetaTimer = null;
-                const m = bgMeta();
-                cap.updateBackgroundAudio(m).catch(() => {});
-                if (m.seekable) startBgPosTimer();
-                else stopBgPosTimer();
-            }, 1500);
-        };
-        window.stbStop = function (): void {
-            stopBgPosTimer();
-            cap.stopBackgroundAudio().catch((e: any) =>
-                console.warn("[Capacitor] stopBackgroundAudio failed:", e)
-            );
-            if (typeof origStop === "function") origStop();
-        };
-        window.stbPause = function (): void {
-            if (typeof origPause === "function") origPause();
-            stopBgPosTimer();
-            cap.pauseBackgroundAudio().catch((e: any) =>
-                console.warn("[Capacitor] pauseBackgroundAudio failed:", e)
-            );
-        };
-        window.stbContinue = function (): void {
-            if (typeof origContinue === "function") origContinue();
-            if (window.stbIsPlaying()) {
-                const meta = bgMeta();
-                cap.resumeBackgroundAudio(meta).catch((e: any) =>
-                    console.warn("[Capacitor] resumeBackgroundAudio failed:", e)
-                );
-                if (meta.seekable) startBgPosTimer();
-            } else {
-                stopBgPosTimer();
-                cap.pauseBackgroundAudio().catch((e: any) =>
-                    console.warn("[Capacitor] pauseBackgroundAudio failed:", e)
-                );
-            }
-        };
+        // WKWebView timers require Window as their receiver, not the ports object.
+        (window as any).__ottOsMediaSession.create(
+            nativeMediaSessionOptions(function (action: string, metadata: any) {
+                var method = {
+                    pause: "pauseBackgroundAudio",
+                    resume: "resumeBackgroundAudio",
+                    start: "startBackgroundAudio",
+                    stop: "stopBackgroundAudio",
+                    update: "updateBackgroundAudio",
+                }[action];
+                (cap as any)[method!](metadata).catch(function (error: any) {
+                    console.warn("[Capacitor] media session failed:", error);
+                });
+            })
+        );
     })();
 }
 
 // Tauri Mode B: OS MediaSession / MPRIS / Now Playing (souvlaki) — lock-screen style
 // transport + artwork/seek when souvlaki + duration allow. Cap path unchanged; Mode A unchanged.
 if (typeof window.__TAURI__ !== "undefined") {
-    (function () {
-        const bgMeta = (): {
-            artist: string;
-            artworkUrl?: string;
-            durationSec?: number;
-            positionSec?: number;
-            seekable: boolean;
-            title: string;
-        } => {
-            let title = "OTT-play FOSS";
-            let artist = "Now playing";
-            let artworkUrl: string | undefined;
-            let durationSec: number | undefined;
-            let positionSec: number | undefined;
-            let seekable = false;
-            try {
-                const chName =
-                    (document.getElementById("channel") as HTMLElement | null)
-                        ?.textContent ||
-                    (document.getElementById("cname") as HTMLElement | null)
-                        ?.textContent ||
-                    "";
-                if (chName && chName.trim()) title = chName.trim();
-                const w = window as any;
-                const curList = w.curList;
-                const primaryIndex = w.primaryIndex;
-                let chId: any;
-                if (
-                    Array.isArray(curList) &&
-                    typeof primaryIndex === "number" &&
-                    curList[primaryIndex] != null
-                ) {
-                    chId = curList[primaryIndex];
-                }
-                if (chId != null) {
-                    if (typeof w.getChannelPicon === "function") {
-                        const pic = w.getChannelPicon(String(chId));
-                        if (pic && typeof pic === "string" && pic.trim()) {
-                            artworkUrl = pic.trim();
-                        }
-                    }
-                    const ch =
-                        (w.channels &&
-                            (w.channels[chId] || w.channels[String(chId)])) ||
-                        null;
-                    if (ch) {
-                        const icon = ch.icon || ch.logo_30x30 || ch.logo || "";
-                        if (
-                            !artworkUrl &&
-                            icon &&
-                            typeof icon === "string" &&
-                            icon.trim()
-                        ) {
-                            artworkUrl = icon.trim();
-                        }
-                        if (ch.channel_name && !chName) {
-                            title = String(ch.channel_name);
-                        }
-                    }
-                }
-                // Live IPTV (playType === 0): not seekable. Archive/VOD only when
-                // duration is finite and usable.
-                const playType =
-                    typeof w.playType === "number" ? w.playType : 0;
-                const dur =
-                    typeof w.stbGetLen === "function"
-                        ? Number(w.stbGetLen())
-                        : NaN;
-                const pos =
-                    typeof w.stbGetPosTime === "function"
-                        ? Number(w.stbGetPosTime())
-                        : NaN;
-                if (
-                    playType !== 0 &&
-                    Number.isFinite(dur) &&
-                    dur > 0 &&
-                    dur < 1e7
-                ) {
-                    seekable = true;
-                    durationSec = dur;
-                    if (Number.isFinite(pos) && pos >= 0) positionSec = pos;
-                }
-            } catch (_e) {}
-            const out: {
-                artist: string;
-                artworkUrl?: string;
-                durationSec?: number;
-                positionSec?: number;
-                seekable: boolean;
-                title: string;
-            } = { artist, seekable, title };
-            if (artworkUrl) out.artworkUrl = artworkUrl;
-            if (durationSec != null) out.durationSec = durationSec;
-            if (positionSec != null) out.positionSec = positionSec;
-            return out;
-        };
+    (window as any).__ottOsMediaSession.create(
+        nativeMediaSessionOptions(function (action: string, metadata: any) {
+            var method = {
+                pause: "pause_media_session",
+                resume: "resume_media_session",
+                start: "start_media_session",
+                stop: "stop_media_session",
+                update: "update_media_session",
+            }[action];
+            tauriInvoke<any>(method!, metadata).catch(function (error: any) {
+                console.warn("[Tauri] media session failed:", error);
+            });
+        })
+    );
+}
 
-        let _msPosTimer: ReturnType<typeof setInterval> | null = null;
-        let _msRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-        let _msSession = 0;
-        let _msPaused = true;
-        let _msActive = false;
-        const stopMsPosTimer = (): void => {
-            if (_msRefreshTimer !== null) clearTimeout(_msRefreshTimer);
-            _msRefreshTimer = null;
-            if (_msPosTimer != null) {
-                clearInterval(_msPosTimer);
-                _msPosTimer = null;
-            }
-        };
-        const startMsPosTimer = (session: number): void => {
-            stopMsPosTimer();
-            _msPosTimer = setInterval(() => {
-                if (session !== _msSession || !_msActive || _msPaused) return;
-                try {
-                    const meta = bgMeta();
-                    if (!meta.seekable) return;
-                    tauriInvoke<any>("update_media_session", meta).catch(
-                        () => {}
-                    );
-                } catch (_e) {}
-            }, 2000);
-        };
-        const origPlay = window.stbPlay;
-        const origStop = window.stbStop;
-        const origPause = window.stbPause;
-        const origContinue = window.stbContinue;
-        const origIsPlaying = window.stbIsPlaying;
-        window.stbPlay = function (url: string, position?: number): void {
-            const session = ++_msSession;
-            stopMsPosTimer();
-            _msActive = true;
-            _msPaused = false;
-            if (typeof origPlay === "function") origPlay(url, position);
-            const meta = bgMeta();
-            tauriInvoke<any>("start_media_session", meta).catch((e: any) =>
-                console.warn("[Tauri] start_media_session failed:", e)
-            );
-            _msRefreshTimer = setTimeout(() => {
-                if (session !== _msSession || !_msActive || _msPaused) return;
-                _msRefreshTimer = null;
-                const m = bgMeta();
-                tauriInvoke<any>("update_media_session", m).catch(() => {});
-                if (m.seekable) startMsPosTimer(session);
-                else stopMsPosTimer();
-            }, 1500);
-        };
-        window.stbStop = function (): void {
-            _msSession++;
-            _msActive = false;
-            _msPaused = true;
-            stopMsPosTimer();
-            tauriInvoke<any>("stop_media_session", {}).catch((e: any) =>
-                console.warn("[Tauri] stop_media_session failed:", e)
-            );
-            if (typeof origStop === "function") origStop();
-        };
-        window.stbPause = function (): void {
-            _msPaused = true;
-            if (typeof origPause === "function") origPause();
-            stopMsPosTimer();
-            tauriInvoke<any>("pause_media_session", {}).catch((e: any) =>
-                console.warn("[Tauri] pause_media_session failed:", e)
-            );
-        };
-        window.stbContinue = function (): void {
-            if (typeof origContinue === "function") origContinue();
-            _msPaused =
-                typeof origIsPlaying === "function" ? !origIsPlaying() : false;
-            if (_msPaused) {
-                stopMsPosTimer();
-                tauriInvoke<any>("pause_media_session", {}).catch((e: any) =>
-                    console.warn("[Tauri] pause_media_session failed:", e)
-                );
-                return;
-            }
-            const meta = bgMeta();
-            tauriInvoke<any>("resume_media_session", meta).catch((e: any) =>
-                console.warn("[Tauri] resume_media_session failed:", e)
-            );
-            if (_msActive && meta.seekable) startMsPosTimer(_msSession);
-        };
-    })();
+// Dynamic app styles inherit only the existing author style's CSP authority.
+function createInterfaceStyle(): HTMLStyleElement {
+    const style = document.createElement("style");
+    const source = document.getElementById(
+        "ott-interface-style"
+    ) as HTMLStyleElement | null;
+    const nonce = source && (source.nonce || source.getAttribute("nonce"));
+    if (nonce) style.setAttribute("nonce", nonce);
+    return style;
 }
 
 // Tauri Mode B: frameless window — JS whole-surface drag when overlays closed.
@@ -3128,8 +3596,8 @@ if (typeof window.__TAURI__ !== "undefined") {
 //    often composite ABOVE HTML regardless of z-index, so mousedown lands on
 //    #video/#launch. Fix: capture-phase mousedown on document when overlays are
 //    closed → pending startDragging on empty chrome/video (NOT CSS body drag),
-//    except interactive controls in NO_DRAG_SEL. Top ~36px strip stays a visual
-//    affordance; drag works across the whole empty plane.
+//    except interactive controls in NO_DRAG_SEL. The top ~36px strip is an
+//    invisible hit target; drag works across the whole empty plane.
 // Do not use $("#list").is(":visible") — #list has no CSS display:none, so after
 // showPage clears inline style it stays :visible and falsely hides the strip.
 if (typeof window.__TAURI__ !== "undefined") {
@@ -3141,7 +3609,7 @@ if (typeof window.__TAURI__ !== "undefined") {
         const OVERLAY_CLASS = "ott-tauri-overlay-open";
         const STYLE_ID = "ott-tauri-frameless-drag";
         const STRIP_ID = "ott-tauri-drag-strip";
-        // Thick enough to find; subtle fill so it is not invisible chrome.
+        // Keep an accessible hit area without drawing chrome over the video.
         const STRIP_H = 36;
         // Interactive / overlay surfaces that must keep pointer clicks.
         // #list / #listCaption / rows must never be CSS or JS drag handles.
@@ -3149,7 +3617,7 @@ if (typeof window.__TAURI__ !== "undefined") {
         // WKWebView video often sits above HTML; whole-surface drag must reach them.
         const NO_DRAG_SEL =
             "#list,#listCaption,#listIn,#listAbout,#listEdit,#listPopUp,#listDetail,#listPodval," +
-            "#list_osd,#list_window,.osd,#info,#info1,#numprog,#dialogbox,#volume_div,#mute," +
+            "#list_osd,#list_window,.osd,#info1,#numprog,#dialogbox,#volume_div,#mute," +
             "#permanentTime,#notifications,#buffering,#pip_buffering,#videopip," +
             "#progress_div,#progress,#progress_r,#progress_span,#descr,#channel,#data," +
             '#ott-tauri-loading-logs,.item,[id^="it"],.list-scroll,' +
@@ -3170,7 +3638,10 @@ if (typeof window.__TAURI__ !== "undefined") {
             strip = document.createElement("div");
             strip.id = STRIP_ID;
             strip.setAttribute("aria-hidden", "true");
-            strip.title = "Drag window";
+            // Created before the language script; resolve the tooltip on hover.
+            strip.addEventListener("mouseenter", function () {
+                if (strip) strip.title = _("Drag window");
+            });
             document.body.appendChild(strip);
             return strip;
         };
@@ -3178,37 +3649,27 @@ if (typeof window.__TAURI__ !== "undefined") {
 
         // CSS: html/body/list chrome always no-drag. Strip is also no-drag so
         // WKWebView delivers mousedown; our startDragging moves the window.
-        // Subtle visible top chrome so the handle is discoverable.
+        // The grab cursor and tooltip identify the handle without obscuring video.
         if (!document.getElementById(STYLE_ID)) {
-            const style = document.createElement("style");
+            const style = createInterfaceStyle();
             style.id = STYLE_ID;
-            const noDragCss = NO_DRAG_SEL.split(",")
-                .map((s) => "html." + CLASS + " " + s.trim())
-                .join(",\n");
+            const noDragPrefix = "html." + CLASS + " ";
+            const noDragCss =
+                noDragPrefix + NO_DRAG_SEL.replace(/,/g, ",\n" + noDragPrefix);
             style.textContent =
                 "html." +
                 CLASS +
                 ", html." +
                 CLASS +
                 " body {\n  -webkit-app-region: no-drag !important;\n  app-region: no-drag !important;\n}\n" +
-                "html." +
-                CLASS +
-                " #list,\nhtml." +
-                CLASS +
-                " #listIn,\nhtml." +
-                CLASS +
-                " #listCaption,\nhtml." +
-                CLASS +
-                " .item,\nhtml." +
-                CLASS +
-                ' [id^="it"] {\n  -webkit-app-region: no-drag !important;\n  app-region: no-drag !important;\n}\n' +
                 "#" +
                 STRIP_ID +
                 " {\n  position: fixed;\n  top: 0;\n  left: 0;\n  right: 0;\n  height: " +
                 STRIP_H +
-                "px;\n  z-index: 2147483000;\n  pointer-events: auto;\n  cursor: grab;\n" +
-                "  background: linear-gradient(to bottom, rgba(0,0,0,0.45), rgba(0,0,0,0.18) 70%, transparent);\n" +
-                "  border-bottom: 1px solid rgba(255,255,255,0.08);\n" +
+                // Video stays below the handle; OSD, notifications and capture
+                // controls keep their higher layers and receive pointer input.
+                "px;\n  z-index: 1;\n  pointer-events: auto;\n  cursor: grab;\n" +
+                "  background: transparent;\n  border: 0;\n" +
                 "  -webkit-app-region: no-drag !important;\n  app-region: no-drag !important;\n}\n" +
                 "html." +
                 CLASS +
@@ -3216,7 +3677,7 @@ if (typeof window.__TAURI__ !== "undefined") {
                 OVERLAY_CLASS +
                 " #" +
                 STRIP_ID +
-                " {\n  display: none !important;\n  -webkit-app-region: no-drag !important;\n  app-region: no-drag !important;\n  pointer-events: none !important;\n}\n" +
+                " {\n  display: none !important;\n  pointer-events: none !important;\n}\n" +
                 noDragCss +
                 " {\n  -webkit-app-region: no-drag !important;\n  app-region: no-drag !important;\n}\n";
             document.head.appendChild(style);
@@ -3239,8 +3700,11 @@ if (typeof window.__TAURI__ !== "undefined") {
 
         const forceNoDragEl = (el: HTMLElement | null | undefined): void => {
             if (!el) return;
-            el.style.setProperty("-webkit-app-region", "no-drag", "important");
-            el.style.setProperty("app-region", "no-drag", "important");
+            // The nonced author rule owns no-drag. Do not serialize redundant
+            // inline styles into saved footer/detail HTML when overlays close.
+            el.style.removeProperty("-webkit-app-region");
+            el.style.removeProperty("app-region");
+            if (!el.style.length) el.removeAttribute("style");
             el.removeAttribute("data-tauri-drag-region");
         };
 
@@ -3265,7 +3729,7 @@ if (typeof window.__TAURI__ !== "undefined") {
                 (window as any).__ottTauriSuppressClick = false;
             }
             // Native <video> often sits above HTML regardless of z-index; while
-            // Channel list / OSD is open, disable hit-testing so podval buttons
+            // Channel list / OSD is open, disable hit-testing so footer buttons
             // and rows receive clicks.
             try {
                 for (const id of ["video", "vdiv", "videopip"]) {
@@ -3331,17 +3795,7 @@ if (typeof window.__TAURI__ !== "undefined") {
 
         const markNoDrag = (root: ParentNode) => {
             root.querySelectorAll(NO_DRAG_SEL).forEach((el) => {
-                (el as HTMLElement).style.setProperty(
-                    "-webkit-app-region",
-                    "no-drag",
-                    "important"
-                );
-                (el as HTMLElement).style.setProperty(
-                    "app-region",
-                    "no-drag",
-                    "important"
-                );
-                (el as HTMLElement).removeAttribute("data-tauri-drag-region");
+                forceNoDragEl(el as HTMLElement);
             });
         };
         markNoDrag(document);
@@ -3353,17 +3807,7 @@ if (typeof window.__TAURI__ !== "undefined") {
                         const el = n as HTMLElement;
                         if (el.id === STRIP_ID) return;
                         if (el.matches?.(NO_DRAG_SEL)) {
-                            el.style.setProperty(
-                                "-webkit-app-region",
-                                "no-drag",
-                                "important"
-                            );
-                            el.style.setProperty(
-                                "app-region",
-                                "no-drag",
-                                "important"
-                            );
-                            el.removeAttribute("data-tauri-drag-region");
+                            forceNoDragEl(el);
                         }
                         markNoDrag(el);
                     });
@@ -3429,51 +3873,17 @@ if (typeof window.__TAURI__ !== "undefined") {
 
         // JS drag from empty plane (strip + chrome + #video), overlays closed.
         // Never CSS -webkit-app-region:drag on body — overlays must keep row hits.
-        // Bottom info band (body_onClick → showChanelInfo) is not a drag handle;
+        // Bottom info band (body_onClick → showChannelInfo) is not a drag handle;
         // mousedown-preventDefault there would kill the click.
         // Prefer viewport height (innerHeight / visualViewport), not body rect —
-        // oversized body made the bottom band unreachable ("даже по низу" → ENTER).
-        const ottBandViewportHeight = (): number => {
-            try {
-                const ih =
-                    typeof window.innerHeight === "number"
-                        ? window.innerHeight
-                        : 0;
-                const vv =
-                    window.visualViewport &&
-                    typeof window.visualViewport.height === "number"
-                        ? window.visualViewport.height
-                        : 0;
-                if (ih > 0 && vv > 0) return Math.min(ih, vv);
-                if (ih > 0) return ih;
-                if (vv > 0) return vv;
-                const docEl = document.documentElement;
-                const docH =
-                    docEl && typeof docEl.clientHeight === "number"
-                        ? docEl.clientHeight
-                        : 0;
-                if (docH > 0) return docH;
-            } catch (_vh) {}
-            return 0;
-        };
-        const ottBottomInfoBandStart = (h: number): number => {
-            const band = Math.max(h * 0.3, 140);
-            return h - band;
-        };
+        // an oversized body mapped clicks in the bottom band to ENTER.
         const isDragHandle = (t: Element, clientY: number): boolean => {
             if ((window as any).__ottTauriNativeFs) return false;
             if (listOverlayOpen()) return false;
             // Never drag from list/menu chrome or form controls.
             if (t.closest(NO_DRAG_SEL)) return false;
             try {
-                const h = ottBandViewportHeight();
-                if (
-                    h > 0 &&
-                    typeof clientY === "number" &&
-                    clientY > ottBottomInfoBandStart(h)
-                ) {
-                    return false;
-                }
+                if (ottInBottomInfoBand(clientY)) return false;
             } catch (_band) {}
             if (t.id === STRIP_ID) return true;
             if (t.closest(DRAG_SEL)) return true;
@@ -3546,7 +3956,7 @@ if (typeof window.__TAURI__ !== "undefined") {
                 // Do not startDragging yet — wait for small movement.
                 // Do NOT preventDefault here: WKWebView suppresses the following
                 // click after mousedown.preventDefault, which killed bottom-band
-                // showChanelInfo / middle ENTER. preventDefault only when drag starts.
+                // showChannelInfo / middle ENTER. preventDefault only when drag starts.
                 // Do not stopImmediatePropagation — Tauri's drag.js also listens.
             },
             true
@@ -3610,12 +4020,7 @@ if (typeof window.__TAURI__ !== "undefined") {
                             el === document.body ||
                             el === document.documentElement;
                         if (onVideoSurface && !el.closest(NO_DRAG_SEL)) {
-                            const h = ottBandViewportHeight();
-                            if (
-                                h > 0 &&
-                                typeof ev.clientY === "number" &&
-                                ev.clientY > ottBottomInfoBandStart(h)
-                            ) {
+                            if (ottInBottomInfoBand(ev.clientY)) {
                                 (window as any).__ottInfoBandFromMouseUp = true;
                                 try {
                                     ev.preventDefault();
@@ -3625,9 +4030,9 @@ if (typeof window.__TAURI__ !== "undefined") {
                                 try {
                                     if (
                                         typeof (window as any)
-                                            .showChanelInfo === "function"
+                                            .showChannelInfo === "function"
                                     ) {
-                                        (window as any).showChanelInfo();
+                                        (window as any).showChannelInfo();
                                     }
                                 } catch (_sci) {}
                                 // Race-safe: clear after click window, not only setTimeout 0.
@@ -3677,8 +4082,8 @@ if (typeof window.__TAURI__ !== "undefined") {
 
         // WKWebView <video>/#vdiv often does not bubble click to body.onclick.
         // Capture on the video surface and run the same band logic as
-        // keyhandler body_onClick; stopPropagation avoids double-fire when
-        // the event does bubble. List-open podval stays safe via overlay guard
+        // key-handler body_onClick; stopPropagation avoids double-fire when
+        // the event does bubble. List-open footer stays safe via overlay guard
         // + pointer-events:none on video while the list is open.
         document.addEventListener(
             "click",
@@ -3706,9 +4111,10 @@ if (typeof window.__TAURI__ !== "undefined") {
                         ev.stopPropagation();
                     } else if (ev.clientY > ottBottomInfoBandStart(h)) {
                         if (
-                            typeof (window as any).showChanelInfo === "function"
+                            typeof (window as any).showChannelInfo ===
+                            "function"
                         ) {
-                            (window as any).showChanelInfo();
+                            (window as any).showChannelInfo();
                         }
                         // Stop ENTER / body_onClick from also firing.
                         ev.preventDefault();
@@ -3812,7 +4218,7 @@ if (typeof window.__TAURI__ !== "undefined") {
 
         function ensureStyles(): void {
             if (document.getElementById(STYLE_ID)) return;
-            const style = document.createElement("style");
+            const style = createInterfaceStyle();
             style.id = STYLE_ID;
             style.textContent =
                 "#" +
@@ -3861,6 +4267,8 @@ if (typeof window.__TAURI__ !== "undefined") {
                 "  -webkit-app-region: no-drag;\n" +
                 "}\n";
             (document.head || document.documentElement).appendChild(style);
+            var appearance = (window as any).__ottSubtitleAppearance;
+            if (appearance && appearance.scaleFonts) appearance.scaleFonts();
         }
 
         function ensurePanel(): void {
@@ -4010,44 +4418,32 @@ window._setSetup = function (
     saveCallback: () => void,
     cancelCallback: () => void
 ): void {
-    (window as any).selIndex = 0;
-    (window as any).getListItem = function (item: any, _idx: number): string {
-        // Name|value must be flex children with INLINE styles. Class-only
-        // .item-label/.item-value fails in Tauri/WKWebView when 1280.css is
-        // late/missing/stale; :8443 looked "formatted" because the old markup
-        // used inline width:23%/75% (floats are ignored under .item{display:flex}).
-        // Same pattern as showPage()'s inline display:flex on .item.
-        var labelStyle =
-            "flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;" +
-            "white-space:nowrap;line-height:normal;";
-        var valueStyle =
-            "flex:0 0 auto;max-width:42%;margin-left:auto;overflow:hidden;" +
-            "text-overflow:ellipsis;white-space:nowrap;line-height:normal;" +
-            "text-align:right;";
+    var w = window as any;
+    w.selIndex = 0;
+    w.getListItem = function (item: any, _idx: number): string {
+        // showPage applies the owned flex geometry through DOM properties.
+        // Parsed style attributes are blocked by Tauri's nonce-based CSP.
         return (
-            '<div class="item-label" style="' +
-            labelStyle +
-            '">&nbsp;&nbsp;' +
+            '<div class="item-label">&nbsp;&nbsp;' +
             item.name +
             "</div>" +
-            '<div class="item-value" style="' +
-            valueStyle +
-            '">' +
+            '<div class="item-value">' +
             (item.values[item.val] || item.cur) +
             "&nbsp;&nbsp;</div>"
         );
     };
+    w.getListItem.__ottSettingsRows = true;
     var detailEl = document.getElementById("listDetail");
     if (detailEl) detailEl.innerHTML = "";
-    (window as any).detailListAction = function (): void {
-        var item = (window as any).listArray[(window as any).selIndex];
+    w.detailListAction = function (): void {
+        var item = w.listArray[w.selIndex];
         var dEl = document.getElementById("listDetail");
         if (dEl) {
             dEl.innerHTML =
                 (Array.isArray(item.values)
                     ? item.name +
                       "<br/><br/>" +
-                      ((window as any)._("Choose from") || "Choose from") +
+                      (w._("Choose from") || "Choose from") +
                       ":<br/>" +
                       item.values
                           .filter(function (v: any) {
@@ -4057,75 +4453,68 @@ window._setSetup = function (
                     : item.cur) + (item.desc ? "<br/><br/>" + item.desc : "");
         }
     };
-    var podvalEl = document.getElementById("listPodval");
-    if (podvalEl) {
-        podvalEl.innerHTML =
-            (window as any).btnDiv(
-                (window as any).keys.RETURN,
-                (window as any).strRETURN,
-                "Close"
-            ) +
-            (window as any).btnDiv(
-                (window as any).keys.ENTER,
-                (window as any).strENTER,
+    var footerElement = document.getElementById("listPodval");
+    if (footerElement) {
+        footerElement.innerHTML =
+            w.renderButtonHint(w.keys.RETURN, w.strRETURN, "Close") +
+            w.renderButtonHint(
+                w.keys.ENTER,
+                w.strENTER,
                 "Change value",
-                (window as any).strLEFT,
-                (window as any).strRIGHT
+                w.strLEFT,
+                w.strRIGHT
             ) +
-            (window as any).btnDiv(
-                (window as any).keys.GREEN,
+            w.renderButtonHint(
+                w.keys.GREEN,
                 "",
                 "Save Settings",
-                (window as any).strPlayPause,
+                w.strPlayPause,
                 "0"
             );
     }
-    (window as any).listKeyHandlerFn = function (e: number): boolean {
-        var item = (window as any).listArray[(window as any).selIndex];
+    w.listKeyHandlerFn = function (e: number): boolean {
+        var item = w.listArray[w.selIndex];
         switch (e) {
-            case (window as any).keys.ENTER:
+            case w.keys.ENTER:
                 if (typeof item.values === "function") {
                     item.values();
                 }
                 if (Array.isArray(item.values) && item.values.length > 2) {
-                    (window as any).selectValue(item);
+                    w.selectValue(item);
                     return true;
                 }
-            case (window as any).keys.RIGHT:
+            case w.keys.RIGHT:
                 if (Array.isArray(item.values)) {
                     item.val =
                         item.val > item.values.length - 2 ? 0 : item.val + 1;
                     if (item.values[item.val] === "@@@") {
-                        (window as any).listKeyHandlerFn(e);
-                    } else if (typeof (window as any).showPage === "function")
-                        (window as any).showPage();
+                        w.listKeyHandlerFn(e);
+                    } else if (typeof w.showPage === "function") w.showPage();
                 }
                 return true;
-            case (window as any).keys.LEFT:
+            case w.keys.LEFT:
                 if (Array.isArray(item.values)) {
                     item.val =
                         item.val === 0 ? item.values.length - 1 : item.val - 1;
                     if (item.values[item.val] === "@@@") {
-                        (window as any).listKeyHandlerFn(e);
-                    } else if (typeof (window as any).showPage === "function")
-                        (window as any).showPage();
+                        w.listKeyHandlerFn(e);
+                    } else if (typeof w.showPage === "function") w.showPage();
                 }
                 return true;
-            case (window as any).keys.N0:
-            case (window as any).keys.PLAY:
-            case (window as any).keys.PAUSE:
-            case (window as any).keys.GREEN:
+            case w.keys.N0:
+            case w.keys.PLAY:
+            case w.keys.PAUSE:
+            case w.keys.GREEN:
                 saveCallback();
                 return true;
-            case (window as any).keys.RETURN:
+            case w.keys.RETURN:
                 cancelCallback();
                 return true;
         }
         return false;
     };
-    (window as any).listDataArray = (window as any).listArray;
-    if (typeof (window as any).showPage === "function")
-        (window as any).showPage();
+    w.listDataArray = w.listArray;
+    if (typeof w.showPage === "function") w.showPage();
 };
 
 /**
@@ -4133,16 +4522,17 @@ window._setSetup = function (
  * Checks parental PIN (sPSoptions), renders a list with save callback,
  * and persists changes to storage on save.
  *
- * Inner function saveSettings() iterates the list and writes sEditor,
- * sPlayers, sBufSize to stb or provider storage as appropriate.
+ * A source-bound draft commits stable setting IDs to the appropriate scope.
  *
  * Side effects: Calls setEditor(), stbSetBuffer(), showShift(), closeList();
  * writes to stb storage.
  */
 window.stbOptions = function (): void {
     var w = window as any;
-    var showPlayerChoice = w.ott_device !== "lg/webos";
-    if (w.sPSoptions && w.parentPIN !== "*" && !w.parentAccess) {
+    var showPlayerChoice =
+        w.ott_device !== "lg/webos" &&
+        !(w.ott_device === "pc2" && typeof w.videojs === "function");
+    if (w.__ottParental.needs("settings")) {
         if (typeof w.enterPinAndSetAccess === "function")
             w.enterPinAndSetAccess(w.stbOptions);
         return;
@@ -4151,115 +4541,110 @@ window.stbOptions = function (): void {
      * Persist the STB settings (editor, player mode, buffer size) and
      * re-apply them. Then re-open the stbOptions screen.
      */
-    function saveSettings(): void {
-        var i = -1;
-        if (w.sEditor !== w.listArray[++i].val) {
-            w.sEditor = w.listArray[i].val;
-            w.stbSetItem("sEditor", w.listArray[i].val.toString());
-        }
-        if (showPlayerChoice && w.sPlayers !== w.listArray[++i].val) {
-            w.sPlayers = w.listArray[i].val;
-            w.providerSetItem("sPlayers", w.listArray[i].val.toString());
-            pullSettingsFromWindow();
-            if (typeof w.setPlayerMode === "function")
-                w.setPlayerMode(w.sPlayers);
-        }
-        if (w.sBufSize !== w.listArray[++i].val) {
-            w.sBufSize = w.listArray[i].val;
-            w.stbSetItem("sBufSize", w.listArray[i].val.toString());
-        }
-        if (typeof w.setEditor === "function") w.setEditor();
-        if (typeof w.stbSetBuffer === "function") w.stbSetBuffer();
-        if (typeof w.showShift === "function")
-            w.showShift(w._("Settings saved") || "Settings saved");
-        if (typeof w.closeList === "function") w.closeList();
-        w.stbOptions();
-    }
-    var noyes = [w._("no") || "no", w._("yes") || "yes"];
-    setListArrays(w, [
-        {
-            name: w._("Editor") || "Editor",
-            val: w.sEditor,
-            values: [w._("built-in") || "built-in", w._("native") || "native"],
-        },
-        {
-            name:
-                w._("Type of player for streaming") ||
-                "Type of player for streaming",
-            val: w.sPlayers,
-            values: w.playerModeNames,
-        },
-        {
-            name: w._("Buffer Size, s") || "Buffer Size, s",
-            val: w.sBufSize,
-            values: w.bufferSizes,
-        },
-        { cur: "", name: "", val: 0, values: w.nofun || [] },
-        {
-            cur: "",
-            name:
-                '<div class="btn">' +
-                (w._("Save Settings") || "Save Settings") +
-                "</div>",
-            val: 0,
-            values: saveSettings,
-        },
-    ]);
-    if (!showPlayerChoice) w.listArray.splice(1, 1);
-    var captionEl = document.getElementById("listCaption");
-    if (captionEl) captionEl.innerHTML = w._("Settings STB") || "Settings STB";
-    if (typeof w._setSetup === "function") {
-        w._setSetup(saveSettings, function () {
-            w.stbOptions();
-        });
-    }
+    var page = createSettingsPage(w, "stbOptions", "Settings STB", true, true);
+    var choice = page.choice;
+    var label = page.label;
+
+    var noyes = [label("no"), label("yes")];
+    setListArrays(
+        w,
+        page.rows([
+            choice(label("Editor"), "editor", w.sEditor, [
+                label("built-in"),
+                label("native"),
+            ]),
+            choice(
+                label("Type of player for streaming"),
+                "players",
+                w.sPlayers,
+                w.playerModeNames
+            ),
+            choice(
+                label("Buffer Size, s"),
+                "bufSize",
+                w.sBufSize,
+                w.bufferSizes
+            ),
+        ])
+    );
+    if (!showPlayerChoice)
+        setListArrays(
+            w,
+            w.listArray.filter(function (row: any) {
+                return row.settingId !== "players";
+            })
+        );
+    page.attach();
 };
 delete (window as any).addAoptions;
 
-/**
- * Helper used by settings save functions: if the current window[key] value
- * differs from listArray[pos].val, update window[key] and persist it.
- *
- * @param pos - Index in the current listArray of settings items.
- * @param key - The window property name to save (e.g. 'sStopPlay').
- * @param useStb - If true, use stbSetItem; otherwise use providerSetItem.
- *
- * Side effects: Updates window[key]; writes to stb/provider storage.
- */
 /** Dual-write listArray + listDataArray to window. Used by settings screens. */
 function setListArrays(w: any, data: any[]): void {
     w.listArray = data;
     w.listDataArray = data;
 }
-window.saveIfChanged = function (
-    pos: number,
-    key: string,
-    useStb: boolean
-): void {
-    var w = window as any;
-    if (useStb === undefined) useStb = false;
-    if (w[key] === w.listArray[pos].val) {
-        pullSettingsFromWindow();
-        return;
+
+/** Settings screens share one draft lifecycle after their rows are filtered. */
+function createSettingsPage(
+    w: any,
+    menu: string,
+    caption: string,
+    closeAfterSave: boolean,
+    reopenStb: boolean
+) {
+    var editor: any;
+    function label(text: string): string {
+        return w._(text) || text;
     }
-    w[key] = w.listArray[pos].val;
-    // Keep typed settings in sync (Interface / Channel list / … menus).
-    pullSettingsFromWindow();
-    if (useStb && typeof w.stbSetItem === "function") w.stbSetItem(key, w[key]);
-    else if (typeof w.providerSetItem === "function") {
-        w.providerSetItem(key, w[key]);
-        // Channel list sShow*/sPreview are provider-prefixed; also mirror to
-        // unprefixed stb so a later loadSettings does not resurrect defaults.
-        if (
-            /^(sShowNum|sShowPikon|sShowName|sShowProgram|sShowProgress|sShowArchive|sShowDescr|sPreview)$/.test(
-                key
-            ) &&
-            typeof w.stbSetItem === "function"
-        ) {
-            w.stbSetItem(key, w[key]);
-        }
+    function back() {
+        if (reopenStb) w.stbOptions();
+        else w.optionsList(w[menu]);
     }
-};
+    function save() {
+        if (!editor.save()) return;
+        if (typeof w.showShift === "function")
+            w.showShift(label("Settings saved"));
+        if (closeAfterSave && typeof w.closeList === "function") w.closeList();
+        back();
+    }
+    function saveSettings() {
+        save();
+    }
+    var saveCallback = reopenStb ? saveSettings : save;
+    return {
+        attach: function () {
+            editor = createSettingsEditor(w, w.listArray);
+            var cap = document.getElementById("listCaption");
+            if (cap) cap.innerHTML = label(caption);
+            if (typeof w._setSetup === "function")
+                w._setSetup(saveCallback, function () {
+                    editor.cancel();
+                    back();
+                });
+            editor.attach();
+        },
+        choice: function (name: string, id: string, value: any, values?: any) {
+            return arguments.length === 3
+                ? { name: name, settingId: id, values: value }
+                : { name: name, settingId: id, val: value, values: values };
+        },
+        label: label,
+        rows: function (rows: any[]): any[] {
+            rows.push(
+                { cur: "", name: "", val: 0, values: w.noop || [] },
+                {
+                    cur: "",
+                    name:
+                        '<div class="btn">' + label("Save Settings") + "</div>",
+                    val: 0,
+                    values: saveCallback,
+                }
+            );
+            return rows;
+        },
+        save: saveCallback,
+    };
+}
 
 // ─── Settings UI functions (ported from original stbPlayer.js) ──────────────
 
@@ -4271,7 +4656,8 @@ window.saveIfChanged = function (
  * resume-after-pause behaviour, previous channels count, media history,
  * editor type, player type, and buffer size.
  *
- * Inner function save() iterates the list and persists each setting.
+ * Save commits editable preferences; cancelling discards their draft. Native
+ * window actions apply immediately and keep the current page and draft open.
  *
  * Side effects: Calls setTimezone(), setFontSize(), setListPos(),
  * setColor(), setEditor(), setPipPosBuf(), setPlayer(), setAutorun(),
@@ -4279,256 +4665,120 @@ window.saveIfChanged = function (
  * Conditionally removes rows for unsupported features (no PiP, no volume,
  * etc.).
  */
-window.settingsInterface = function (): void {
+var subtitleAppearanceLoading = false;
+var subtitleAppearanceGeneration = 0;
+var subtitleAppearanceOpen: ((loaded: boolean) => void) | null = null;
+var subtitleAppearanceReady: ((loaded: boolean) => void)[] = [];
+function notifySubtitleAppearanceReady(loaded: boolean): void {
+    var waiting = subtitleAppearanceReady;
+    subtitleAppearanceReady = [];
+    waiting.forEach(function (done) {
+        try {
+            done(loaded);
+        } catch (_) {}
+    });
+}
+function loadSubtitleAppearance(open?: (loaded: boolean) => void): void {
     var w = window as any;
-    var showPlayerChoice = w.ott_device !== "lg/webos";
-    /**
-     * Persist all interface settings and re-apply them.
-     * Conditionally saves PiP, OSD opacity, volume step, and editor
-     * settings based on capability. Calls all apply-functions after saving.
-     */
-    function save(): void {
-        var i = 0;
-        w.saveIfChanged(i++, "sStopPlay", true);
-        if (typeof w.stbPlayPip === "function") {
-            w.saveIfChanged(i++, "sPipSize", true);
-            w.saveIfChanged(i++, "sPipPos", true);
-        }
-        w.saveIfChanged(i++, "sFont", true);
-        w.saveIfChanged(i++, "sTimezone", true);
-        w.saveIfChanged(i++, "sSleepTimeout", true);
-        if (typeof w.stbSetOsdOpacity === "function")
-            w.saveIfChanged(i++, "sOsdOpacity", true);
-        if (
-            typeof w.stbGetVolume === "function" &&
-            w.sVolumeStep !== w.listArray[i++].val + 3
-        ) {
-            w.sVolumeStep = w.listArray[i - 1].val + 3;
-            w.stbSetItem("sVolumeStep", w.sVolumeStep.toString());
-        }
-        i++;
-        if (w.sSHLcolor !== w.eSHLcolor) {
-            w.sSHLcolor = w.eSHLcolor;
-            w.stbSetItem("sSHLcolor", w.sSHLcolor);
-        }
-        i++;
-        if (w.sSHLcolSel !== w.eSHLcolSel) {
-            w.sSHLcolSel = w.eSHLcolSel;
-            w.stbSetItem("sSHLcolSel", w.sSHLcolSel);
-        }
-        i++;
-        if (w.sSHLcolorB !== w.eSHLcolorB) {
-            w.sSHLcolorB = w.eSHLcolorB;
-            w.stbSetItem("sSHLcolorB", w.sSHLcolorB);
-        }
-        w.saveIfChanged(i++, "sPermanentTime", true);
-        w.saveIfChanged(i++, "sGrapI", true);
-        w.saveIfChanged(i++, "s10resum", true);
-        w.saveIfChanged(i++, "sPrevCount", true);
-        if (typeof w.getMediaArray === "function")
-            w.saveIfChanged(i++, "sMedCount", true);
-        if (typeof w.showEditKey2 === "function")
-            w.saveIfChanged(i++, "sEditor", true);
-        if (showPlayerChoice) w.saveIfChanged(i++, "sPlayers");
-        if (typeof w.stbSetBuffer === "function")
-            w.saveIfChanged(i++, "sBufSize", true);
-        if (typeof w.setTimezone === "function") w.setTimezone();
-        if (typeof w.setFontSize === "function") w.setFontSize();
-        if (typeof w.setListPos === "function") w.setListPos();
-        if (typeof w.setColor === "function") w.setColor();
-        if (typeof w.setEditor === "function") w.setEditor();
-        if (typeof w.setPipPosBuf === "function") w.setPipPosBuf();
-        if (typeof w.setPlayerMode === "function") w.setPlayerMode(w.sPlayers);
-        if (typeof w.setPlayer === "function") w.setPlayer();
-        if (typeof w.setSleepTimeout === "function") w.setSleepTimeout();
-        if (typeof w.setAutorun === "function") w.setAutorun();
-        if (typeof w.stbSetBuffer === "function") w.stbSetBuffer();
-        if (typeof w.showShift === "function")
-            w.showShift(w._("Settings saved") || "Settings saved");
-        if (typeof w.closeList === "function") w.closeList();
-        w.optionsList(w.settingsInterface);
+    if (open) subtitleAppearanceOpen = open;
+    if (w.__ottSubtitleAppearance) {
+        var action = subtitleAppearanceOpen;
+        subtitleAppearanceOpen = null;
+        w.__ottSubtitleAppearance.apply();
+        if (action) action(true);
+        return;
     }
-    var noyes = [w._("no") || "no", w._("yes") || "yes"];
-    var tz = (w.arrTimezone || ["system", "0"]).slice();
-    tz[0] = w._(tz[0]) || tz[0];
-    setListArrays(w, [
-        {
-            name:
-                w._("Black screen while switching the channel") ||
-                "Black screen while switching the channel",
-            val: w.sStopPlay,
-            values: noyes,
-        },
-        {
-            name: w._("PiP window size") || "PiP window size",
-            val: w.sPipSize,
-            values: [
-                w._("small") || "small",
-                w._("medium") || "medium",
-                w._("large") || "large",
-            ],
-        },
-        {
-            name: w._("PiP window position") || "PiP window position",
-            val: w.sPipPos,
-            values: [
-                w._("top-right") || "top-right",
-                w._("bottom-right") || "bottom-right",
-                w._("left-bottom") || "left-bottom",
-                w._("top-left") || "top-left",
-            ],
-        },
-        {
-            name: w._("Font type") || "Font type",
-            val: w.sFont,
-            values: w.__ottNativeFontOptions || [
-                '<span style="font-family:Helvetica, Arial, sans-serif;">' +
-                    (w._("system") || "system") +
-                    "</span>",
-                '<span style="font-family:Roboto;">Roboto</span>',
-                '<span style="font-family:RobotoCondensed;">Roboto Condensed</span>',
-                '<span style="font-family:Caveat;">Caveat</span>',
-                '<span style="font-family:Liberation;">Liberation</span>',
-                '<span style="font-family:Gabriela;">Gabriela</span>',
-                '<span style="font-family:PTSansNarrow;">PTSansNarrow</span>',
-            ],
-        },
-        { name: w._("Timezone") || "Timezone", val: w.sTimezone, values: tz },
-        {
-            name: w._("Sleep timer") || "Sleep timer",
-            val: w.sSleepTimeout,
-            values: [
-                w._("off") || "off",
-                w._("30 minutes") || "30 minutes",
-                w._("1 hour") || "1 hour",
-                w._("2 hours") || "2 hours",
-                w._("3 hours") || "3 hours",
-            ],
-        },
-        {
-            name: w._("Interface transparency") || "Interface transparency",
-            val: w.sOsdOpacity,
-            values: [
-                "100%",
-                "90%",
-                "80%",
-                "70%",
-                "60%",
-                "50%",
-                "40%",
-                "30%",
-                "20%",
-                "10%",
-                "0%",
-            ],
-        },
-        {
-            name: w._("Volume step, %") || "Volume step, %",
-            val: w.sVolumeStep - 3,
-            values: [3, 4, 5, 6, 7, 8, 9, 10],
-        },
-        {
-            cur: w._("select") || "select",
-            name: w._("Color spectrum") || "Color spectrum",
-            val: w.sSHLcolor,
-            values: w.colorDialog,
-        },
-        {
-            cur: w._("select") || "select",
-            name:
-                w._("Background color of selected item") ||
-                "Background color of selected item",
-            val: w.sSHLcolSel,
-            values: w.selColorDialog,
-        },
-        {
-            cur: w._("select") || "select",
-            name: w._("Background color") || "Background color",
-            val: w.sSHLcolorB,
-            values: w.backColorDialog,
-        },
-        {
-            name:
-                w._("Permanent clock on screen") || "Permanent clock on screen",
-            val: w.sPermanentTime,
-            values: [
-                w._("no") || "no",
-                w._("yes") || "yes",
-                w._("transparent") || "transparent",
-            ],
-        },
-        {
-            name: w._("Graphical indication") || "Graphical indication",
-            val: w.sGrapI,
-            values: noyes,
-        },
-        {
-            name:
-                w._("Position shift -10 seconds after pause") ||
-                "Position shift -10 seconds after pause",
-            val: w.s10resum,
-            values: noyes,
-        },
-        {
-            name:
-                w._("Remember previous channels") ||
-                "Remember previous channels",
-            val: w.sPrevCount,
-            values: [1, 5, 10, 15, 20],
-        },
-        {
-            name: w._("History in Media Library") || "History in Media Library",
-            val: w.sMedCount,
-            values: [w._("no") || "no", 10, 20, 30, 40, 50],
-        },
-        {
-            name: w._("Editor") || "Editor",
-            val: w.sEditor,
-            values: [w._("built-in") || "built-in", w._("native") || "native"],
-        },
-        {
-            name:
-                w._("Type of player for streaming") ||
-                "Type of player for streaming",
-            val: w.sPlayers,
-            values: w.playerModeNames,
-        },
-        {
-            name: w._("Buffer Size, s") || "Buffer Size, s",
-            val: w.sBufSize,
-            values: w.bufferSizes,
-        },
-        { cur: "", name: "", val: 0, values: w.nofun || [] },
-        {
-            cur: "",
-            name:
-                '<div class="btn">' +
-                (w._("Save Settings") || "Save Settings") +
-                "</div>",
-            val: 0,
-            values: save,
-        },
-    ]);
-    if (typeof w.stbSetBuffer === "function" && w.stbBufferSizes)
-        w.listArray[18].values = w.stbBufferSizes;
-    if (typeof w.stbPlayers !== "undefined" && Array.isArray(w.stbPlayers))
-        w.listArray[17].values = w.stbPlayers;
-    if (!showPlayerChoice) w.listArray.splice(17, 1);
-    if (typeof w.showEditKey2 !== "function") w.listArray.splice(16, 1);
-    if (typeof w.getMediaArray !== "function") w.listArray.splice(15, 1);
-    if (typeof w.stbGetVolume !== "function") w.listArray.splice(7, 1);
-    if (typeof w.stbSetOsdOpacity !== "function") w.listArray.splice(6, 1);
-    if (typeof w.stbPlayPip !== "function") w.listArray.splice(1, 2);
-    w.eSHLcolor = w.sSHLcolor;
-    w.eSHLcolorB = w.sSHLcolorB;
-    w.eSHLcolSel = w.sSHLcolSel;
-    var capEl = document.getElementById("listCaption");
-    if (capEl)
-        capEl.innerHTML = w._("Interface settings") || "Interface settings";
-    if (typeof w._setSetup === "function")
-        w._setSetup(save, function () {
-            w.optionsList(w.settingsInterface);
-        });
+    if (subtitleAppearanceLoading) return;
+    subtitleAppearanceLoading = true;
+    var generation = ++subtitleAppearanceGeneration;
+    var script = document.createElement("script");
+    var timer = window.setTimeout(function () {
+        finish(false);
+    }, 15000);
+    function finish(loaded: boolean): void {
+        if (generation !== subtitleAppearanceGeneration) return;
+        ++subtitleAppearanceGeneration;
+        window.clearTimeout(timer);
+        script.onload = script.onerror = null;
+        if (script.parentNode) script.parentNode.removeChild(script);
+        subtitleAppearanceLoading = false;
+        var action = subtitleAppearanceOpen;
+        subtitleAppearanceOpen = null;
+        loaded = loaded && !!w.__ottSubtitleAppearance;
+        try {
+            if (loaded) w.__ottSubtitleAppearance.apply();
+        } catch (_) {
+            loaded = false;
+        }
+        notifySubtitleAppearanceReady(loaded);
+        if (action) action(loaded);
+    }
+    script.src = hostUrl + "/dist/subtitle-appearance.js?" + PLAYER_VERSION;
+    if (!/^file:/.test(script.src)) script.crossOrigin = "anonymous";
+    script.onload = function () {
+        finish(true);
+    };
+    script.onerror = function () {
+        finish(false);
+    };
+    try {
+        (document.head || document.body).appendChild(script);
+    } catch (_error) {
+        finish(false);
+    }
+}
+function openSubtitleAppearance(method: string): void {
+    var w = window as any;
+    var owner =
+        w.__ottClassicScreenPort && w.__ottClassicScreenPort.listOwner();
+    var source = w.p_pref,
+        driver = w.__ottActiveProviderDriver;
+    loadSubtitleAppearance(function (loaded) {
+        if (
+            source !== w.p_pref ||
+            driver !== w.__ottActiveProviderDriver ||
+            (owner && !owner.active()) ||
+            w.__ottStandby?.blocked()
+        )
+            return;
+        if (loaded) w.__ottSubtitleAppearance[method]();
+        else w.showShift(w._("Failed to load!"));
+    });
+}
+window.settingsInterface = function settingsInterface(): void {
+    openSubtitleAppearance("interface");
+};
+(window as any).settingsSubtitles = function settingsSubtitles(): void {
+    openSubtitleAppearance("open");
+};
+(window as any).__ottAppearanceHost = {
+    languages: languageNames,
+    list: setListArrays,
+    page: createSettingsPage,
+    ready: function (done: (loaded: boolean) => void): () => void {
+        if ((window as any).__ottSubtitleAppearance) done(true);
+        else {
+            subtitleAppearanceReady.push(done);
+            loadSubtitleAppearance();
+        }
+        return function () {
+            var index = subtitleAppearanceReady.indexOf(done);
+            if (index >= 0) subtitleAppearanceReady.splice(index, 1);
+        };
+    },
+    timezoneOffsets: timezoneOffsets,
+};
+(window as any).applySubtitleAppearance = function (): void {
+    var w = window as any;
+    if (
+        w.__ottSubtitleAppearance ||
+        settings.subtitleFontFamily ||
+        settings.subtitleFontSize ||
+        settings.subtitleTextColor ||
+        settings.subtitleOutline ||
+        settings.subtitleBackground
+    )
+        loadSubtitleAppearance();
 };
 
 /**
@@ -4544,75 +4794,50 @@ window.settingsInfobar = function (): void {
     var w = window as any;
 
     /** Persist infobar settings (timeout, slide, switch, change, rewind, thumbnails). */
-    function save(): void {
-        var i = 0;
-        if (w.sInfoTimeout !== w.listArray[i++].val + 3) {
-            w.sInfoTimeout = w.listArray[i - 1].val + 3;
-            w.stbSetItem("sInfoTimeout", w.sInfoTimeout.toString());
-        }
-        w.saveIfChanged(i++, "sInfoSlide", true);
-        w.saveIfChanged(i++, "sInfoSwitch", true);
-        w.saveIfChanged(i++, "sInfoChange", true);
-        w.saveIfChanged(i++, "sInfoRew", true);
-        w.saveIfChanged(i++, "sThumbnail", true);
-        if (typeof w.showShift === "function")
-            w.showShift(w._("Settings saved") || "Settings saved");
-        if (typeof w.closeList === "function") w.closeList();
-        w.optionsList(w.settingsInfobar);
-    }
-    var noyes = [w._("no") || "no", w._("yes") || "yes"];
-    setListArrays(w, [
-        {
-            name:
-                w._("Infobar display timeout, s") ||
-                "Infobar display timeout, s",
-            val: w.sInfoTimeout - 3,
-            values: [3, 4, 5, 6, 7, 8, 9, 10],
-        },
-        {
-            name: w._('"Sliding" infobar') || '"Sliding" infobar',
-            val: w.sInfoSlide,
-            values: noyes,
-        },
-        {
-            name: w._("Show when switching") || "Show when switching",
-            val: w.sInfoSwitch,
-            values: noyes,
-        },
-        {
-            name:
-                w._("Show when changing program") ||
-                "Show when changing program",
-            val: w.sInfoChange,
-            values: noyes,
-        },
-        {
-            name: w._("Show when rewind") || "Show when rewind",
-            val: w.sInfoRew,
-            values: noyes,
-        },
-        {
-            name: w._("Show thumbnails") || "Show thumbnails",
-            val: w.sThumbnail,
-            values: noyes,
-        },
-        { cur: "", name: "", val: 0, values: w.nofun || [] },
-        {
-            cur: "",
-            name:
-                '<div class="btn">' +
-                (w._("Save Settings") || "Save Settings") +
-                "</div>",
-            val: 0,
-            values: save,
-        },
-    ]);
-    var capEl = document.getElementById("listCaption");
-    if (capEl) capEl.innerHTML = w._("Infobar settings") || "Infobar settings";
-    if (typeof w._setSetup === "function")
-        w._setSetup(save, function () {
-            w.optionsList(w.settingsInfobar);
-        });
+    var page = createSettingsPage(
+        w,
+        "settingsInfobar",
+        "Infobar settings",
+        true,
+        false
+    );
+    var choice = page.choice;
+    var label = page.label;
+
+    var noyes = [label("no"), label("yes")];
+    setListArrays(
+        w,
+        page.rows([
+            {
+                name: label("Infobar display timeout, s"),
+                settingId: "infoTimeout",
+                settingOffset: 3,
+                val: w.sInfoTimeout - 3,
+                values: [3, 4, 5, 6, 7, 8, 9, 10],
+            },
+            choice(
+                label('"Sliding" infobar'),
+                "infoSlide",
+                w.sInfoSlide,
+                noyes
+            ),
+            choice(
+                label("Show when switching"),
+                "infoSwitch",
+                w.sInfoSwitch,
+                noyes
+            ),
+            choice(
+                label("Show when changing program"),
+                "infoChange",
+                w.sInfoChange,
+                noyes
+            ),
+            choice(label("Show when rewind"), "infoRew", w.sInfoRew, noyes),
+            choice(label("Show thumbnails"), "thumbnail", w.sThumbnail, noyes),
+        ])
+    );
+    page.attach();
 };
 
 /**
@@ -4630,107 +4855,93 @@ window.settingsLists = function (): void {
     var w = window as any;
 
     /** Persist list settings (noSmall, pageSize, fontShift, listPos, showScroll) and re-apply. */
-    function save(): void {
-        var i = 0;
-        w.saveIfChanged(i++, "sNoSmall", true);
-        if (w.sPageSize !== w.listArray[i++].val + 10) {
-            w.sPageSize = w.listArray[i - 1].val + 10;
-            w.stbSetItem("sPageSize", w.sPageSize.toString());
-        }
-        w.saveIfChanged(i++, "sFontShift", true);
-        w.saveIfChanged(i++, "sListPos", true);
-        w.saveIfChanged(i++, "sShowScroll", true);
-        if (typeof w.setFontSize === "function") w.setFontSize();
-        if (typeof w.setListPos === "function") w.setListPos();
-        if (typeof w.setColor === "function") w.setColor();
-        if (typeof w.showShift === "function")
-            w.showShift(w._("Settings saved") || "Settings saved");
-        if (typeof w.closeList === "function") w.closeList();
-        w.optionsList(w.settingsLists);
-    }
-    var noyes = [w._("no") || "no", w._("yes") || "yes"];
-    setListArrays(w, [
-        {
-            name:
-                w._("Not reduce video when showing the list (bugfix)") ||
-                "Not reduce video when showing the list (bugfix)",
-            val: w.sNoSmall,
-            values: noyes,
-        },
-        {
-            name: w._("Number of rows in lists") || "Number of rows in lists",
-            val: w.sPageSize - 10,
-            values: [
-                10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-                26, 27, 28, 29, 30,
-            ],
-        },
-        {
-            name:
-                w._("Distance between lines in lists") ||
-                "Distance between lines in lists",
-            val: w.sFontShift,
-            values: [
-                "0",
-                1,
-                2,
-                3,
-                4,
-                5,
-                6,
-                7,
-                8,
-                9,
-                10,
-                11,
-                12,
-                13,
-                14,
-                15,
-                16,
-                17,
-                18,
-                19,
-                20,
-                21,
-                22,
-                23,
-                24,
-                25,
-                26,
-                27,
-                28,
-                29,
-                30,
-            ],
-        },
-        {
-            name: w._("List location") || "List location",
-            val: w.sListPos,
-            values: [w._("right") || "right", w._("left") || "left"],
-        },
-        {
-            name: w._("Show scrollbar in list") || "Show scrollbar in list",
-            val: w.sShowScroll,
-            values: noyes,
-        },
-        { cur: "", name: "", val: 0, values: w.nofun || [] },
-        {
-            cur: "",
-            name:
-                '<div class="btn">' +
-                (w._("Save Settings") || "Save Settings") +
-                "</div>",
-            val: 0,
-            values: save,
-        },
-    ]);
-    var capEl = document.getElementById("listCaption");
-    if (capEl) capEl.innerHTML = w._("Lists settings") || "Lists settings";
-    if (typeof w._setSetup === "function")
-        w._setSetup(save, function () {
-            w.optionsList(w.settingsLists);
-        });
+    var page = createSettingsPage(
+        w,
+        "settingsLists",
+        "Lists settings",
+        true,
+        false
+    );
+    var choice = page.choice;
+    var label = page.label;
+
+    var noyes = [label("no"), label("yes")];
+    setListArrays(
+        w,
+        page.rows([
+            choice(
+                label("Not reduce video when showing the list (bugfix)"),
+                "noSmall",
+                w.sNoSmall,
+                noyes
+            ),
+            {
+                name: label("Number of rows in lists"),
+                settingId: "pageSize",
+                settingOffset: 10,
+                val: w.sPageSize - 10,
+                values: [
+                    10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+                    25, 26, 27, 28, 29, 30,
+                ],
+            },
+            choice(
+                label("Distance between lines in lists"),
+                "fontShift",
+                w.sFontShift,
+                [
+                    "0",
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7,
+                    8,
+                    9,
+                    10,
+                    11,
+                    12,
+                    13,
+                    14,
+                    15,
+                    16,
+                    17,
+                    18,
+                    19,
+                    20,
+                    21,
+                    22,
+                    23,
+                    24,
+                    25,
+                    26,
+                    27,
+                    28,
+                    29,
+                    30,
+                ]
+            ),
+            choice(label("List location"), "listPosition", w.sListPos, [
+                label("right"),
+                label("left"),
+            ]),
+            choice(
+                label("Show scrollbar in list"),
+                "showScroll",
+                w.sShowScroll,
+                noyes
+            ),
+            choice(
+                label("Show list separators"),
+                "showListSeparators",
+                w.sShowListSeparators,
+                noyes
+            ),
+        ])
+    );
+    page.attach();
 };
 
 /**
@@ -4747,125 +4958,110 @@ window.settingsChannels = function (): void {
     var w = window as any;
 
     /** Persist channel list display settings (showNum, showPikon, showName, etc.). */
-    function save(): void {
-        var i = 0;
-        w.saveIfChanged(i++, "sShowNum");
-        w.saveIfChanged(i++, "sShowPikon");
-        w.saveIfChanged(i++, "sShowName");
-        w.saveIfChanged(i++, "sShowProgram");
-        w.saveIfChanged(i++, "sShowProgress");
-        w.saveIfChanged(i++, "sShowArchive");
-        w.saveIfChanged(i++, "sShowDescr");
-        w.saveIfChanged(i++, "sPreview");
-        if (w.sNextCountL !== w.listArray[i++].val) {
-            w.sNextCountL = w.listArray[i - 1].val;
-            w.sNextCount = w.sNextCountL ? w.sNextCountL - 1 : 0;
-            w.providerSetItem("sNextCount", (w.sNextCountL - 1).toString());
-            if (typeof w.stbSetItem === "function")
-                w.stbSetItem("sNextCount", (w.sNextCountL - 1).toString());
-        }
-        w.saveIfChanged(i++, "sFavorites", true);
-        if (typeof w.showShift === "function")
-            w.showShift(w._("Settings saved") || "Settings saved");
-        if (typeof w.closeList === "function") w.closeList();
-        w.optionsList(w.settingsChannels);
-    }
-    var noyes = [w._("no") || "no", w._("yes") || "yes"];
-    setListArrays(w, [
-        {
-            name:
-                w._("Show channel number in list") ||
-                "Show channel number in list",
-            val: w.sShowNum,
-            values: noyes,
-        },
-        {
-            name:
-                w._("Show picons in channel list") ||
-                "Show picons in channel list",
-            val: w.sShowPikon,
-            values: [w._("no") || "no", "1x1", "3x4"],
-        },
-        {
-            name:
-                w._("Show channel name in list") || "Show channel name in list",
-            val: w.sShowName,
-            values: noyes,
-        },
-        {
-            name: w._("Show program name") || "Show program name",
-            val: w.sShowProgram,
-            values: noyes,
-        },
-        {
-            name:
-                w._("Show progress in channel list") ||
-                "Show progress in channel list",
-            val: w.sShowProgress,
-            values: noyes,
-        },
-        {
-            name:
-                w._("Show archive availability in list") ||
-                "Show archive availability in list",
-            val: w.sShowArchive,
-            values: noyes,
-        },
-        {
-            name: w._("Show description") || "Show description",
-            val: w.sShowDescr,
-            values: noyes,
-        },
-        {
-            name: w._("Preview in channel list") || "Preview in channel list",
-            val: w.sPreview,
-            values: [
-                w._("no") || "no",
-                w._("always") || "always",
-                w._("on ") || "on " + (w.strENTER || "ENTER"),
-            ],
-        },
-        {
-            name:
-                w._("Number of next TV programs in channel list") ||
-                "Number of next TV programs in channel list",
-            val: w.sNextCountL,
-            values: [w._("no") || "no", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-        },
-        {
-            name:
-                w._("Channel list editing style") ||
-                "Channel list editing style",
-            val: w.sFavorites !== -1 ? w.sFavorites : w.nofun || [],
-            values:
+    var page = createSettingsPage(
+        w,
+        "settingsChannels",
+        "Channel list settings",
+        true,
+        false
+    );
+    var choice = page.choice;
+    var label = page.label;
+
+    var noyes = [label("no"), label("yes")];
+    setListArrays(
+        w,
+        page.rows([
+            choice(
+                label("Show channel number in list"),
+                "showNumber",
+                w.sShowNum,
+                noyes
+            ),
+            choice(
+                label("Show picons in channel list"),
+                "channelLogoMode",
+                w.sShowPikon,
+                [label("no"), "1x1", "3x4"]
+            ),
+            choice(
+                label("Show channel name in list"),
+                "showName",
+                w.sShowName,
+                noyes
+            ),
+            choice(
+                label("Show program name"),
+                "showProgram",
+                w.sShowProgram,
+                noyes
+            ),
+            choice(
+                label("Show progress in channel list"),
+                "showProgress",
+                w.sShowProgress,
+                noyes
+            ),
+            choice(
+                label("Show archive availability in list"),
+                "showArchive",
+                w.sShowArchive,
+                noyes
+            ),
+            choice(
+                label("EPG") + ': "' + label("Archive") + '"',
+                "epgArchiveLabel",
+                w.sEpgArchiveLabel,
+                noyes
+            ),
+            {
+                cur: label("select"),
+                name: label("EPG") + ": " + label("Text color") + " (00:00)",
+                settingId: "epgTimeColor",
+                values: epgTimeColorDialog,
+            },
+            choice(
+                label("Show description"),
+                "showDescription",
+                w.sShowDescr,
+                noyes
+            ),
+            choice(label("Preview in channel list"), "preview", w.sPreview, [
+                label("no"),
+                label("always"),
+                (w._("on ") || "on ") + (w.strENTER || "ENTER"),
+            ]),
+            choice(
+                label("Number of next TV programs in channel list"),
+                "nextCountList",
+                w.sNextCountL,
+                [label("no"), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            ),
+            choice(
+                label("Category selection") + ': "' + label("All") + '"',
+                "showAllCategory",
+                w.sShowAllCategory,
+                noyes
+            ),
+            choice(
+                label("Category selection") + ': "' + label("Favorites") + '"',
+                "showFavoritesCategory",
+                w.sShowFavoritesCategory,
+                noyes
+            ),
+            choice(
+                label("Channel list editing style"),
+                "favorites",
+                w.sFavorites !== -1 ? w.sFavorites : w.noop || [],
                 w.sFavorites !== -1
-                    ? [
-                          w._("All categories") || "All categories",
-                          w._('"Favorites"') || '"Favorites"',
-                      ]
+                    ? [label("All categories"), label('"Favorites"')]
                     : '<span style="color:gray;">' +
-                      (w._('"Favorites"') || '"Favorites"') +
-                      "</span>",
-        },
-        { cur: "", name: "", val: 0, values: w.nofun || [] },
-        {
-            cur: "",
-            name:
-                '<div class="btn">' +
-                (w._("Save Settings") || "Save Settings") +
-                "</div>",
-            val: 0,
-            values: save,
-        },
-    ]);
-    var capEl = document.getElementById("listCaption");
-    if (capEl)
-        capEl.innerHTML =
-            w._("Channel list settings") || "Channel list settings";
-    if (typeof w._setSetup === "function")
-        w._setSetup(save, function () {
-            w.optionsList(w.settingsChannels);
-        });
+                          label('"Favorites"') +
+                          "</span>"
+            ),
+        ])
+    );
+    page.attach();
 };
 
 /**
@@ -4882,51 +5078,16 @@ window.settingsButtons = function (): void {
     var w = window as any;
 
     /** Persist button mapping settings (arrow fun, rewind fun, colour buttons, seek steps). */
-    function save(): void {
-        var i = 0;
-        w.saveIfChanged(i++, "sArrowFun", true);
-        if (w.keys.RW) w.saveIfChanged(i++, "sRewFun", true);
-        if (w.keys.PREV) w.saveIfChanged(i++, "sPNFun", true);
-        w.saveIfChanged(i++, "sALfun", true);
-        w.saveIfChanged(i++, "sARfun", true);
-        w.saveIfChanged(i++, "sAUfun", true);
-        w.saveIfChanged(i++, "sADfun", true);
-        if (w.keys.RW) w.saveIfChanged(i++, "sRWfun", true);
-        if (w.keys.RW) w.saveIfChanged(i++, "sFFfun", true);
-        if (w.keys.PREV) w.saveIfChanged(i++, "sPREVfun", true);
-        if (w.keys.PREV) w.saveIfChanged(i++, "sNEXTfun", true);
-        if (!w.sNoColorKeys) {
-            w.saveIfChanged(i++, "sRfun", true);
-            w.saveIfChanged(i++, "sGfun", true);
-            w.saveIfChanged(i++, "sYfun", true);
-            w.saveIfChanged(i++, "sBfun", true);
-        }
-        w.saveIfChanged(i++, "sEfun", true);
-        w.saveIfChanged(i++, "sOkfun", true);
-        if (!w.sNoNumbersKeys) {
-            w.listArray[i].val = normalizeSeekDuration(
-                d[w.listArray[i].val],
-                15
-            );
-            w.saveIfChanged(i++, "s13dur", true);
-            w.listArray[i].val = normalizeSeekDuration(
-                d[w.listArray[i].val],
-                180
-            );
-            w.saveIfChanged(i++, "s46dur", true);
-            w.listArray[i].val = normalizeSeekDuration(
-                d[w.listArray[i].val],
-                600
-            );
-            w.saveIfChanged(i++, "s79dur", true);
-        }
-        w.saveIfChanged(i++, "sNoColorKeys", true);
-        w.saveIfChanged(i++, "sNoNumbersKeys", true);
-        if (typeof w.showShift === "function")
-            w.showShift(w._("Settings saved") || "Settings saved");
-        if (typeof w.closeList === "function") w.closeList();
-        w.optionsList(w.settingsButtons);
-    }
+    var page = createSettingsPage(
+        w,
+        "settingsButtons",
+        "Buttons settings",
+        true,
+        false
+    );
+    var choice = page.choice;
+    var label = page.label;
+
     var r = "Behavior of %1/%2 buttons in lists";
     var s = "Button %1 function when viewing";
     var n = "Rewind step by buttons %1/%2";
@@ -4934,42 +5095,37 @@ window.settingsButtons = function (): void {
     var a = ia + '">';
     var o = "</div>";
     var l = '">&nbsp;' + o;
-    var c = [
-        w._("paging") || "paging",
-        w._("volume") || "volume",
-        "dune-php",
-        "neutrino",
-    ];
+    var c = [label("paging"), label("volume"), "dune-php", "neutrino"];
     var u = [
-        w._("Records") || "Records",
-        w._("Menu") || "Menu",
-        w._("Previous") || "Previous",
-        w._("Rewind") || "Rewind",
-        w._("Info") || "Info",
-        w._("Aspect") || "Aspect",
-        w._("Audio") || "Audio",
+        label("Records"),
+        label("Menu"),
+        label("Previous"),
+        label("Rewind"),
+        label("Info"),
+        label("Aspect"),
+        label("Audio"),
         "PiP",
-        w._("Close PiP") || "Close PiP",
-        w._("Category") || "Category",
-        w._("EPG") || "EPG",
-        w._("Media") || "Media",
-        w._("Joystick") || "Joystick",
+        label("Close PiP"),
+        label("Category"),
+        label("EPG"),
+        label("Media"),
+        label("Joystick"),
         "V+",
         "V-",
         "P+",
         "P-",
-        w._("Subtitle") || "Subtitle",
-        "-1 " + (w._(" m ") || " m ").trim(),
-        "+1 " + (w._(" m ") || " m ").trim(),
-        w._("Prev") || "Prev",
-        w._("Next") || "Next",
+        label("Subtitle"),
+        "-1 " + label(" m ").trim(),
+        "+1 " + label(" m ").trim(),
+        label("Prev"),
+        label("Next"),
     ];
     var d = [
         5, 10, 15, 20, 30, 60, 120, 180, 240, 300, 600, 900, 1200, 1800, 3600,
     ];
     var p = d.map(function (e: number) {
-        return typeof w.step2text === "function"
-            ? w.step2text(e).substr(2).trim()
+        return typeof w.formatSeekOffset === "function"
+            ? w.formatSeekOffset(e).substr(2).trim()
             : e.toString();
     });
     if (typeof w.stbToggleAspectRatio !== "function") u[5] = "@@@";
@@ -4984,124 +5140,144 @@ window.settingsButtons = function (): void {
         c[1] = "@@@";
     }
     if (typeof w.stbToggleSubtitle !== "function") u[17] = "@@@";
-    var noyes = [w._("no") || "no", w._("yes") || "yes"];
-    w.listArray = [
-        {
-            name: w._(
-                r,
-                a + (w.strLEFT || "L") + o,
-                a + (w.strRIGHT || "R") + o
-            ),
-            val: w.sArrowFun,
-            values: c,
-        },
-        {
-            name: w._(r, a + (w.strRW || "RW") + o, a + (w.strFF || "FF") + o),
-            val: w.sRewFun,
-            values: [w._("paging") || "paging", "dune-php", "neutrino"],
-        },
-        {
-            name: w._(
+    var noyes = [label("no"), label("yes")];
+    function playbackArrow(
+        name: string,
+        id: string,
+        value: number,
+        volume: string
+    ) {
+        // Desktop playback owns these keys; retain saved TV mappings unchanged.
+        if (/^pc(?:2)?$/.test(w.ott_device || ""))
+            return {
+                cur: label("volume") + " (" + volume + ")",
+                name: name,
+                values: function () {},
+            };
+        return choice(name, id, value, u);
+    }
+    w.listArray = page.rows([
+        choice(
+            w._(r, a + (w.strLEFT || "L") + o, a + (w.strRIGHT || "R") + o),
+            "arrowFun",
+            w.sArrowFun,
+            c
+        ),
+        choice(
+            w._(r, a + (w.strRW || "RW") + o, a + (w.strFF || "FF") + o),
+            "rewFun",
+            w.sRewFun,
+            [label("paging"), "dune-php", "neutrino"]
+        ),
+        choice(
+            w._(
                 r,
                 a + (w.strPREV || "PREV") + o,
                 a + (w.strNEXT || "NEXT") + o
             ),
-            val: w.sPNFun,
-            values: [
-                w._("paging") || "paging",
-                "dune-php",
-                "neutrino",
-                w._("begin/end") || "begin/end",
-            ],
-        },
-        { name: w._(s, a + (w.strLEFT || "L") + o), val: w.sALfun, values: u },
-        { name: w._(s, a + (w.strRIGHT || "R") + o), val: w.sARfun, values: u },
-        { name: w._(s, a + (w.strUP || "U") + o), val: w.sAUfun, values: u },
-        { name: w._(s, a + (w.strDOWN || "D") + o), val: w.sADfun, values: u },
-        { name: w._(s, a + (w.strRW || "RW") + o), val: w.sRWfun, values: u },
-        { name: w._(s, a + (w.strFF || "FF") + o), val: w.sFFfun, values: u },
-        {
-            name: w._(s, a + (w.strPREV || "PREV") + o),
-            val: w.sPREVfun,
-            values: u,
-        },
-        {
-            name: w._(s, a + (w.strNEXT || "NEXT") + o),
-            val: w.sNEXTfun,
-            values: u,
-        },
-        { name: w._(s, ia + " red" + l), val: w.sRfun, values: u },
-        { name: w._(s, ia + " green" + l), val: w.sGfun, values: u },
-        { name: w._(s, ia + " yellow" + l), val: w.sYfun, values: u },
-        { name: w._(s, ia + " blue" + l), val: w.sBfun, values: u },
-        {
-            name: w._(s, a + (w.strRETURN || "RET") + o),
-            val: w.sEfun,
-            values: [
-                w._("Nothing") || "Nothing",
-                w._("Exit") || "Exit",
-                w._("Joystick") || "Joystick",
-                w._("Menu") || "Menu",
-                w._("Previous") || "Previous",
-            ],
-        },
-        {
-            name: w._(
+            "pnFun",
+            w.sPNFun,
+            [label("paging"), "dune-php", "neutrino", label("begin/end")]
+        ),
+        playbackArrow(
+            w._(s, a + (w.strLEFT || "L") + o),
+            "alFun",
+            w.sALfun,
+            "V−"
+        ),
+        playbackArrow(
+            w._(s, a + (w.strRIGHT || "R") + o),
+            "arFun",
+            w.sARfun,
+            "V+"
+        ),
+        choice(w._(s, a + (w.strUP || "U") + o), "auFun", w.sAUfun, u),
+        choice(w._(s, a + (w.strDOWN || "D") + o), "adFun", w.sADfun, u),
+        choice(w._(s, a + (w.strRW || "RW") + o), "rwFun", w.sRWfun, u),
+        choice(w._(s, a + (w.strFF || "FF") + o), "ffFun", w.sFFfun, u),
+        choice(w._(s, a + (w.strPREV || "PREV") + o), "prevFun", w.sPREVfun, u),
+        choice(w._(s, a + (w.strNEXT || "NEXT") + o), "nextFun", w.sNEXTfun, u),
+        choice(w._(s, ia + " red" + l), "rFun", w.sRfun, u),
+        choice(w._(s, ia + " green" + l), "gFun", w.sGfun, u),
+        choice(w._(s, ia + " yellow" + l), "yFun", w.sYfun, u),
+        choice(w._(s, ia + " blue" + l), "bFun", w.sBfun, u),
+        choice(w._(s, a + (w.strRETURN || "RET") + o), "eFun", w.sEfun, [
+            label("Nothing"),
+            label("Exit"),
+            label("Joystick"),
+            label("Menu"),
+            label("Previous"),
+        ]),
+        choice(
+            w._(
                 "Button function %1 when viewing archive",
                 a + (w.strENTER || "ENTER") + o
             ),
-            val: w.sOkfun,
-            values: [w._("EPG") || "EPG", w._("Channels") || "Channels"],
-        },
+            "okFun",
+            w.sOkfun,
+            [label("EPG"), label("Channels")]
+        ),
         {
             name: w._(n, a + 1 + o, a + 3 + o),
+            settingId: "seek13Duration",
+            settingValues: d,
             val: d.indexOf(normalizeSeekDuration(w.s13dur, 15)),
             values: p,
         },
         {
             name: w._(n, a + 4 + o, a + 6 + o),
+            settingId: "seek46Duration",
+            settingValues: d,
             val: d.indexOf(normalizeSeekDuration(w.s46dur, 180)),
             values: p,
         },
         {
             name: w._(n, a + 7 + o, a + 9 + o),
+            settingId: "seek79Duration",
+            settingValues: d,
             val: d.indexOf(normalizeSeekDuration(w.s79dur, 600)),
             values: p,
         },
-        {
-            name:
-                w._("Remote (color buttons N/A)") ||
-                "Remote (color buttons N/A)",
-            val: w.sNoColorKeys,
-            values: noyes,
-        },
-        {
-            name:
-                w._("Remote (number buttons N/A)") ||
-                "Remote (number buttons N/A)",
-            val: w.sNoNumbersKeys,
-            values: noyes,
-        },
-        { cur: "", name: "", val: 0, values: w.nofun || [] },
-        {
-            cur: "",
-            name: a + (w._("Save Settings") || "Save Settings") + o,
-            val: 0,
-            values: save,
-        },
-    ];
-    if (w.sNoNumbersKeys) w.listArray.splice(17, 3);
-    if (w.sNoColorKeys) w.listArray.splice(11, 4);
-    if (!w.keys.PREV) w.listArray.splice(9, 2);
-    if (!w.keys.RW) w.listArray.splice(7, 2);
-    if (!w.keys.PREV) w.listArray.splice(2, 1);
-    if (!w.keys.RW) w.listArray.splice(1, 1);
-    var capEl = document.getElementById("listCaption");
-    if (capEl) capEl.innerHTML = w._("Buttons settings") || "Buttons settings";
-    if (typeof w._setSetup === "function")
-        w._setSetup(save, function () {
-            w.optionsList(w.settingsButtons);
-        });
+        choice(
+            label("Remote (color buttons N/A)"),
+            "noColorKeys",
+            w.sNoColorKeys,
+            noyes
+        ),
+        choice(
+            label("Remote (number buttons N/A)"),
+            "noNumbersKeys",
+            w.sNoNumbersKeys,
+            noyes
+        ),
+    ]);
+    setListArrays(
+        w,
+        w.listArray.filter(function (row: any): boolean {
+            var id = row.settingId;
+            if (
+                w.sNoNumbersKeys &&
+                ["seek13Duration", "seek46Duration", "seek79Duration"].indexOf(
+                    id
+                ) !== -1
+            )
+                return false;
+            if (
+                w.sNoColorKeys &&
+                ["rFun", "gFun", "yFun", "bFun"].indexOf(id) !== -1
+            )
+                return false;
+            if (
+                !w.keys.PREV &&
+                ["prevFun", "nextFun", "pnFun"].indexOf(id) !== -1
+            )
+                return false;
+            if (!w.keys.RW && ["rwFun", "ffFun", "rewFun"].indexOf(id) !== -1)
+                return false;
+            return true;
+        })
+    );
+    page.attach();
 };
 
 /**
@@ -5117,201 +5293,48 @@ window.settingsMenu = function (): void {
     var w = window as any;
 
     /** Build the sHideMenus array from toggled list items and persist it. */
-    function save(): void {
-        w.sHideMenus = [];
-        for (var i = 0; i < w.popupActions.indexOf(w.noProvParam); i++) {
-            if (w.listArray[i].val) w.sHideMenus.push(w.popupActions[i].name);
-        }
-        if (typeof w.stbSetItem === "function")
-            w.stbSetItem("sHideMenus", w.sHideMenus.join(","));
-        pullSettingsFromWindow();
-        if (typeof w.showShift === "function")
-            w.showShift(w._("Settings saved") || "Settings saved");
-        w.optionsList(w.settingsMenu);
-    }
-    var noyes = [w._("yes") || "yes", w._("no") || "no"];
+    var page = createSettingsPage(
+        w,
+        "settingsMenu",
+        "Select menu items",
+        false,
+        false
+    );
+    var label = page.label;
+
+    var noyes = [label("yes"), label("no")];
     w.listArray = [];
-    for (var i = 0; i < w.popupActions.indexOf(w.noProvParam); i++) {
+    for (
+        var i = 0;
+        i < w.popupActions.indexOf(w.toggleProviderSettingsVisibility);
+        i++
+    ) {
         w.listArray.push({
             name: w._(w.popupArray[i]),
+            optionId: popupActionId(w.popupActions[i]),
+            settingId: "hideMenus",
             val:
-                (w.sHideMenus || []).indexOf(w.popupActions[i].name) === -1
+                (w.sHideMenus || []).indexOf(
+                    popupActionId(w.popupActions[i])
+                ) === -1
                     ? 0
                     : 1,
             values: noyes,
         });
     }
-    w.listArray.push({ cur: "", name: "", val: 0, values: w.nofun || [] });
+    w.listArray.push({ cur: "", name: "", val: 0, values: w.noop || [] });
     w.listArray.push({
         cur: "",
-        name:
-            '<div class="btn">' +
-            (w._("Save Settings") || "Save Settings") +
-            "</div>",
+        name: '<div class="btn">' + label("Save Settings") + "</div>",
         val: 0,
-        values: save,
+        values: page.save,
     });
-    var capEl = document.getElementById("listCaption");
-    if (capEl)
-        capEl.innerHTML = w._("Select menu items") || "Select menu items";
-    if (typeof w._setSetup === "function")
-        w._setSetup(save, function () {
-            w.optionsList(w.settingsMenu);
-        });
+    page.attach();
 };
 
-/**
- * Export settings UI handler — serialises settings + channel arrays
- * to JSON envelope v1. Native shells show a copyable backup; browsers download it.
- *
- * Side effects: Creates a Blob download; no storage mutation.
- */
-window.exportSettingsUI = function (): void {
-    var w = window as any;
-    if (typeof w.exportSettings !== "function") return;
-    var jsonStr = w.exportSettings();
-    if (
-        typeof w.__TAURI__ !== "undefined" ||
-        typeof w.Capacitor !== "undefined"
-    ) {
-        // These native shells do not provide a Blob download destination.
-        // Keep the JSON available even when clipboard permission is denied.
-        w.saveCPD();
-        var previousHandler = w.aboutKeyHandler;
-        var caption = document.getElementById("listCaption");
-        var detail = document.getElementById("listDetail");
-        var footer = document.getElementById("listPodval");
-        if (caption) caption.textContent = w._("Export settings");
-        if (detail)
-            detail.textContent =
-                "Copy the JSON to keep a backup. Use Import settings to restore it.";
-        if (footer)
-            footer.innerHTML =
-                w.btnDiv(w.keys.RETURN, w.strRETURN, "Close") +
-                w.btnDiv(w.keys.ENTER, w.strENTER, "Copy JSON");
-        $("#listAbout")
-            .show()
-            .html(
-                '<textarea id="settingsExportText" readonly aria-label="Settings JSON" style="box-sizing:border-box;width:100%;height:100%;resize:none;white-space:pre;overflow:auto;background:#17171c;color:inherit;font:inherit;user-select:text;-webkit-user-select:text;"></textarea>'
-            );
-        var output = document.getElementById(
-            "settingsExportText"
-        ) as HTMLTextAreaElement;
-        output.value = jsonStr;
-        var backupOpen = true;
-        var selectBackup = function (): void {
-            output.focus();
-            output.select();
-        };
-        var copyBackup = function (): void {
-            function manualCopy(): void {
-                if (!backupOpen) return;
-                selectBackup();
-                if (typeof w.showShift === "function")
-                    w.showShift(
-                        "Copy the selected JSON with your device's copy command"
-                    );
-            }
-            try {
-                if (
-                    navigator.clipboard &&
-                    typeof navigator.clipboard.writeText === "function"
-                ) {
-                    navigator.clipboard.writeText(jsonStr).then(function () {
-                        if (!backupOpen) return;
-                        if (typeof w.showShift === "function")
-                            w.showShift("Settings copied");
-                    }, manualCopy);
-                    return;
-                }
-            } catch (_error) {}
-            manualCopy();
-        };
-        var closeBackup = function (): void {
-            backupOpen = false;
-            $("#listAbout").hide().text("");
-            w.aboutKeyHandler = previousHandler;
-            w.restoreCPD();
-        };
-        w.aboutKeyHandler = function (key: number): boolean {
-            if (key === w.keys.RETURN || key === w.keys.EXIT) {
-                closeBackup();
-                return true;
-            }
-            if (key === w.keys.ENTER) {
-                copyBackup();
-                return true;
-            }
-            return false;
-        };
-        output.addEventListener("keydown", function (event: KeyboardEvent) {
-            if (event.key === "Escape" || event.keyCode === 27) {
-                event.preventDefault();
-                event.stopPropagation();
-                closeBackup();
-            } else if (event.key === "Enter" || event.keyCode === 13) {
-                event.preventDefault();
-                event.stopPropagation();
-                copyBackup();
-            }
-        });
-        selectBackup();
-        return;
-    }
-    var blob = new Blob([jsonStr], { type: "application/json" });
-    var a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "ottplay-settings-v1.json";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(a.href);
-    if (typeof w.showShift === "function") {
-        w.showShift("Settings download requested");
-    }
-};
-
-/** Open the shared text editor and finish teardown before applying a saved value. */
-function editSettingsText(
-    caption: string,
-    value: string,
-    onSave: (value: string) => void,
-    onClose?: () => void
-): void {
-    var w = window as any;
-    if (typeof w.showEditKey2 !== "function") {
-        var result = prompt(caption + ":", value);
-        if (onClose) onClose();
-        if (result !== null) onSave(result);
-        return;
-    }
-    var restore = w.restoreCPD;
-    var previousSetEdit = w.setEdit;
-    var savedValue: string | undefined;
-    w.editCaption = caption;
-    w.editvar = value;
-    w.setEdit = function (): void {
-        savedValue = String(w.editvar);
-    };
-    w.restoreCPD = function (): void {
-        w.restoreCPD = restore;
-        w.setEdit = previousSetEdit;
-        restore();
-        if (onClose) onClose();
-        // Import opens a confirmation dialog: do not let editor teardown close it.
-        if (savedValue !== undefined) onSave(savedValue);
-    };
-    w.showEditKey2();
-}
-
-/** Read pasted settings JSON, then use the existing validated import/confirmation flow. */
-window.importSettingsUI = function (): void {
-    var w = window as any;
-    if (typeof w.importSettings !== "function") return;
-    editSettingsText("Paste settings JSON", "", function (value) {
-        if (value.trim()) w.importSettings(value.trim());
-    });
-};
+// Legacy device/provider API; implementation belongs to the settings module.
+window.exportSettingsUI = exportSettingsUI;
+window.importSettingsUI = importSettingsUI;
 
 /**
  * Show the "Manage settings" screen.
@@ -5327,6 +5350,9 @@ window.importSettingsUI = function (): void {
  */
 window.settingsManage = function (): void {
     var w = window as any;
+    function label(key: string): string {
+        return w._(key) || key;
+    }
     /**
      * Prompt the user to confirm, then clear all stb storage items and
      * restart the player.
@@ -5337,6 +5363,14 @@ window.settingsManage = function (): void {
         if (typeof w.confirmBox === "function") {
             w.confirmBox("Clear all settings?", function () {
                 try {
+                    if (
+                        w.__ottClassicPlayback &&
+                        typeof w.__ottClassicPlayback.suspendPersistence ===
+                            "function"
+                    )
+                        w.__ottClassicPlayback.suspendPersistence();
+                    if (w.__ottClassicGuide)
+                        w.__ottClassicGuide.invalidate(false);
                     if (typeof w.stbClearAllItems === "function")
                         w.stbClearAllItems();
                 } catch (e) {
@@ -5346,39 +5380,38 @@ window.settingsManage = function (): void {
             });
         }
     }
+    var gap = { action: w.noop || function () {}, name: "" };
     w.listArray = [
         {
             action: w.cloudSendSettings,
-            name: w._("Save settings") || "Save settings",
+            name: label("Save settings"),
         },
         {
             action: w.cloudLoadSettings,
-            name: w._("Load settings") || "Load settings",
+            name: label("Load settings"),
         },
-        { action: w.nofun || function () {}, name: "" },
+        gap,
         {
             action: w.exportSettingsUI,
-            name: w._("Export settings") || "Export settings",
+            name: label("Export settings"),
         },
         {
             action: w.importSettingsUI,
-            name: w._("Import settings") || "Import settings",
+            name: label("Import settings"),
         },
-        { action: w.nofun || function () {}, name: "" },
+        gap,
         {
             action: clearSettings,
-            name: w._("Clear settings") || "Clear settings",
+            name: label("Clear settings"),
         },
-        { action: w.nofun || function () {}, name: "" },
+        gap,
         {
             action: w.edit_dealer,
-            name: w._("Enter Provider Code") || "Enter Provider Code",
+            name: label("Enter Provider Code"),
         },
         {
             action: w.edit_dealer_remote,
-            name:
-                w._("Enter Provider Code on PC or Phone") ||
-                "Enter Provider Code on PC or Phone",
+            name: label("Enter Provider Code on PC or Phone"),
         },
         {
             action: function () {
@@ -5396,12 +5429,12 @@ window.settingsManage = function (): void {
                     } catch (_e) {}
                     if (typeof (window as any).infoBox === "function") {
                         (window as any).infoBox(
-                            "Debug enabled. Restart to apply."
+                            _("Debug enabled. Restart to apply.")
                         );
                     }
                 }
             },
-            name: "Debug HUD",
+            name: label("Stats for nerds"),
         },
     ];
     if (typeof w.stbClearAllItems !== "function") w.listArray.splice(6, 1);
@@ -5419,14 +5452,36 @@ window.settingsManage = function (): void {
     if (!isPlayDistribution() && typeof w.loadOpt === "function")
         w.listArray.splice(0, 0, {
             action: w.loadOpt,
-            name:
-                w._("Load settings from storage") ||
-                "Load settings from storage",
+            name: label("Load settings from storage"),
         });
     if (typeof w.saveOpt === "function")
         w.listArray.splice(0, 0, {
             action: w.saveOpt,
-            name: w._("Save settings to storage") || "Save settings to storage",
+            name: label("Save settings to storage"),
+        });
+    var sourceAccess = accessMediaPlugin();
+    if (sourceAccess)
+        w.listArray.push({
+            action: function () {
+                sourceAccess.manage({
+                    labels: {
+                        busy: _("Another source sign-in is already open"),
+                        cancelled: _("Source sign-in was cancelled"),
+                        close: _("Close"),
+                        empty: _(
+                            "Sign-in opens when you load a protected playlist."
+                        ),
+                        invalid: _("Invalid protected source configuration"),
+                        login: _("Sign in to the protected source again"),
+                        ok: _("Ok"),
+                        signIn: _("Sign in: %1"),
+                        signOut: _("Sign out of all sources"),
+                        title: _("Source access"),
+                        unavailable: _("Protected source is unavailable"),
+                    },
+                });
+            },
+            name: w._("Source access"),
         });
     w.selIndex = 0;
     w.getListItem = function (item: any, _idx: number) {
@@ -5455,12 +5510,20 @@ window.settingsManage = function (): void {
         return false;
     };
     var capEl = document.getElementById("listCaption");
-    if (capEl) capEl.innerHTML = w._("Manage settings") || "Manage settings";
-    var podEl = document.getElementById("listPodval");
-    if (podEl) podEl.innerHTML = w.btnDiv(w.keys.RETURN, w.strRETURN, "Close");
+    if (capEl) capEl.innerHTML = label("Manage settings");
+    var footerElement = document.getElementById("listPodval");
+    if (footerElement)
+        footerElement.innerHTML = w.renderButtonHint(
+            w.keys.RETURN,
+            w.strRETURN,
+            "Close"
+        );
     if (typeof jQuery !== "undefined") jQuery("#listPopUp").hide();
     w.listDataArray = w.listArray;
     if (typeof w.showPage === "function") w.showPage();
+    var owner =
+        w.__ottClassicScreenPort && w.__ottClassicScreenPort.listOwner();
+    if (owner) owner.model.localOnlyInput = true;
 };
 
 // Cloud-based send/load settings (from original stbPlayer.js)
@@ -5501,21 +5564,27 @@ window.previewChId = function (chId: number): void {
     clearTimeout(w.previewTimer);
     if (
         typeof w.ifParentalAccessChId === "function" &&
-        w.ifParentalAccessChId(chId, function () {
-            w.previewChId(chId);
-        })
+        w.ifParentalAccessChId(
+            chId,
+            w.__ottParental.guard(chId, function () {
+                w.previewChId(chId);
+            })
+        )
     )
         return;
-    w.previewTimer = setTimeout(function () {
-        if (w.sStopPlay && typeof w.stbStop === "function") w.stbStop();
-        w.previewChan = { c: 0, ch_id: chId, i: 0 };
-        if (typeof w.stbPlay === "function")
-            w.stbPlay(
-                typeof w.getChannelUrl === "function"
-                    ? w.getChannelUrl(chId)
-                    : null
-            );
-    }, 500);
+    w.previewTimer = setTimeout(
+        w.__ottParental.guard(chId, function () {
+            if (w.sStopPlay && typeof w.stbStop === "function") w.stbStop();
+            w.previewChan = { c: 0, ch_id: chId, i: 0 };
+            if (typeof w.stbPlay === "function")
+                w.stbPlay(
+                    typeof w.getChannelUrl === "function"
+                        ? w.getChannelUrl(chId)
+                        : null
+                );
+        }),
+        500
+    );
 };
 
 /**
@@ -5525,18 +5594,29 @@ window.previewChId = function (chId: number): void {
  *
  * Side effects: Mutates cats[favorites] or cats[selectedCategory];
  * calls saveChannelsCats(), showShift(); DOM mutations to listCaption,
- * listPodval; saves/restores CPD.
+ * listFooter; saves/restores CPD.
  *
  * Edge case: Returns early if sFavorites and !listCatIndex.
  */
 window.addChannel2bucket = function (): void {
     var w = window as any;
+    // Owned search supplies an explicit return; historical callers keep zero arity.
+    var resume = typeof arguments[0] === "function" ? arguments[0] : null;
     var idx = w.selIndex;
     var chId = w.listArray[idx];
     if (w.sFavorites) {
+        if (
+            typeof w.setGlobalChannelFavorite === "function" &&
+            w.setGlobalChannelFavorite(chId, true) !== false
+        )
+            return;
         if (!w.listCatIndex) return;
         addToFavorites(chId);
-        if (typeof w.saveChannelsCats === "function") w.saveChannelsCats();
+        if (
+            typeof w.saveChannelsCats !== "function" ||
+            w.saveChannelsCats() !== true
+        )
+            return;
         if (typeof w.showShift === "function")
             w.showShift(
                 (w._("Channel ") || "Channel ") +
@@ -5546,63 +5626,150 @@ window.addChannel2bucket = function (): void {
                     (w._(" added to favorites") || " added to favorites")
             );
     } else {
-        if (typeof w.saveCPD === "function") w.saveCPD();
+        var context = resume && w.__ottChannels.capture(w.listCatIndex);
+        if (resume && !context) return;
+        var picker: any = resume && w.__ottClassicScreenPort.listOwner();
+        var handler: any = null;
+        var groupIds =
+            resume &&
+            w.catsArray.slice(1).map(function (_label: string, index: number) {
+                return w.__ottChannels.group(index + 1);
+            });
+        var admitted = function (): boolean {
+            return (
+                !resume ||
+                !!(
+                    context.active() &&
+                    picker &&
+                    picker.foreground() &&
+                    (!handler || w.listKeyHandlerFn === handler)
+                )
+            );
+        };
+        // Retain the serialized panel across replacement of its list owner.
+        if (typeof w.saveListPanelState === "function") w.saveListPanelState();
+        var panels = w.__ottClassicScreenPort;
+        var savedPanel = panels.savedPanel();
+        if (!admitted()) return;
         var savedIdx = w.selIndex;
         var savedList = w.listArray;
+        var savedData = w.listDataArray;
         var savedGetListItem = w.getListItem;
         var savedDetailListAction = w.detailListAction;
         var savedListKeyHandler = w.listKeyHandlerFn;
+        var favoriteSource = w.__ottSourceIdentity?.current?.(w);
+        var favoriteChannels = w.channels;
+        var favoriteChannel = favoriteChannels && favoriteChannels[chId];
+        var addPickedFavorite = function (): void {
+            if (
+                favoriteSource !== w.__ottSourceIdentity?.current?.(w) ||
+                favoriteChannels !== w.channels ||
+                favoriteChannel !== w.channels?.[chId]
+            )
+                return;
+            if (
+                typeof w.setGlobalChannelFavorite !== "function" ||
+                w.setGlobalChannelFavorite(chId, true) === false
+            )
+                w.showShift?.(w._("Favorites") + ": " + w._("Unavailable"));
+        };
         var popupVisible =
             typeof $ !== "undefined" && $("#listPopUp").is(":visible");
+        if (!admitted()) return;
         w.selIndex = 0;
         w.listArray = w.catsArray.slice(1);
+        w.listDataArray = w.listArray;
         w.getListItem = function (item: any, _idx: number): string {
-            return "&nbsp;&nbsp;" + item;
+            return "&nbsp;&nbsp;" + metadataText(item);
         };
         w.detailListAction = function (): void {};
-        w.listKeyHandlerFn = function (e: number): boolean {
+        w.listKeyHandlerFn = handler = function (e: number): boolean {
+            if (!admitted()) return true;
+            var pickedFavorite = false;
             switch (e) {
                 case w.keys.ENTER:
-                    w.cats[w.listArray[w.selIndex]].push(chId);
+                    var groupId = resume
+                        ? groupIds[w.selIndex]
+                        : w.__ottChannels.group(
+                              w.catsArray.indexOf(w.listArray[w.selIndex])
+                          );
+                    if (
+                        resume &&
+                        (!context.position(chId) ||
+                            w.__ottChannels.index(groupId) < 0)
+                    )
+                        return true;
+                    if (groupId === "system:favorites") {
+                        pickedFavorite = true;
+                        break;
+                    }
+                    w.__ottChannels.change("member", {
+                        action: "add",
+                        channelId: chId,
+                        groupId: groupId,
+                    });
+                    if (!admitted()) return true;
                     if (typeof w.saveChannelsCats === "function")
                         w.saveChannelsCats();
-                    if (typeof w.showShift === "function")
-                        w.showShift(
+                    if (!admitted()) return true;
+                    if (typeof w.showShift === "function") {
+                        var message =
                             (w._("Channel ") || "Channel ") +
-                                (w.channels && w.channels[chId]
-                                    ? w.channels[chId].channel_name
-                                    : "") +
-                                (w._(" added to category ") ||
-                                    " added to category ") +
-                                w.listArray[w.selIndex]
-                        );
+                            (w.channels && w.channels[chId]
+                                ? w.channels[chId].channel_name
+                                : "") +
+                            (w._(" added to category ") ||
+                                " added to category ") +
+                            w.listArray[w.selIndex];
+                        if (!admitted()) return true;
+                        w.showShift(message);
+                    }
                     break;
                 case w.keys.RETURN:
                     break;
                 default:
                     return false;
             }
-            if (typeof w.restoreCPD === "function") w.restoreCPD();
-            w.selIndex = savedIdx;
-            w.listArray = savedList;
+            if (!admitted()) return true;
             w.getListItem = savedGetListItem;
             w.detailListAction = savedDetailListAction;
-            w.listKeyHandlerFn = savedListKeyHandler;
-            if (typeof w.showPage === "function") w.showPage();
-            if (popupVisible && typeof $ !== "undefined")
-                $("#listPopUp").show();
+            if (resume) {
+                resume(admitted);
+            } else {
+                panels.savePanel(savedPanel);
+                if (typeof w.restoreListPanelState === "function")
+                    w.restoreListPanelState();
+                w.selIndex = savedIdx;
+                w.listArray = savedList;
+                w.listDataArray = savedData;
+                w.listKeyHandlerFn = savedListKeyHandler;
+                if (typeof w.showPage === "function") w.showPage();
+                if (popupVisible && typeof $ !== "undefined")
+                    $("#listPopUp").show();
+            }
+            if (pickedFavorite) addPickedFavorite();
             return true;
         };
+        var caption =
+            w._("Select category to add channel") ||
+            "Select category to add channel";
+        if (!admitted()) return;
         var captionEl = document.getElementById("listCaption");
-        if (captionEl)
-            captionEl.innerHTML =
-                w._("Select category to add channel") ||
-                "Select category to add channel";
-        var podvalEl = document.getElementById("listPodval");
-        if (podvalEl)
-            podvalEl.innerHTML = w.btnDiv(w.keys.RETURN, w.strRETURN, "Close");
+        if (captionEl) captionEl.innerHTML = caption;
+        var footerElement = document.getElementById("listPodval");
+        if (footerElement) {
+            var footer = w.renderButtonHint(
+                w.keys.RETURN,
+                w.strRETURN,
+                "Close"
+            );
+            if (!admitted()) return;
+            footerElement.innerHTML = footer;
+        }
         if (typeof $ !== "undefined") $("#listPopUp").hide();
+        if (!admitted()) return;
         if (typeof w.showPage === "function") w.showPage();
+        if (resume) picker = w.__ottClassicScreenPort.listOwner();
     }
 };
 
@@ -5617,18 +5784,13 @@ window.addChannel2bucket = function (): void {
 window.parentChannel = function (): void {
     var w = window as any;
     if (!w.sPSchannels || w.parentPIN === "*") return;
-    if (!w.parentAccess) {
-        if (typeof w.enterPinAndSetAccess === "function")
-            w.enterPinAndSetAccess(w.parentChannel);
-        return;
-    }
     var chId = w.listArray[w.selIndex];
-    var pos = w.parentalArray.indexOf(chId);
-    if (pos === -1) w.parentalArray.push(chId);
-    else w.parentalArray.splice(pos, 1);
-    if (typeof w.providerSetItem === "function")
-        w.providerSetItem("parentalArray", JSON.stringify(w.parentalArray));
-    if (typeof w.showPage === "function") w.showPage();
+    var apply = w.__ottParental.guard(chId, function () {
+        var pos = w.parentalArray.indexOf(chId);
+        w.__ottChannels.change("lock", chId, pos === -1);
+        if (typeof w.showPage === "function") w.showPage();
+    });
+    if (!w.__ottParental.require("channels", apply)) apply();
 };
 window.stbToggleZoom = stbToggleZoom;
 window.stbCSS = stbCSS;
@@ -5638,6 +5800,12 @@ window.stbExit = stbExit;
 // Tauri Mode B: real app exit (window.close() does not quit Tauri).
 if (typeof window.__TAURI__ !== "undefined") {
     window.stbExit = function (): void {
+        if (window.__ottRemoteInputActive) return;
+        try {
+            body_onUnload();
+        } catch (_) {
+            // Optional persistence must not prevent an explicit app exit.
+        }
         tauriInvoke<any>("exit_app", {}).catch((e: any) =>
             console.warn("[Tauri] exit_app failed:", e)
         );
@@ -5647,6 +5815,12 @@ if (typeof window.__TAURI__ !== "undefined") {
 // Stop both the decoder and native media session before finishing the Activity.
 if (typeof (window as any).Capacitor !== "undefined") {
     window.stbExit = function (): void {
+        if (window.__ottRemoteInputActive) return;
+        try {
+            body_onUnload();
+        } catch (_) {
+            // An explicit exit must still finish if persistence is unavailable.
+        }
         if (typeof window.stbStop === "function") window.stbStop();
         const Cap = (window as any).Capacitor;
         const plugins = Cap && Cap.Plugins ? Cap.Plugins : null;
@@ -5684,8 +5858,44 @@ if (typeof (window as any).Capacitor !== "undefined") {
         })();
     };
 }
+installRemoteLifecycle(window, {
+    mobileMedia: MobileNativeMedia,
+    prepare: function (): void {
+        try {
+            body_onUnload();
+        } finally {
+            if (typeof window.stbStop === "function") window.stbStop();
+        }
+    },
+});
 window.setPlayer = setPlayer;
 window.stbGetItem = stbGetItem;
+installStandby(window, stbGetItem, stbSetItem);
+if (window.__TAURI__ || window.__TAURI_INTERNALS__) {
+    window.__ottNativeStandby = function (standby: boolean) {
+        return tauriInvoke("set_background_standby", { standby: standby });
+    };
+    window.__ottStandby.native(window.__ottNativeStandby, function () {
+        return tauriInvoke("background_standby_status", {});
+    });
+} else if (window.Capacitor && window.Capacitor.isNativePlatform?.()) {
+    var nativeBackground = resolveNativePlugin<any>(
+        "NativeBackground",
+        function () {
+            return {};
+        }
+    );
+    window.__ottNativeStandby = function (standby: boolean) {
+        if (!nativeBackground.setStandby)
+            return Promise.reject(new Error("Native standby unavailable"));
+        return nativeBackground.setStandby({ standby: standby });
+    };
+    window.__ottStandby.native(window.__ottNativeStandby, function () {
+        return nativeBackground.status();
+    });
+}
+(window as any).stbGetPersistedItem = stbGetPersistedItem;
+(window as any).stbGetNotificationSetting = stbGetNotificationSetting;
 window.stbSetItem = stbSetItem;
 window.stbDelItem = stbDelItem;
 window.stbClearAllItems = stbClearAllItems;
@@ -5704,15 +5914,15 @@ window.body_onUnload = body_onUnload;
 window.playArchive = playArchive;
 window.fileArchive = fileArchive;
 window.shiftArchive = shiftArchive;
-window.shiftArchiveSelect = shiftArchiveSelect;
-window.timeShift = timeShift;
+window.showPlaybackSeekDialog = showPlaybackSeekDialog;
+window.replayFromLiveOffset = replayFromLiveOffset;
 window.checkMedia = checkMedia;
 window.setCurrent = setCurrent;
-window.setCurProg = setCurProg;
-window.getCurProgData = getCurProgData;
-window.doGetCurProg = doGetCurProg;
-window.arrayGetCurProg = arrayGetCurProg;
-window.getEPGchanelCached = getEPGchanelCached;
+window.publishChannelProgrammeRows = publishChannelProgrammeRows;
+window.observeCurrentProgramme = observeCurrentProgramme;
+
+(window as any).fetchChannelGuide = fetchChannelGuide;
+window.getChannelEpgCached = getChannelEpgCached;
 window.nextChannel = nextChannel;
 window.prevChannel = prevChannel;
 window.handleNumberInput = handleNumberInput;
@@ -5729,104 +5939,95 @@ window.deleteFavoritesList = deleteFavoritesList;
 window.listFavoritesLists = listFavoritesLists;
 window.epgList = epgList;
 window.epgListAlpha = epgListAlpha;
-window.epgShow_miniproc = epgShow_miniproc;
+window.loadEpgListData = loadEpgListData;
+(window as any).renderGuideView = renderGuideView;
+(window as any).renderCategoryRecordings = renderCategoryRecordings;
+(window as any).publishGuideReminders = publishGuideReminders;
 window.epgKeyHandler = epgKeyHandler;
-window.epgPodval = epgPodval;
+window.renderEpgFooter = renderEpgFooter;
 window.detailEPG = detailEPG;
 window.setEpgTimer = setEpgTimer;
 window.itemEPG = itemEPG;
 window.epgArray = epgArray;
 window.listEpgArray = listEpgArray;
 window.epg_ch_id = epg_ch_id;
-window.epglisted = epglisted;
+window.epgListMode = epgListMode;
 window.epgreturn = epgreturn;
 window.channelsList = channelsList;
 window.bucketsList = bucketsList;
 window.recordsList = recordsList;
 window.selectEpg = selectEpg;
-window.infoProgramm = infoProgramm;
+window.showProgramInfo = showProgramInfo;
 window.updateArchiveInfo = updateArchiveInfo;
 window.initBackgroundIntervals = initBackgroundIntervals;
-window.btnDiv = btnDiv;
+window.renderButtonHint = renderButtonHint;
 window.setPipPosition = setPipPosition;
-window.pullSettingsFromWindow = pullSettingsFromWindow;
 window.getPipPosition = setPipPosition;
 
-// Tauri Mode B: native always-on-top PiP window (CSS fallback on invoke failure).
+// Native PiP is a decoder port; the backend retains the only play/stop entrypoints.
 if (typeof window.__TAURI__ !== "undefined") {
     (function () {
-        const origPlay = window.stbPlayPip;
-        const origStop = window.stbStopPip;
-        const origSetPos = window.setPipPosition;
-        // Native play waits for video to start. Stop/new play must reach Rust
-        // during buffering, where request IDs reject stale IPC and callbacks.
-        let pipSession = Date.now() * 1000;
-        function invokePip<T>(
-            command: string,
-            args: Record<string, unknown>
-        ): Promise<T> {
-            try {
-                return Promise.resolve(tauriInvoke<T>(command, args));
-            } catch (error) {
-                return Promise.reject(error);
-            }
+        function bounds(): void {
+            var w = window as any;
+            tauriInvoke<any>("set_pip_bounds", {
+                position: Number(w.sPipPos) || 0,
+                size: Number(w.sPipSize) || 0,
+            }).catch(function (error: any) {
+                console.warn("[Tauri] PiP bounds failed:", error);
+            });
         }
-        window.stbPlayPip = function (url: string): void {
-            const session = ++pipSession;
-            if (typeof origStop === "function") origStop();
-            let absoluteUrl = url;
-            try {
-                absoluteUrl = new URL(url, window.location.href).href;
-            } catch (_error) {
-                // Keep the shared player's handling for nonstandard provider URLs.
-            }
-            const fallback = (error: unknown): void => {
-                if (session !== pipSession) return;
-                console.warn("[Tauri] play_pip failed, CSS fallback:", error);
-                if (typeof origPlay === "function") origPlay(url);
-            };
-            invokePip<{ ok?: boolean; unsupported?: boolean }>("play_pip", {
-                engine:
-                    (window as any).ottplayDemoActive === true &&
-                    /\.mp4(?:[?#]|$)/i.test(absoluteUrl)
-                        ? 0
-                        : typeof playerMode === "number"
-                          ? playerMode
-                          : 0,
-                loop: (window as any).ottplayDemoActive === true,
-                requestId: session,
-                url: absoluteUrl,
-            }).then((res) => {
-                if (session !== pipSession) return;
-                if (res && (res.ok === false || res.unsupported)) {
-                    fallback(res);
-                    return;
-                }
-                const el = document.getElementById("videopip");
-                if (el) (el as HTMLElement).style.display = "none";
-                // The window exists and is playing now; earlier bounds requests
-                // may have arrived while its webview was still being created.
-                window.setPipPosition();
-            }, fallback);
-        };
-        window.stbStopPip = function (): void {
-            const session = ++pipSession;
-            if (typeof origStop === "function") origStop();
-            invokePip("stop_pip", { requestId: session }).catch(
-                (error: unknown) =>
-                    console.warn("[Tauri] stop_pip failed:", error)
-            );
-        };
-        window.setPipPosition = function (): void {
-            if (typeof origSetPos === "function") origSetPos();
-            const w = window as any;
-            const position = Number(w.sPipPos) || 0;
-            const size = Number(w.sPipSize) || 0;
-            invokePip("set_pip_bounds", { position, size }).catch((e: any) =>
-                console.warn("[Tauri] set_pip_bounds failed:", e)
-            );
-        };
-        window.getPipPosition = window.setPipPosition;
+        (window as any).__ottCoreTransport.configure({
+            pip: (window as any).__ottNativePip.create({
+                error: function (error: any) {
+                    console.warn("[Tauri] PiP failed:", error);
+                },
+                invoke: function (action: string, args: any) {
+                    return tauriInvoke<any>(
+                        action === "play" ? "play_pip" : "stop_pip",
+                        args
+                    );
+                },
+                ready: function () {
+                    var el = document.getElementById("videopip");
+                    if (el) el.style.display = "none";
+                    bounds();
+                },
+                request: function (url: string, id: number) {
+                    var absoluteUrl = url;
+                    try {
+                        absoluteUrl = new URL(url, window.location.href).href;
+                    } catch (_) {}
+                    var demo = (window as any).ottplayDemoActive === true;
+                    return {
+                        bufferSeconds:
+                            Number(
+                                (window as any).bufSize ||
+                                    (window as any).sBufSize
+                            ) || 0,
+                        engine:
+                            demo && /\.mp4(?:[?#]|$)/i.test(absoluteUrl)
+                                ? 0
+                                : typeof playerMode === "number"
+                                  ? playerMode
+                                  : 0,
+                        labels: {
+                            loading: _("Loading..."),
+                            playback: _("Stream could not be played"),
+                            runtime: _(
+                                "Compatibility runtime could not load. Reopen the player to retry."
+                            ),
+                            startup: _("Player could not start"),
+                        },
+                        loop: demo,
+                        requestId: id,
+                        url: absoluteUrl,
+                    };
+                },
+                seed: Date.now() * 1000,
+                serial: false,
+            }),
+            pipBounds: bounds,
+        });
     })();
 }
 window.setSleepTimeout = setSleepTimeout;
@@ -5887,10 +6088,10 @@ if (typeof window !== "undefined" && !(window as any).__ottListResizeBound) {
 
 window.setFontSize = setFontSize;
 window.setTimezone = setTimezone;
-window.saveCPD = saveCPD;
-window.restoreCPD = restoreCPD;
+window.saveListPanelState = saveListPanelState;
+window.restoreListPanelState = restoreListPanelState;
 window.getMacAddress = getMacAddress;
-// client_feedb and PostFeedback from helpers.ts already global
+// sendClientFeedback and queueFeedbackPost from helpers.ts already global
 window.ottpStorage = storage;
 window.lzstring = {
     compress: (window as any).compress,
@@ -5907,7 +6108,6 @@ window.lzstring = {
     decompressFromUTF16: (window as any).decompressFromUTF16,
 };
 window.channels = channels;
-(window as any).chanels = channels;
 window.cats = cats;
 window.catsArray = catsArray;
 window.curList = curList;
@@ -5928,7 +6128,7 @@ window.listDataArray = listDataArray;
 window.listSelectionIndex = listSelectionIndex;
 window.popupActions = popupActions;
 window.popupList = popupList;
-window.noProvParam = noProvParam;
+window.toggleProviderSettingsVisibility = toggleProviderSettingsVisibility;
 window.popupArray = popupArray;
 window.popupDetail = popupDetail;
 window.pipIndex = pipIndex;
@@ -5937,14 +6137,22 @@ window.previewChan = previewChan;
 window.playerModeNames = playerModeNames;
 window.setPlayerMode = setPlayerMode;
 window.stbIsStandby = stbIsStandby;
+window.stbSetStandby = stbSetStandby;
 window.bufferSizes = bufferSizes;
 window.colorDialog = colorDialog;
 window.selColorDialog = selColorDialog;
 window.backColorDialog = backColorDialog;
 window.optionsList = optionsList;
+(window as any).__ottModernActions = createModernActions(window, {
+    providers: showProviderSelection,
+    providersAvailable: function () {
+        return findOptionIndex(showProviderSelection) >= 0;
+    },
+    settings: optionsList,
+});
 window.restart = restart;
-window.step2text = step2text;
-window.nofun = nofun;
+window.formatSeekOffset = formatSeekOffset;
+window.noop = noop;
 window.toggleAspectRatio = toggleAspectRatio;
 window.toggleZoom = toggleZoom;
 window.toggleAudioTrack = toggleAudioTrack;
@@ -5965,7 +6173,7 @@ window.exitPortal = exitPortal;
  * --------------------------------------------------------------------------- */
 /**
  * Display the "About" / plugin info screen.
- * Shows player version, install ID, HTTPS support status, OTT host, and
+ * Shows player version, HTTPS support status, OTT host, and
  * device info (via stbInfo).
  *
  * Side effects: Saves CPD; writes to #listAbout; calls stbInfo() if
@@ -5973,33 +6181,67 @@ window.exitPortal = exitPortal;
  */
 function pluginInfo(): void {
     var v = (window as any).version || "<br/>Version: " + PLAYER_VERSION;
+    v = v.replace(
+        /(^|<br\s*\/?>)Version: /g,
+        function (_match: string, prefix: string) {
+            return prefix + _("Version") + ": ";
+        }
+    );
     var host = (window as any).host || "-";
-    var __iid = (window as any).__iid || "-";
-    var canHttps = (window as any).client_can_https ? "Yes" : "No";
+    var canHttps = _((window as any).client_can_https ? "Yes" : "No");
     var html =
         _("Player info:") +
         "<br/>" +
         v +
         "<br/>" +
-        "<br/>Install ID: " +
-        __iid +
-        "<br/>" +
-        "HTTPS support: " +
+        _("HTTPS support") +
+        ": " +
         canHttps +
         "<br/>" +
-        "OTT / APP host: " +
+        _("OTT / APP host") +
+        ": " +
         host +
         " / " +
         window.location.host +
         "<br/><br/>" +
         _("Device info:") +
         "<br/>";
-    (window as any).saveCPD();
+    (window as any).saveListPanelState();
     $("#listAbout").show().html(html);
     if (typeof (window as any).stbInfo === "function")
         (window as any).stbInfo();
     (window as any).aboutKeyHandler = function () {
         return false;
+    };
+}
+
+/** Readable with a remote or pointer; attribution remains available offline. */
+function interfaceCredits(): void {
+    var w = window as any;
+    w.saveListPanelState();
+    $("#listCaption").text(_("Interface credits"));
+    $("#listAbout").html($("#interfaceCreditsSource").html()).show();
+    $("#listAbout .credits-title").text(_("Interface credits"));
+    $("#listAbout .credits-navigation").text(
+        _("Use Up / Down to scroll. Back to close.")
+    );
+    $("#listAbout .credits-language").text(
+        _("Original text: %1", _("English"))
+    );
+    $("#listAbout .credits-history").text(
+        _("Full history, sources and license terms")
+    );
+    $("#listPodval").html(renderButtonHint(keys.RETURN, strRETURN, "Close"));
+    w.aboutKeyHandler = function (key: number): boolean {
+        if (key === w.keys.RETURN || key === w.keys.EXIT) {
+            $("#listAbout").hide().empty();
+            w.restoreListPanelState();
+            w.aboutKeyHandler = null;
+        } else if (key === w.keys.UP || key === w.keys.DOWN) {
+            var content = $("#listAbout .interface-credits")[0];
+            if (content) content.scrollTop += key === w.keys.UP ? -80 : 80;
+        }
+        return true;
     };
 }
 
@@ -6009,14 +6251,15 @@ function privacyPolicy(onClose?: () => void): void {
     var previousHandler = w.aboutKeyHandler;
     var closed = false;
     var panel = $("#listAbout");
-    if (typeof w.saveCPD === "function") w.saveCPD();
+    if (typeof w.saveListPanelState === "function") w.saveListPanelState();
     panel.empty().show();
     var close = function (): void {
         if (closed) return;
         closed = true;
         panel.hide().empty();
         w.aboutKeyHandler = previousHandler;
-        if (typeof w.restoreCPD === "function") w.restoreCPD();
+        if (typeof w.restoreListPanelState === "function")
+            w.restoreListPanelState();
         if (typeof onClose === "function") onClose();
     };
     $("<button type='button'>")
@@ -6026,7 +6269,11 @@ function privacyPolicy(onClose?: () => void): void {
             close();
         })
         .appendTo(panel);
+    $("<p>")
+        .text(_("Original text: %1", _("English")))
+        .appendTo(panel);
     var content = $("<pre>")
+        .attr("lang", "en")
         .css({
             fontFamily: "inherit",
             fontSize: "0.75em",
@@ -6059,7 +6306,10 @@ function privacyPolicy(onClose?: () => void): void {
     ).fail(function () {
         if (!closed)
             content.text(
-                "Privacy policy unavailable. Contact: alvit.work@gmail.com"
+                _(
+                    "Privacy policy unavailable. Contact: %1",
+                    "alvit.work@gmail.com"
+                )
             );
     });
 }
@@ -6151,7 +6401,7 @@ function buttonsInfo(): void {
         (strRed
             ? "<br/>" + e + strRed + t + _("Show EPG and archive for channel")
             : "");
-    (window as any).saveCPD();
+    (window as any).saveListPanelState();
     $("#listAbout")
         .html('<div id="_prd">' + html + "</div>")
         .show();
@@ -6162,7 +6412,7 @@ function buttonsInfo(): void {
             e === (window as any).keys.RETURN ||
             e === (window as any).keys.EXIT
         ) {
-            (window as any).restoreCPD();
+            (window as any).restoreListPanelState();
             $("#listAbout").hide().text("");
             clearTimeout((window as any).detailTimer);
         }
@@ -6177,20 +6427,65 @@ function toggleDebugHudInfo(): void {
     ) {
         (window as any).__ottDebug.toggleHud();
     } else {
-        (window as any).infoBox(_("Debug HUD is not available"));
+        (window as any).infoBox(_("Stats for nerds is not available"));
     }
 }
 
+function editBackupStreams(): void {
+    if ((window as any).__ottStreamPolicy)
+        (window as any).__ottStreamPolicy.edit(editSettingsText);
+}
+function audioVideoTest(): void {
+    var test = (window as any).__ottAvTest;
+    if (!test) return;
+    showSelectBox(
+        0,
+        [_("Play"), _("Stop")],
+        function (selected: number) {
+            if (selected === 0 && !test.start())
+                showShift(_("Stream could not be played"));
+            else if (selected === 1) test.stop();
+        },
+        -1
+    );
+}
 var infoArr: any[] = [
+    { action: audioVideoTest, name: "Audio" },
+    { action: editBackupStreams, name: "Backup streams" },
     { action: buttonsInfo, name: "Description of remote control buttons" },
-    { action: nofun },
+    { action: noop },
     { action: pluginInfo, desc: "Player and device info", name: "About" },
     {
+        action: interfaceCredits,
+        name: "Interface credits",
+    },
+    {
         action: toggleDebugHudInfo,
-        desc: "Toggle on-screen debug HUD",
-        name: "Debug HUD",
+        desc: "Toggle on-screen playback stats",
+        name: "Stats for nerds",
     },
 ];
+if (
+    (window as any).Capacitor ||
+    (window as any).__TAURI__ ||
+    (window as any).__OTTPLAY_HOSTED__
+) {
+    infoArr.push({
+        action: function () {
+            (window as any).__ottGuideBindings.open();
+        },
+        desc: "Edit",
+        name: "EPG",
+    });
+}
+if ((window as any).__OTTPLAY_HOSTED__) {
+    infoArr.push({
+        action: function () {
+            (window as any).__ottHostedEpg.showDiagnostics();
+        },
+        name: "EPG diagnostics",
+    });
+}
 if (isPlayDistribution()) {
     infoArr.push({
         action: function () {
@@ -6205,14 +6500,23 @@ window.pluginInfo = pluginInfo;
 window.buttonsInfo = buttonsInfo;
 window.toggleDebugHudInfo = toggleDebugHudInfo;
 window.infoList = infoList;
+// Resolve the initial host actions now that callable ports are published.
+var resolvedMenu = (window as any).__ottMenuRegistry.defaults(window as any);
+popupActions.splice.apply(
+    popupActions,
+    [0, popupActions.length].concat(resolvedMenu.actions) as any
+);
+
 window.isListVisible = isListVisible;
-window.isEditMode = isEditMode;
-window.isSelectBox = isSelectBox;
-window.editCaption = editCaption;
 window.editValue = editValue;
 window.curColor = curColor;
 window.curColorB = curColorB;
 window.bodyColor = bodyColor;
+(window as any).__ottInterfaceColors = {
+    parse: parseInterfaceColorConfig,
+    resolve: interfaceColorPreview,
+    serialize: serializeInterfaceColors,
+};
 window.epgCache = epg;
 window.medHistory = medHistory;
 window.medFavorites = medFavorites;
@@ -6248,9 +6552,9 @@ window.strNEXT = strNEXT;
 window.strSubt = strSubt;
 window.strNew = strNew;
 // @legacy-bridge: TMDb.prepare + TMDb.search called by src/ui/index.js (concatenated
-// into dist/stbPlayer.js). Provider scripts may extend TMDb with their own .search().
+// into dist/player.js). Provider scripts may extend TMDb with their own .search().
 window.TMDb = TMDb;
-// NOTE: __cv/__av are set by index.html (lines 144-145) BEFORE dist/stbPlayer.js
+// NOTE: __cv/__av are set by index.html (lines 144-145) BEFORE dist/player.js
 // loads. Provider scripts (src/provider/index.ts) read them as bare globals. Do
 // not re-assign here — the HTML-injected values win.
 window.version = "<br/>Version: " + PLAYER_VERSION;
@@ -6285,15 +6589,328 @@ window.showPopup = showPopup;
         return { httpEnabled: enabled, port: 0, running: enabled };
     },
     function (enabled: boolean, code: string): void {
-        var w = window as any;
-        w.sLocalHttpEnabled = settings.localHttpEnabled = enabled ? 1 : 0;
-        w.sLocalHttpDeviceCode = settings.localHttpDeviceCode = code;
-        // Write disabled first, so interrupted writes cannot grant consent.
-        stbSetItem("sLocalHttpEnabled", "0");
-        stbSetItem("sLocalHttpDeviceCode", code);
-        if (enabled) stbSetItem("sLocalHttpEnabled", "1");
+        // Consent is revoked durably before credentials can be changed.
+        if (
+            !saveSettings({ localHttpEnabled: 0 }) ||
+            !saveSettings({
+                localHttpDeviceCode: code,
+                localHttpEnabled: enabled ? 1 : 0,
+            })
+        )
+            throw new Error("HTTP remote settings could not be saved");
     }
 );
+
+(window as any).__ottKiosk = createKiosk(window);
+bindKioskScreen(window);
+// Only an embedded instance (server-injected bootstrap) installs this listener.
+installEmbedBridge(window);
+// The panel pushes connection settings once, after `ready`. They land in this
+// instance's own settings namespace, so two panels on one origin stay separate.
+(window as any).__ottApplyEmbedConfiguration = function (config: any): void {
+    var server = (window as any).__ottCommandServer;
+    if (!server || typeof server.configure !== "function")
+        throw new Error("Command server is not ready");
+    server.configure(
+        {
+            address: config.url,
+            enabled: !!config.token,
+            token: config.token,
+        },
+        true
+    );
+    if (server.status().state === "error")
+        throw new Error(server.status().message || "Connection rejected");
+};
+var remoteInspection = installRemoteInspection(window);
+
+// Runtime authority follows the actual connection, even when saved preferences cannot be updated.
+var remoteControlConnection: {
+    address: string;
+    enabled: boolean;
+    token: string;
+} = {
+    address: "",
+    enabled: false,
+    token: "",
+};
+function remoteControlConfig(): {
+    address: string;
+    enabled: boolean;
+    token: string;
+} {
+    return {
+        address: remoteControlConnection.address,
+        enabled: remoteControlConnection.enabled,
+        token: remoteControlConnection.token,
+    };
+}
+
+var runtimeDiagnostics = resolveNativePlugin<any>(
+    "RuntimeDiagnostics",
+    function () {
+        return {
+            snapshot: function () {
+                return Promise.reject(new Error("unavailable"));
+            },
+        };
+    }
+);
+captureNativeMemoryHint(window, function () {
+    return runtimeDiagnostics.snapshot();
+});
+(window as any).__ottRuntimeDebug = installRuntimeDebug(window, {
+    getConfig: remoteControlConfig,
+    native: function () {
+        return typeof window.__TAURI__ !== "undefined"
+            ? tauriInvoke("runtime_diagnostics", {})
+            : runtimeDiagnostics.snapshot();
+    },
+    runtime: function () {
+        return remotePlayerInfo(window).runtime;
+    },
+});
+
+// Outbound server credentials are entered on this installation, never generated by a listener.
+(window as any).__ottCommandServer = createCommandServer(
+    window,
+    createCommandServerTransport(
+        window,
+        typeof window.__TAURI__ !== "undefined"
+            ? function (request: any): Promise<any> {
+                  return tauriInvoke("proxy_http", request);
+              }
+            : (window as any).Capacitor &&
+                (!(window as any).Capacitor.isNativePlatform ||
+                    (window as any).Capacitor.isNativePlatform())
+              ? function (request: any): Promise<any> {
+                    return StalkerPortal.httpRequest(request);
+                }
+              : undefined,
+        typeof window.__TAURI__ === "undefined" &&
+            (window as any).Capacitor &&
+            (!(window as any).Capacitor.isNativePlatform ||
+                (window as any).Capacitor.isNativePlatform()) &&
+            typeof StalkerPortal.cancelHttpRequest === "function"
+            ? function (requestId: string): void {
+                  StalkerPortal.cancelHttpRequest!({
+                      requestId: requestId,
+                  }).catch(function () {});
+              }
+            : undefined
+    ),
+    function (config: any, save = true): void {
+        remoteControlConnection = {
+            address: config.address,
+            enabled: false,
+            token: config.token,
+        };
+        try {
+            if (
+                save &&
+                (!saveSettings({ commandServerEnabled: 0 }) ||
+                    !saveSettings({
+                        commandServerAddress: config.address,
+                        commandServerEnabled: config.enabled ? 1 : 0,
+                        commandServerToken: config.token,
+                    }))
+            )
+                throw new Error("Command server settings could not be saved");
+            remoteControlConnection.enabled = config.enabled === true;
+        } finally {
+            // A failed first write may leave enabled saved preferences; runtime authority still stays off.
+            if ((window as any).__ottRemoteDiagnostics)
+                (window as any).__ottRemoteDiagnostics.configurationChanged(
+                    remoteControlConfig()
+                );
+            if ((window as any).__ottRemoteScreenshot)
+                (window as any).__ottRemoteScreenshot.configurationChanged();
+            if ((window as any).__ottRuntimeDebug)
+                (window as any).__ottRuntimeDebug.configurationChanged();
+        }
+    },
+    handleCommand,
+    function (request, done, afterReply) {
+        // This callback is reached only from a live authenticated server delivery.
+        return remoteInspection.execute(
+            request,
+            done,
+            afterReply,
+            function (item, reply, defer) {
+                if (item.action === "kiosk") {
+                    (window as any).__ottKiosk.request(item.params, reply);
+                    return;
+                }
+                return executeRemoteRequest(item, reply, defer);
+            }
+        );
+    },
+    remoteInspection.accept,
+    function () {
+        return readPlayerState(window, remotePlayerInfo(window));
+    }
+);
+
+(window as any).__ottRemoteLifecyclePorts = {
+    applyLanguageMetadata: applyLanguageMetadata,
+    detectLanguage: function () {
+        var detect = (window as any).__ottDetectLanguage;
+        return typeof detect === "function" ? detect() : "_eng";
+    },
+    languageNames: languageNames,
+    loadLanguage: loadInterfaceLanguage,
+    normalizeAddress: normalizeCommandServerAddress,
+    storage: storage,
+    validDeviceToken: validDeviceToken,
+    validSwopClientId: validSwopClientId,
+};
+
+installRemoteScreenshot(window, {
+    getConfig: function () {
+        return remoteControlConfig();
+    },
+    mobile: resolveNativePlugin<any>("RemoteScreenshot", function () {
+        return {
+            capabilities: function () {
+                return Promise.resolve({ source: null, supported: false });
+            },
+            capture: function () {
+                return Promise.reject(new Error("Screenshots unavailable"));
+            },
+        };
+    }),
+    onStatus: function (status: any): void {
+        var badge = document.getElementById("remoteScreenshotIndicator");
+        if (!status.enabled && !status.pending) {
+            var controller = (window as any).__ottCommandServer;
+            if (controller && controller.discardScreenshots)
+                controller.discardScreenshots();
+            if (badge && badge.parentNode) badge.parentNode.removeChild(badge);
+            return;
+        }
+        if (!status.browserSelectionSupported) {
+            if (badge && badge.parentNode) badge.parentNode.removeChild(badge);
+            return;
+        }
+        if (!badge) {
+            badge = document.createElement("button");
+            badge.id = "remoteScreenshotIndicator";
+            badge.style.cssText =
+                "position:fixed;right:8px;bottom:8px;z-index:99999;" +
+                "background:#532900;color:white;border:1px solid white;padding:6px;";
+            badge.onclick = function (event) {
+                event.preventDefault();
+                event.stopPropagation();
+                (window as any).__ottRemoteScreenshot.stop();
+            };
+            (document.body || document.documentElement).appendChild(badge);
+        }
+        badge.textContent = (window as any)._("Stop browser sharing");
+    },
+});
+
+function initRemoteDiagnostics(): void {
+    (window as any).__ottRemoteDiagnostics = installDiagnosticsController(
+        window,
+        {
+            getConfig: function () {
+                return remoteControlConfig();
+            },
+            onStatus: function (status: any): void {
+                var badge = document.getElementById(
+                    "remoteDiagnosticsIndicator"
+                );
+                if (!status.sessionId) {
+                    if (badge && badge.parentNode)
+                        badge.parentNode.removeChild(badge);
+                    return;
+                }
+                if (!badge) {
+                    badge = document.createElement("button");
+                    badge.id = "remoteDiagnosticsIndicator";
+                    badge.style.cssText =
+                        "position:fixed;right:8px;top:8px;z-index:99999;max-width:70%;" +
+                        "background:#532900;color:white;border:1px solid white;padding:6px;";
+                    badge.onclick = function (event) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        (window as any).__ottRemoteDiagnostics.stopSession();
+                    };
+                    (document.body || document.documentElement).appendChild(
+                        badge
+                    );
+                }
+                badge.textContent =
+                    (window as any)._("Remote diagnostics") +
+                    ": " +
+                    (window as any)._(status.message) +
+                    " · " +
+                    (window as any)._("Stop current capture");
+            },
+            runtimeLabel:
+                (typeof window.__TAURI__ !== "undefined"
+                    ? "tauri"
+                    : (window as any).Capacitor
+                      ? "capacitor"
+                      : (window as any).ott_device === "lg/webos"
+                        ? "webos"
+                        : "browser") +
+                "." +
+                (/^[A-Za-z0-9_.-]{1,24}$/.test(PLAYER_VERSION)
+                    ? PLAYER_VERSION
+                    : "development"),
+            send: createCommandServerTransport(
+                window,
+                typeof window.__TAURI__ !== "undefined"
+                    ? function (request: any): Promise<any> {
+                          return tauriInvoke("proxy_http", request);
+                      }
+                    : (window as any).Capacitor &&
+                        (!(window as any).Capacitor.isNativePlatform ||
+                            (window as any).Capacitor.isNativePlatform())
+                      ? function (request: any): Promise<any> {
+                            return StalkerPortal.httpRequest(request);
+                        }
+                      : undefined
+            ),
+        }
+    );
+}
+
+(window as any).__ottControlDiscovery = createControlDiscovery(
+    window,
+    createCommandServerTransport(
+        window,
+        typeof window.__TAURI__ !== "undefined"
+            ? function (request: any): Promise<any> {
+                  return tauriInvoke("proxy_http", request);
+              }
+            : undefined
+    ),
+    function () {
+        return {
+            address: settings.commandServerAddress,
+            enabled: settings.commandServerEnabled === 1,
+            generation: (window as any).__ottCommandServer.status().generation,
+            token: settings.commandServerToken,
+        };
+    },
+    function (config: any) {
+        (window as any).__ottCommandServer.configure(config);
+        if (!(window as any).__ottCommandServer.status().enabled)
+            throw new Error("Approved command server could not be configured");
+    },
+    function () {
+        return String((window as any).deviceUUID || "");
+    },
+    typeof window.__TAURI__ !== "undefined"
+        ? function (): Promise<any> {
+              return tauriInvoke("discover_control_servers", {});
+          }
+        : undefined
+);
+(window as any).__OTT_CONTROL_DISCOVERY_VERSION__ = 1;
+(window as any).__OTT_CONTROL_TRANSPORT_CLIENT_VERSION__ = 1;
 
 // Tauri Mode B: poll the native command queue (queue_poll invoke) instead of
 // the local_proxy.py GET endpoint. Mirrors the STB poll cadence (~10s) so
@@ -6427,225 +7044,160 @@ if (
     }
 }
 
-/* ---------------------------------------------------------------------------
- * Sync PlayerSettings → window.* for settings submenu compatibility
- * --------------------------------------------------------------------------- */
-/**
- * Synchronise the typed PlayerSettings object onto window.* globals.
- * This is required because the settings submenu system (stbOptions,
- * settingsInterface, etc.) reads/writes values from window.* properties
- * rather than the typed settings object.
- *
- * @param s - The current PlayerSettings instance.
- *
- * Side effects: Assigns ~50 window properties (sNoSmall, sStopPlay,
- * sPipSize, sFont, sArrowFun, … and many others).
- */
-function applySettingsToWindow(s: PlayerSettings): void {
-    window.sNoSmall = s.noSmall;
-    window.sStopPlay = s.stopPlay;
-    window.sPipSize = s.pipSize;
-    window.sPipPos = s.pipPosition;
-    window.sPageSize = s.pageSize;
-    window.sFontShift = s.fontShift;
-    window.sFont = s.fontSize;
-    window.sArrowFun = s.arrowFun;
-    window.sRewFun = s.rewFun;
-    window.sPNFun = s.pnFun;
-    window.sRfun = s.rFun;
-    window.sGfun = s.gFun;
-    window.sYfun = s.yFun;
-    window.sBfun = s.bFun;
-    window.sALfun = s.alFun;
-    window.sARfun = s.arFun;
-    window.sAUfun = s.auFun;
-    window.sADfun = s.adFun;
-    window.sRWfun = s.rwFun;
-    window.sFFfun = s.ffFun;
-    window.sPREVfun = s.prevFun;
-    window.sNEXTfun = s.nextFun;
-    window.sEfun = s.eFun;
-    window.sOkfun = s.okFun;
-    window.s13dur = s.seek13Duration;
-    window.s46dur = s.seek46Duration;
-    window.s79dur = s.seek79Duration;
-    window.sNoColorKeys = s.noColorKeys;
-    window.sNoNumbersKeys = s.noNumbersKeys;
-    window.sTimezone = s.timezone;
-    window.sSleepTimeout = s.sleepTimeout;
-    window.sVolumeStep = s.volumeStep;
-    window.sInfoTimeout = s.infoTimeout;
-    window.sInfoSlide = s.infoSlide;
-    window.sInfoSwitch = s.infoSwitch;
-    window.sInfoChange = s.infoChange;
-    window.sInfoRew = s.infoRew;
-    window.sThumbnail = s.thumbnail;
-    window.sOsdOpacity = s.osdOpacity;
-    window.sListPos = s.listPosition;
-    window.sEditor = s.editor;
-    // Channel list display flags are provider-scoped (OTT: loadChannels via
-    // providerGetNum). Do not clobber window.sShow* / sPreview / sNextCount*
-    // here with unprefixed loadSettings defaults — that made listFlag ignore
-    // toggles saved through providerSetItem. loadChannels mirrors them after
-    // the playlist loads; Lists settings still owns sShowScroll below.
-    window.sShowScroll = s.showScroll;
-    window.sHideMenus = s.hideMenus.slice();
-    window.sFavorites = s.favorites;
-    window.sPermanentTime = s.permanentTime;
-    window.s10resum = s.res10Resume;
-    window.sPrevCount = s.prevCount;
-    window.sMedCount = s.medCount;
-    window.sPSchannels = s.psChannels;
-    window.sPSoptions = s.psOptions;
-    window.sPSprovs = s.psProvs;
-    window.sHDMIsupport = s.hdmiSupport;
-    window.sAutorun = s.autorun;
-    window.sPlayers = s.players;
-    window.sBufSize = s.bufSize;
-    window.sGrapI = s.grapI;
-    window.parentPIN = s.parentPin;
-    window.sSHLcolSel = s.highlightColorSel;
-    window.sSHLcolor = s.highlightColor;
-    window.sSHLcolorB = s.highlightColorB;
-    window.sLocalCmdUrl = s.localCmdUrl;
-    window.sLocalHttpEnabled = s.localHttpEnabled;
-    window.sLocalHttpDeviceCode = s.localHttpDeviceCode;
-    window.sSwopBaseUrl = s.swopBaseUrl;
-}
-
-/**
- * Reverse of applySettingsToWindow: after Menu→Settings saveIfChanged writes
- * window.s*, pull those values into the typed `settings` object so apply
- * helpers (setFontSize / setPipPosBuf / …) do not keep load-time defaults.
- */
-function pullSettingsFromWindow(): void {
-    var w = window as any;
-    var s = settings;
-    if (w.sLocalHttpEnabled !== undefined)
-        s.localHttpEnabled = Number(w.sLocalHttpEnabled) === 1 ? 1 : 0;
-    if (typeof w.sLocalHttpDeviceCode === "string")
-        s.localHttpDeviceCode = w.sLocalHttpDeviceCode;
-    function num(v: any, fallback: number): number {
-        var n = typeof v === "number" ? v : parseInt(v, 10);
-        return isNaN(n) ? fallback : n;
-    }
-    if (w.sArrowFun !== undefined) s.arrowFun = num(w.sArrowFun, s.arrowFun);
-    if (w.sRewFun !== undefined) s.rewFun = num(w.sRewFun, s.rewFun);
-    if (w.sPNFun !== undefined) s.pnFun = num(w.sPNFun, s.pnFun);
-    if (w.sRfun !== undefined) s.rFun = num(w.sRfun, s.rFun);
-    if (w.sGfun !== undefined) s.gFun = num(w.sGfun, s.gFun);
-    if (w.sYfun !== undefined) s.yFun = num(w.sYfun, s.yFun);
-    if (w.sBfun !== undefined) s.bFun = num(w.sBfun, s.bFun);
-    if (w.sALfun !== undefined) s.alFun = num(w.sALfun, s.alFun);
-    if (w.sARfun !== undefined) s.arFun = num(w.sARfun, s.arFun);
-    if (w.sAUfun !== undefined) s.auFun = num(w.sAUfun, s.auFun);
-    if (w.sADfun !== undefined) s.adFun = num(w.sADfun, s.adFun);
-    if (w.sRWfun !== undefined) s.rwFun = num(w.sRWfun, s.rwFun);
-    if (w.sFFfun !== undefined) s.ffFun = num(w.sFFfun, s.ffFun);
-    if (w.sPREVfun !== undefined) s.prevFun = num(w.sPREVfun, s.prevFun);
-    if (w.sNEXTfun !== undefined) s.nextFun = num(w.sNEXTfun, s.nextFun);
-    if (w.sEfun !== undefined) s.eFun = num(w.sEfun, s.eFun);
-    if (w.sOkfun !== undefined) s.okFun = num(w.sOkfun, s.okFun);
-    if (w.s13dur !== undefined)
-        s.seek13Duration = num(w.s13dur, s.seek13Duration);
-    if (w.s46dur !== undefined)
-        s.seek46Duration = num(w.s46dur, s.seek46Duration);
-    if (w.s79dur !== undefined)
-        s.seek79Duration = num(w.s79dur, s.seek79Duration);
-    if (w.sNoColorKeys !== undefined)
-        s.noColorKeys = num(w.sNoColorKeys, s.noColorKeys);
-    if (w.sNoNumbersKeys !== undefined)
-        s.noNumbersKeys = num(w.sNoNumbersKeys, s.noNumbersKeys);
-    if (w.sPSchannels !== undefined)
-        s.psChannels = num(w.sPSchannels, s.psChannels);
-    if (w.sPSoptions !== undefined)
-        s.psOptions = num(w.sPSoptions, s.psOptions);
-    if (w.sPSprovs !== undefined) s.psProvs = num(w.sPSprovs, s.psProvs);
-    if (w.sHDMIsupport !== undefined)
-        s.hdmiSupport = num(w.sHDMIsupport, s.hdmiSupport);
-    if (typeof w.parentPIN === "string") s.parentPin = w.parentPIN;
-    if (typeof w.sLocalCmdUrl === "string") s.localCmdUrl = w.sLocalCmdUrl;
-    if (typeof w.sSwopBaseUrl === "string") s.swopBaseUrl = w.sSwopBaseUrl;
-    if (Array.isArray(w.sHideMenus)) s.hideMenus = w.sHideMenus.slice();
-    if (w.sNoSmall !== undefined) s.noSmall = num(w.sNoSmall, s.noSmall);
-    if (w.sStopPlay !== undefined) s.stopPlay = num(w.sStopPlay, s.stopPlay);
-    if (w.sPipSize !== undefined) s.pipSize = num(w.sPipSize, s.pipSize);
-    if (w.sPipPos !== undefined) s.pipPosition = num(w.sPipPos, s.pipPosition);
-    if (w.sPageSize !== undefined) s.pageSize = num(w.sPageSize, s.pageSize);
-    if (w.sFontShift !== undefined)
-        s.fontShift = num(w.sFontShift, s.fontShift);
-    if (w.sFont !== undefined) s.fontSize = num(w.sFont, s.fontSize);
-    if (w.sTimezone !== undefined) s.timezone = num(w.sTimezone, s.timezone);
-    if (w.sSleepTimeout !== undefined)
-        s.sleepTimeout = num(w.sSleepTimeout, s.sleepTimeout);
-    if (w.sVolumeStep !== undefined)
-        s.volumeStep = num(w.sVolumeStep, s.volumeStep);
-    if (w.sInfoTimeout !== undefined)
-        s.infoTimeout = num(w.sInfoTimeout, s.infoTimeout);
-    if (w.sOsdOpacity !== undefined)
-        s.osdOpacity = num(w.sOsdOpacity, s.osdOpacity);
-    if (w.sListPos !== undefined)
-        s.listPosition = num(w.sListPos, s.listPosition);
-    if (w.sEditor !== undefined) s.editor = num(w.sEditor, s.editor);
-    if (w.sPermanentTime !== undefined)
-        s.permanentTime = num(w.sPermanentTime, s.permanentTime);
-    if (w.sGrapI !== undefined) s.grapI = num(w.sGrapI, s.grapI);
-    if (w.s10resum !== undefined)
-        s.res10Resume = num(w.s10resum, s.res10Resume);
-    if (w.sPrevCount !== undefined)
-        s.prevCount = num(w.sPrevCount, s.prevCount);
-    if (w.sMedCount !== undefined) s.medCount = num(w.sMedCount, s.medCount);
-    if (w.sPlayers !== undefined) s.players = num(w.sPlayers, s.players);
-    if (w.sBufSize !== undefined) s.bufSize = num(w.sBufSize, s.bufSize);
-    if (w.sAutorun !== undefined) s.autorun = num(w.sAutorun, s.autorun);
-    if (typeof w.sSHLcolor === "string") s.highlightColor = w.sSHLcolor;
-    if (typeof w.sSHLcolSel === "string") s.highlightColorSel = w.sSHLcolSel;
-    if (typeof w.sSHLcolorB === "string") s.highlightColorB = w.sSHLcolorB;
-    if (w.sShowNum !== undefined) s.showNumber = num(w.sShowNum, s.showNumber);
-    if (w.sShowPikon !== undefined)
-        s.showPicon = num(w.sShowPikon, s.showPicon);
-    if (w.sShowName !== undefined) s.showName = num(w.sShowName, s.showName);
-    if (w.sShowProgress !== undefined)
-        s.showProgress = num(w.sShowProgress, s.showProgress);
-    if (w.sShowArchive !== undefined)
-        s.showArchive = num(w.sShowArchive, s.showArchive);
-    if (w.sShowScroll !== undefined)
-        s.showScroll = num(w.sShowScroll, s.showScroll);
-    if (w.sShowDescr !== undefined)
-        s.showDescription = num(w.sShowDescr, s.showDescription);
-    if (w.sShowProgram !== undefined)
-        s.showProgram = num(w.sShowProgram, s.showProgram);
-    if (w.sPreview !== undefined) s.preview = num(w.sPreview, s.preview);
-    if (w.sNextCount !== undefined)
-        s.nextCount = num(w.sNextCount, s.nextCount);
-    if (w.sNextCountL !== undefined)
-        s.nextCountList = num(w.sNextCountL, s.nextCountList);
-    if (w.sFavorites !== undefined)
-        s.favorites = num(w.sFavorites, s.favorites);
-    if (w.sInfoSlide !== undefined)
-        s.infoSlide = num(w.sInfoSlide, s.infoSlide);
-    if (w.sInfoSwitch !== undefined)
-        s.infoSwitch = num(w.sInfoSwitch, s.infoSwitch);
-    if (w.sInfoChange !== undefined)
-        s.infoChange = num(w.sInfoChange, s.infoChange);
-    if (w.sInfoRew !== undefined) s.infoRew = num(w.sInfoRew, s.infoRew);
-    if (w.sThumbnail !== undefined)
-        s.thumbnail = num(w.sThumbnail, s.thumbnail);
-    if (w.sNoSmall !== undefined) s.noSmall = num(w.sNoSmall, s.noSmall);
-}
-
 /**
  * Show the "Remote control" settings screen.
- * Displays the device UUID (read-only) and the local command URL setting.
- * Provides info about push command capabilities.
+ * Configure outbound command polling and local remote-control options.
+ * Saving a complete server connection starts polling immediately.
  *
  * Side effects: Writes to #listAbout; sets listKeyHandlerFn for ENTER/RETURN.
  */
 window.settingsCommands = function (): void {
     var w = window as any;
+    var commandServer = w.__ottCommandServer;
+    var discovery = w.__ottControlDiscovery;
+    var diagnostics = w.__ottRemoteDiagnostics;
+    var screenshots = w.__ottRemoteScreenshot;
+    function refreshScreenshots(): void {
+        if (!screenshots || closed) return;
+        var view = screenshots.status();
+        var label = document.getElementById("remoteScreenshotStatus");
+        if (label)
+            label.textContent =
+                view.state === "unsupported"
+                    ? w._("Screenshots are unavailable on this platform.")
+                    : w._(view.message);
+        var button = document.getElementById(
+            "remoteScreenshotToggle"
+        ) as HTMLButtonElement | null;
+        if (button) {
+            button.hidden = !view.browserSelectionSupported;
+            button.disabled =
+                !view.browserSelectionSupported || !view.connected;
+            button.textContent = w._(
+                view.enabled || view.pending
+                    ? "Stop browser sharing"
+                    : "Select screenshot source in browser"
+            );
+        }
+    }
+    function refreshDiagnostics(): void {
+        if (!diagnostics || closed) return;
+        var status = diagnostics.status();
+        var label = document.getElementById("remoteDiagnosticsStatus");
+        if (label)
+            label.textContent =
+                w._(status.message) +
+                (status.runtimeId ? " · " + status.runtimeId : "");
+        var stopSession = document.getElementById(
+            "remoteDiagnosticsStopSession"
+        ) as HTMLButtonElement | null;
+        if (stopSession) stopSession.disabled = !status.sessionId;
+    }
+    function refreshDiscovery(): void {
+        if (!discovery || closed) return;
+        var status = discovery.status();
+        var label = document.getElementById("commandServerDiscoveryStatus");
+        if (label)
+            label.textContent =
+                w._(status.message, status.messageArgument) +
+                (status.code ? " " + status.code : "");
+        var cancel = document.getElementById(
+            "commandServerDiscoveryCancel"
+        ) as HTMLButtonElement | null;
+        if (cancel)
+            cancel.disabled = !/^(discovering|choose|pairing|waiting)$/.test(
+                status.state
+            );
+        var choices = document.getElementById("commandServerDiscoveryChoices");
+        if (!choices) return;
+        choices.textContent = "";
+        controls.length = Math.min(controls.length, 11);
+        controlActions.length = Math.min(controlActions.length, 11);
+        status.servers.forEach(function (server: any, index: number) {
+            var button = document.createElement("button");
+            button.textContent =
+                server.address +
+                (server.domain ? " (" + server.domain + ")" : "");
+            choices!.appendChild(button);
+            var at = controlActions.length;
+            controlActions.push(function () {
+                discovery.choose(index);
+            });
+            bindControl(button, at);
+        });
+        if (selectedControl >= controls.length) selectControl(3, false);
+    }
+    function refreshServerStatus(): void {
+        if (!commandServer) return;
+        var address = document.getElementById("commandServerAddressValue");
+        if (address)
+            address.textContent =
+                settings.commandServerAddress || w._("not set");
+        var tokenPresence = document.getElementById(
+            "commandServerTokenPresence"
+        );
+        if (tokenPresence)
+            tokenPresence.textContent = w._(
+                settings.commandServerToken ? "saved on this device" : "not set"
+            );
+        var status = commandServer.status();
+        var label = document.getElementById("commandServerStatus");
+        var message = status.message;
+        if (status.state === "disconnected") {
+            if (!settings.commandServerAddress)
+                message = "Enter the command server IP or address.";
+            else if (!settings.commandServerToken)
+                message = "Enter this player's device access code to connect.";
+        }
+        if (label) label.textContent = w._(message);
+        var button = document.getElementById("commandServerConnectLabel");
+        if (button)
+            button.textContent = w._(status.enabled ? "Disconnect" : "Connect");
+    }
+    if (commandServer) commandServer.subscribe(refreshServerStatus);
+    if (discovery) discovery.subscribe(refreshDiscovery);
+    if (diagnostics) diagnostics.subscribe(refreshDiagnostics);
     var changingHttpRemote = false;
     var httpRemoteError = false;
     var closed = false;
+    var selectedControl = w.sNoNumbersKeys ? 0 : -1;
+    var controls: HTMLElement[] = [];
+    var controlActions = [
+        function (): void {
+            editServer(false);
+        },
+        function (): void {
+            editServer(true);
+        },
+        toggleServer,
+        function (): void {
+            if (discovery) discovery.start(true);
+        },
+        function (): void {
+            editUrl(false);
+        },
+        function (): void {
+            editUrl(true);
+        },
+        toggleHttpRemote,
+        close,
+        function (): void {
+            if (discovery) discovery.cancel();
+        },
+        function (): void {
+            if (diagnostics && diagnostics.status().sessionId)
+                diagnostics.stopSession();
+            refreshDiagnostics();
+        },
+        function (): void {
+            if (screenshots && !w.__ottRemoteInputActive) {
+                var view = screenshots.status();
+                if (view.enabled || view.pending) screenshots.stop();
+                else screenshots.selectSource(true);
+            }
+            refreshScreenshots();
+        },
+    ];
     var parent = ["listCaption", "listDetail", "listPodval"].map(function (id) {
         var element = document.getElementById(id);
         return element ? element.innerHTML : "";
@@ -6655,19 +7207,70 @@ window.settingsCommands = function (): void {
     if (!uid) {
         try {
             uid =
-                w.localStorage.getItem("ott_device_uuid") ||
-                w.localStorage.getItem("deviceId");
+                w.localStorage.getItem(
+                    w.OTTInstanceNamespace + "ott_device_uuid"
+                ) ||
+                w.localStorage.getItem(w.OTTInstanceNamespace + "deviceId");
         } catch (_error) {}
     }
     uid = uid || "not generated";
 
     function text(value: any): string {
-        return String(value)
-            .replace(/&/g, "&amp;")
-            .replace(/</g, "&lt;")
-            .replace(/>/g, "&gt;")
-            .replace(/"/g, "&quot;")
-            .replace(/'/g, "&#39;");
+        return metadataText(String(value));
+    }
+
+    function selectControl(index: number, focus: boolean): void {
+        selectedControl = index;
+        for (var i = 0; i < controls.length; i++) {
+            controls[i].style.outline =
+                i === index ? "2px solid currentColor" : "";
+            controls[i].style.outlineOffset = i === index ? "2px" : "";
+        }
+        if (focus && controls[index]) controls[index].focus();
+    }
+    function bindControl(element: HTMLElement, index: number): void {
+        controls[index] = element;
+        element.tabIndex = 0;
+        element.onclick = function (event): void {
+            event.stopPropagation();
+            selectControl(index, false);
+            controlActions[index]();
+        };
+        element.onfocus = function (): void {
+            selectControl(index, false);
+        };
+        element.onkeydown = function (event): void {
+            var key =
+                typeof w.stbEventToKeyCode === "function"
+                    ? w.stbEventToKeyCode(event)
+                    : event.keyCode;
+            if (
+                key === w.keys.ENTER ||
+                key === w.keys.LEFT ||
+                key === w.keys.RIGHT ||
+                key === w.keys.UP ||
+                key === w.keys.DOWN
+            ) {
+                event.preventDefault();
+                event.stopPropagation();
+                w.aboutKeyHandler(key);
+            }
+        };
+    }
+    function close(): void {
+        closed = true;
+        if (commandServer) commandServer.subscribe(null);
+        if (discovery) discovery.subscribe(null);
+        if (diagnostics) diagnostics.subscribe(null);
+        if (screenshots) screenshots.subscribe(null);
+        $("#listAbout").hide().text("");
+        ["listCaption", "listDetail", "listPodval"].forEach(
+            function (id, index) {
+                var element = document.getElementById(id);
+                if (element) element.innerHTML = parent[index];
+            }
+        );
+        w.optionsList(w.settingsCommands);
     }
 
     // Refresh content after an edit without overwriting the saved parent screen.
@@ -6685,22 +7288,101 @@ window.settingsCommands = function (): void {
         if (detail) detail.textContent = "";
         if (footer)
             footer.innerHTML =
-                w.btnDiv(w.keys.RETURN, w.strRETURN, "Close") +
-                w.btnDiv(w.keys.ENTER, w.strENTER, "Local URL") +
-                w.btnDiv(w.keys.N2 || 50, "2", "Swop URL") +
-                w.btnDiv(
+                w.renderButtonHint(w.keys.RETURN, w.strRETURN, "Close") +
+                w.renderButtonHint(w.keys.ENTER, w.strENTER, "Local URL") +
+                w.renderButtonHint(w.keys.N2 || 50, "2", "Swop URL") +
+                w.renderButtonHint(
                     w.keys.N1 || 49,
                     "1",
                     remoteStatus.enabled
                         ? "Disable HTTP remote"
                         : "Enable HTTP remote"
                 ) +
-                '<span style="white-space:nowrap;">↑↓ Scroll</span>';
+                '<span style="white-space:nowrap;">' +
+                text(w._("↑↓ Scroll")) +
+                "</span>";
         var lurl = w.sLocalCmdUrl || "";
         var swopUrl = w.sSwopBaseUrl || "";
         var html =
             '<div id="remoteSettingsContent" style="height:100%;min-height:0;min-width:0;box-sizing:border-box;overflow-y:auto;overflow-x:hidden;overflow-wrap:anywhere;word-break:break-word;-webkit-overflow-scrolling:touch;">' +
             "<b>" +
+            text(w._("Command server")) +
+            "</b><br/>" +
+            text(
+                w._(
+                    "Enter the server IP or address and this player's device access code from the server configuration. Saving both starts checking for volume, channel and other commands automatically."
+                )
+            ) +
+            "<br/>" +
+            text(
+                w._(
+                    "An IP without a port uses HTTP port 8081. Clear the address or select Disconnect to stop."
+                )
+            ) +
+            "<br/>" +
+            text(
+                w._(
+                    "Use LEFT/RIGHT to select a control, OK to activate, and UP/DOWN to scroll."
+                )
+            ) +
+            "<br/>" +
+            "<b>" +
+            text(w._("Server address")) +
+            ':</b> <span id="commandServerAddressValue">' +
+            text(settings.commandServerAddress || w._("not set")) +
+            "</span><br/>" +
+            "<b>" +
+            text(w._("Access code")) +
+            ':</b> <span id="commandServerTokenPresence">' +
+            text(
+                w._(
+                    settings.commandServerToken
+                        ? "saved on this device"
+                        : "not set"
+                )
+            ) +
+            "</span><br/>" +
+            "<b>" +
+            text(w._("Status")) +
+            ':</b> <span id="commandServerStatus"></span><br/>' +
+            '<button id="commandServerAddress"><span class="btn">3</span> ' +
+            text(w._("Server address")) +
+            "</button> " +
+            '<button id="commandServerToken"><span class="btn">4</span> ' +
+            text(w._("Access code")) +
+            "</button> " +
+            '<button id="commandServerConnect"><span class="btn">5</span> <span id="commandServerConnectLabel">' +
+            text(w._("Connect")) +
+            "</span></button><br/><br/>" +
+            '<button id="commandServerFind"><span class="btn">6</span> ' +
+            text(w._("Find command server")) +
+            '</button> <button id="commandServerDiscoveryCancel" disabled>' +
+            text(w._("Cancel pairing")) +
+            '</button><br/><span id="commandServerDiscoveryStatus" role="status"></span><div id="commandServerDiscoveryChoices"></div><br/>' +
+            "<b>" +
+            text(w._("Remote diagnostics")) +
+            "</b><br/>" +
+            text(
+                w._(
+                    "Connecting remote control authorizes this server to diagnose and repair the player. Access remains available after restarting and ends when you disconnect. Each diagnostic capture is limited to 10 minutes."
+                )
+            ) +
+            '<br/><span id="remoteDiagnosticsStatus" role="status"></span><br/>' +
+            '<button id="remoteDiagnosticsStopSession" disabled>' +
+            text(w._("Stop current capture")) +
+            "</button><br/><br/>" +
+            "<b>" +
+            text(w._("Remote screenshots")) +
+            "</b><br/>" +
+            text(
+                w._(
+                    "Remote control includes screenshots of the player, including settings. Images may contain private information. Native capture needs no extra approval. Browsers require a local choice of capture source."
+                )
+            ) +
+            '<br/><span id="remoteScreenshotStatus" role="status"></span><br/>' +
+            '<button id="remoteScreenshotToggle">' +
+            text(w._("Select screenshot source in browser")) +
+            "</button><br/><br/><b>" +
             text(w._("Local HTTP remote control")) +
             ":</b> " +
             text(w._(remoteStatus.enabled ? "on" : "off")) +
@@ -6756,7 +7438,7 @@ window.settingsCommands = function (): void {
             text(uid) +
             "</span><br/><br/>" +
             "This ID identifies your player for commands from Home Assistant or other automation. " +
-            "For remote text entry (♥™), the Worker operator must allowlist this ID.<br/><br/>" +
+            "Remote text entry (♥™) uses the configured relay server's installation authorization; this ID identifies the player, not a credential.<br/><br/>" +
             "<b>Local command URL:</b><br/>" +
             text(lurl || "not set (local command polling disabled)") +
             "<br/><br/>" +
@@ -6764,9 +7446,57 @@ window.settingsCommands = function (): void {
             text(swopUrl || "not configured (♥™ no-op)") +
             "<br/><br/>" +
             "<b>Push commands (via webhook):</b><br/>" +
-            "popup_message, channel_by_number, channel_by_name, random_channel, change_provider, change_playlist<br/><br/>" +
-            "UP/DOWN or swipe to scroll. Use the controls below to edit or close.</div>";
+            "popup_message, channel_by_number, channel_by_name, random_channel, change_provider, change_provider_settings, change_playlist, set_volume, exit_player<br/><br/>" +
+            text(
+                w._(
+                    "Use LEFT/RIGHT to select a control, OK to activate, and UP/DOWN to scroll."
+                )
+            ) +
+            "</div>";
         $("#listAbout").show().html(html);
+        // Trusted layout uses CSSOM so the native CSP does not drop inline styles.
+        var content = document.getElementById("remoteSettingsContent");
+        if (content) {
+            content.style.height = "100%";
+            content.style.minHeight = "0";
+            content.style.minWidth = "0";
+            content.style.boxSizing = "border-box";
+            content.style.overflowY = "auto";
+            content.style.overflowX = "hidden";
+            content.style.wordBreak = "break-word";
+        }
+        controls = [];
+        bindControl(document.getElementById("commandServerAddress")!, 0);
+        bindControl(document.getElementById("commandServerToken")!, 1);
+        bindControl(document.getElementById("commandServerConnect")!, 2);
+        bindControl(document.getElementById("commandServerFind")!, 3);
+        bindControl(
+            document.getElementById("commandServerDiscoveryCancel")!,
+            8
+        );
+        bindControl(
+            document.getElementById("remoteDiagnosticsStopSession")!,
+            9
+        );
+        refreshDiagnostics();
+        bindControl(document.getElementById("remoteScreenshotToggle")!, 10);
+        refreshScreenshots();
+        if (screenshots) screenshots.subscribe(refreshScreenshots);
+        var footerControls = footer
+            ? footer.querySelectorAll("span[data-ott-key]")
+            : [];
+        // Keep the existing footer shortcuts while making every action reachable
+        // by a remote with only directional keys, OK and Back.
+        [1, 2, 3, 0].forEach(function (footerIndex, index) {
+            if (footerControls[footerIndex])
+                bindControl(
+                    footerControls[footerIndex] as HTMLElement,
+                    index + 4
+                );
+        });
+        selectControl(selectedControl, selectedControl >= 0);
+        refreshServerStatus();
+        refreshDiscovery();
         var codeInput = document.getElementById(
             "localHttpDeviceCode"
         ) as HTMLInputElement | null;
@@ -6788,6 +7518,86 @@ window.settingsCommands = function (): void {
         }
     }
 
+    function editServer(secret: boolean): void {
+        if (discovery) discovery.cancel();
+        var draft = beginSettingsDraft();
+        $("#listAbout").hide();
+        editSettingsText(
+            w._(
+                secret
+                    ? "Server device access code"
+                    : "Server address (for example 192.168.1.20:8081)"
+            ),
+            secret
+                ? settings.commandServerToken
+                : settings.commandServerAddress,
+            function (value): void {
+                if (closed || !draft.active()) return;
+                if (
+                    !draft.set(
+                        secret ? "commandServerToken" : "commandServerAddress",
+                        value.trim()
+                    )
+                )
+                    return;
+                var address = String(
+                    draft.get("commandServerAddress") || ""
+                ).trim();
+                var token = String(
+                    draft.get("commandServerToken") || ""
+                ).trim();
+                // Equivalent edits preserve a deliberate disconnect and an active request.
+                try {
+                    if (
+                        normalizeCommandServerAddress(address) ===
+                        normalizeCommandServerAddress(
+                            settings.commandServerAddress
+                        )
+                    )
+                        address = settings.commandServerAddress;
+                } catch (_error) {}
+                if (
+                    commandServer &&
+                    (address !== settings.commandServerAddress ||
+                        token !== settings.commandServerToken)
+                )
+                    commandServer.configure({
+                        address: address,
+                        enabled: !!address && !!token,
+                        token: token,
+                    });
+                draft.cancel();
+                selectBrowserSourceAfterConnect();
+                render();
+            },
+            function (saved) {
+                if (!saved) draft.cancel();
+                if (!closed) render();
+            },
+            secret
+        );
+    }
+    function toggleServer(): void {
+        if (discovery) discovery.cancel();
+        if (commandServer)
+            commandServer.configure({
+                address: settings.commandServerAddress,
+                enabled: !commandServer.status().enabled,
+                token: settings.commandServerToken,
+            });
+        selectBrowserSourceAfterConnect();
+        render();
+    }
+    function selectBrowserSourceAfterConnect(): void {
+        if (!screenshots || w.__ottRemoteInputActive) return;
+        var view = screenshots.status();
+        if (
+            view.connected &&
+            view.browserSelectionSupported &&
+            view.needsSourceSelection
+        )
+            screenshots.selectSource(true);
+    }
     function toggleHttpRemote(): void {
         if (changingHttpRemote) return;
         var remote = w.__ottLocalHttpRemote;
@@ -6821,17 +7631,15 @@ window.settingsCommands = function (): void {
             ? "Swop base URL (empty disables remote text entry)"
             : "Local command URL (empty disables local command polling)";
         var value = (swop ? w.sSwopBaseUrl : w.sLocalCmdUrl) || "";
-        function save(value: string): void {
-            value = value.trim();
-            if (swop) w.sSwopBaseUrl = value.replace(/\/+$/, "");
-            else w.sLocalCmdUrl = value;
-            if (typeof w.stbSetItem === "function")
-                w.stbSetItem(
-                    swop ? "sSwopBaseUrl" : "sLocalCmdUrl",
-                    swop ? w.sSwopBaseUrl : value
-                );
-            pullSettingsFromWindow();
-            if (swop) saveSettings(settings);
+        var draft = beginSettingsDraft();
+        function save(value: string): boolean {
+            if (closed || !draft.active()) return false;
+            var normalized = swop
+                ? value.trim().replace(/\/+$/, "")
+                : value.trim();
+            if (!draft.set(swop ? "swopBaseUrl" : "localCmdUrl", normalized))
+                return false;
+            return draft.commit();
         }
         // listAbout has priority in the key router, so hide it while editing.
         // The editor owns the single-level CPD buffer; our parent is kept locally.
@@ -6840,24 +7648,44 @@ window.settingsCommands = function (): void {
             title,
             value,
             function (edited) {
-                save(edited);
-                render();
+                if (save(edited)) render();
             },
-            render
+            function (saved) {
+                if (!saved) draft.cancel();
+                if (!closed) render();
+            }
         );
     }
 
     w.aboutKeyHandler = function (e: number): boolean {
         if (e === w.keys.RETURN || e === w.keys.EXIT) {
-            closed = true;
-            $("#listAbout").hide().text("");
-            ["listCaption", "listDetail", "listPodval"].forEach(
-                function (id, index) {
-                    var element = document.getElementById(id);
-                    if (element) element.innerHTML = parent[index];
-                }
-            );
-            w.optionsList(w.settingsCommands);
+            close();
+            return true;
+        }
+        if (e === w.keys.LEFT || e === w.keys.RIGHT) {
+            var next =
+                selectedControl < 0
+                    ? e === w.keys.LEFT
+                        ? controls.length - 1
+                        : 0
+                    : (selectedControl +
+                          (e === w.keys.LEFT ? -1 : 1) +
+                          controls.length) %
+                      controls.length;
+            for (
+                var skip = 0;
+                skip < controls.length &&
+                (controls[next] as HTMLButtonElement).disabled;
+                skip++
+            )
+                next =
+                    (next + (e === w.keys.LEFT ? -1 : 1) + controls.length) %
+                    controls.length;
+            selectControl(next, true);
+            return true;
+        }
+        if (e === w.keys.ENTER && selectedControl >= 0) {
+            controlActions[selectedControl]();
             return true;
         }
         if (e === w.keys.UP || e === w.keys.DOWN) {
@@ -6871,11 +7699,28 @@ window.settingsCommands = function (): void {
             }
             return true;
         }
+        if (e === w.keys.N3 || e === 51 || e === w.keys.N4 || e === 52) {
+            selectControl(e === w.keys.N4 || e === 52 ? 1 : 0, false);
+            editServer(e === w.keys.N4 || e === 52);
+            return true;
+        }
+        if (e === w.keys.N5 || e === 53) {
+            selectControl(2, false);
+            toggleServer();
+            return true;
+        }
+        if (e === w.keys.N6 || e === 54) {
+            selectControl(3, false);
+            if (discovery) discovery.start(true);
+            return true;
+        }
         if (e === w.keys.ENTER || e === w.keys.N2 || e === 50) {
+            selectControl(e === w.keys.ENTER ? 4 : 5, false);
             editUrl(e !== w.keys.ENTER);
             return true;
         }
         if (e === w.keys.N1 || e === 49) {
+            selectControl(6, false);
             toggleHttpRemote();
             return true;
         }
@@ -6888,15 +7733,21 @@ window.settingsCommands = function (): void {
 optionsArr.length = 0;
 var _o = window as any;
 optionsArr.push({ action: _o.settingsInterface, name: "Interface settings" });
+optionsArr.push({
+    action: function () {
+        showHomeIntegration(window);
+    },
+    name: "Home",
+});
 optionsArr.push({ action: _o.settingsLists, name: "Lists settings" });
 optionsArr.push({ action: _o.settingsChannels, name: "Channel list settings" });
 optionsArr.push({ action: _o.settingsInfobar, name: "Infobar settings" });
 optionsArr.push({ action: _o.settingsButtons, name: "Buttons settings" });
 optionsArr.push({ action: _o.settingsMenu, name: "Menu items settings" });
 optionsArr.push({ action: _o.parentControlSetup, name: "Parental control" });
-optionsArr.push({ action: noSelProv });
+optionsArr.push({ action: toggleProviderSelectionVisibility });
 optionsArr.push({
-    action: selectProvaider,
+    action: showProviderSelection,
     desc: "Change provider - you can change the provider, and it will be remembered at the next start of player!",
     name: "Change provider",
 });
@@ -6906,7 +7757,7 @@ optionsArr.push({ action: edit_dealer, name: "Enter Provider Code" });
 optionsArr.push({ action: _o.settingsManage, name: "Manage settings" });
 optionsArr.push({
     action: _o.settingsCommands,
-    desc: "Device ID, local command URL, and swop (remote text entry) settings",
+    desc: "Command server address, device access code, local HTTP control, and remote text entry settings",
     name: "Remote control",
 });
 optionsArr.push({ action: selectLang, name: "Change interface language" });
@@ -6914,9 +7765,20 @@ optionsArr.push({ action: selectLang, name: "Change interface language" });
 // Mode B only: Tauri updater check (GitHub Releases latest.json). Mode A untouched.
 // Match other @tauri-apps usage: window.__TAURI__ / tauriInvoke — not import().
 // Dynamic import hits TS1323 (module:ES2015); static import is stripped by concat
-// and cannot resolve bare specifiers in the Mode A/B stbPlayer.js bundle.
-if (typeof window.__TAURI__ !== "undefined") {
+// and cannot resolve bare specifiers in the Mode A/B player.js bundle.
+var tauriUpdaterStarted = false;
+function checkTauriUpdatesAfterLanguage(): void {
+    const standby = window.__ottStandby;
+    if (
+        typeof window.__TAURI__ === "undefined" ||
+        tauriUpdaterStarted ||
+        standby?.blocked()
+    )
+        return;
+    tauriUpdaterStarted = true;
     void (async () => {
+        const generation = standby?.generation();
+        let release = function () {};
         try {
             type UpdaterMeta = {
                 rid: number;
@@ -6925,30 +7787,38 @@ if (typeof window.__TAURI__ !== "undefined") {
                 date?: string;
                 body?: string;
             };
+            if (standby) release = standby.track(function () {});
             const update = await tauriInvoke<UpdaterMeta | null>(
                 "plugin:updater|check",
-                {}
+                { timeout: 10000 }
             );
-            if (!update) return;
+            release();
+            if (!update || (standby && !standby.current(generation))) return;
             const ver = update.version;
             // Soft prompt — do not force install on startup.
             const confirmed = await new Promise<boolean>((resolve) => {
                 confirmBox(
-                    `OttPlay FOSS ${ver} is available. Download and install now?`,
+                    _(
+                        "OttPlay FOSS %1 is available. Download and install now?",
+                        ver
+                    ),
                     () => resolve(true),
                     () => resolve(false)
                 );
             });
-            if (confirmed) {
+            if (confirmed && (!standby || standby.current(generation))) {
                 const ChannelCtor = (window as any).__TAURI__?.core?.Channel;
                 if (typeof ChannelCtor !== "function") {
                     throw new Error("Tauri Channel unavailable for updater");
                 }
                 const onEvent = new ChannelCtor();
+                if (standby) release = standby.track(function () {});
                 await tauriInvoke("plugin:updater|download_and_install", {
                     onEvent,
                     rid: update.rid,
                 });
+                release();
+                if (standby && !standby.current(generation)) return;
                 // Relaunch is optional; ask the user to restart if plugin-process is absent.
                 try {
                     const processApi = (window as any).__TAURI__?.process;
@@ -6956,16 +7826,20 @@ if (typeof window.__TAURI__ !== "undefined") {
                         await processApi.relaunch();
                     } else {
                         infoBox(
-                            "Update installed. Please restart OttPlay FOSS."
+                            _("Update installed. Please restart OttPlay FOSS.")
                         );
                     }
                 } catch {
-                    infoBox("Update installed. Please restart OttPlay FOSS.");
+                    infoBox(
+                        _("Update installed. Please restart OttPlay FOSS.")
+                    );
                 }
             }
         } catch (err) {
             // Missing latest.json / placeholder pubkey / offline: non-fatal.
             console.debug("Tauri updater check skipped:", err);
+        } finally {
+            release();
         }
     })();
 }

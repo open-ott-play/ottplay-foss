@@ -1,6 +1,6 @@
 # Privacy Policy — OTT-play FOSS
 
-**Last updated:** 2026-09-12
+**Last updated:** 2026-10-27
 
 Published by **alvit**. For privacy or support questions, contact [alvit.work@gmail.com](mailto:alvit.work@gmail.com).
 
@@ -8,11 +8,11 @@ This policy describes **OTT-play FOSS** (`play.ott.foss.play`, Android Play dist
 
 ## About this app
 
-OTT-play FOSS is an open-source player for playlists, media streams and programme guides that you configure. The project does not operate an IPTV subscription service. We publish an original synthetic video test pattern on here.now for the optional Demo mode; we do not host the television or provider content you configure.
+OTT-play FOSS is an open-source player for playlists, media streams and programme guides that you configure. The project does not operate an IPTV subscription service. We publish original synthetic video fixtures on here.now for the optional Demo mode and audio/video check; we do not host the television or provider content you configure.
 
 Project source and support: [OTT-play FOSS](https://github.com/open-ott-play/ottplay-foss), [support issues](https://github.com/open-ott-play/ottplay-foss/issues).
 
-Connections use your configured services or the optional hosted Demo described below. The Play distribution has no bundled commercial provider catalog, dealer activation, or automatic fallback XMLTV service. Full retains provider integrations and a fallback guide source; selecting an integration can contact that provider's services, and using the default guide can contact its operator. Those services have their own policies.
+Connections use your configured services or the optional hosted Demo and audio/video check described below. The Play distribution has no bundled commercial provider catalog, dealer activation, or automatic fallback XMLTV service. Full retains provider integrations and a fallback guide source; selecting an integration can contact that provider's services, and using the default guide can contact its operator. Those services have their own policies.
 
 ## Information used by the app
 
@@ -25,6 +25,8 @@ Connections use your configured services or the optional hosted Demo described b
 **Local HTTP control.** The Capacitor Android and iOS apps' inbound HTTP command listener is disabled by default. Enabling **Local HTTP remote control** in player Settings creates a random device code required for authenticated command requests on the local device interface. The code persists on this device across normal restarts. Disabling HTTP control revokes access; enabling it again creates a new code. Settings exports do not include the code or consent, and imports cannot grant HTTP access. Command integrations can process playback commands and routing identifiers. If you configure remote command polling, requests go to that configured endpoint.
 
 **Diagnostics and support.** Technical messages may describe playback or connection failures. Optional companion-host debug and feedback functions depend on the host and features you configure. If you share diagnostics, screenshots or settings for support, remove credentials, private URLs and other sensitive information first. GitHub issues are public. In the Android Play distribution, opening About displays local diagnostic information and does not request your public IP address from an external lookup service.
+
+**Remote troubleshooting and screenshots.** Enabling a connection to a command server authorizes that configured controller to diagnose and repair the player and request screenshots on supported platforms. There is no additional screenshot permission switch or ten-minute approval limit, and native support remains authorized after a restart. Disconnecting revokes access; changing the controller invalidates pending work. Screenshots can include player settings, text fields, credentials and other private information. Browsers additionally require their own local source selection, which can include other applications if you choose another window or a display; that browser selection ends on reload or when sharing stops. Transfers require HTTPS except for loopback. Diagnostic collection sessions retain bounded duration and volume. The player and reference controller expire cached screenshot responses within sixty seconds; saved PNG files remain until deleted. Disconnecting cannot retract bytes already delivered or delete another party's saved images. See [remote screenshot controls and platform support](remote-command-server.md#remote-screenshots).
 
 There is no baked-in analytics, advertising, crash-reporting or tracking SDK deliberately configured in this client. Network requests still disclose connection information to the receiving service. Store Data safety declarations must reflect the actual distribution and hosting arrangements; the absence of analytics does not mean that no data is transmitted.
 
@@ -39,6 +41,16 @@ Opening a project or support link contacts the selected website through your bro
 Selecting **Try demo** loads our synthetic MP4 or HLS test video from `https://liminal-sketch-vv8r.here.now/demo/`. The media is hosted by here.now; it is not television or a paid subscription. A fresh installation does not download this video until you choose Demo. If Demo remains selected, it may resume on the next launch.
 
 The hosting service receives the requesting IP address, requested file, request time, and normal HTTP connection headers such as User-Agent. The demo adapter does not attach your IPTV credentials, playlists, account identifiers, or the player's generated device ID to these requests. Requests use HTTPS. Hosting infrastructure may keep operational/security logs under its own policies; the app does not control their retention. Contact the publisher for demo privacy or deletion inquiries. Choosing Manual setup instead avoids the demo media service.
+
+## Optional hosted audio/video check
+
+Choosing **Information → Audio → Play** loads the synthetic sound-and-picture
+fixture from `https://mantra-basin-76mq.here.now/diagnostics/av-v1.mp4` over HTTPS.
+It is requested only for this explicit action, never during player startup.
+The hosting service receives the requesting IP, file path and normal HTTP
+headers, and may retain operational logs under its own policies. This request
+does not include provider credentials, playlists or the generated device ID.
+An internet connection is required; declining the check avoids this request.
 
 ## Network security
 
@@ -61,7 +73,7 @@ Android uses network access, a media-playback foreground service and a wake lock
 - **Content / IPTV operators and optional remote-service operators** you configure — see above.
 - **Apple App Store / Google Play** — subject to their own privacy policies when you download or update the app through those stores.
 - **GitHub** (source, issues, releases) — subject to GitHub's privacy policy if you interact with the project there.
-- **here.now** — hosts the optional synthetic demo media, receiving the connection data described above.
+- **here.now** — hosts the optional synthetic demo media and audio/video diagnostic fixture, receiving the connection data described above.
 
 ## Your choices
 
@@ -84,3 +96,24 @@ We may update this policy as the project evolves. The “Last updated” date ch
 For store listing fields, use this document's stable URL:
 
 `https://github.com/open-ott-play/ottplay-foss/blob/main/docs/privacy-policy.md`
+
+## Local video sources
+
+New Local videos selections retain references to original files and folders.
+Depending on the platform, the app stores browser file handles, Android document
+grants, iOS bookmarks, or native paths, together with source names and media
+metadata. Videos are not copied into OTT storage by these linked-source
+operations and browser selections are not uploaded to here.now. The operating
+system or a cloud document provider may maintain its own cache.
+
+A server library can stream existing files, including through a read-only local
+helper. Selecting that library does not itself upload videos. An explicit upload
+to a writable server library copies the selected bytes to that server. Older
+application/browser imports may remain as private copies until removed.
+
+Clearing site/application data or uninstalling removes stored references and
+application-owned copies; it does not delete linked originals. Numbered Local
+videos profile exports contain descriptions and selection, not media, native
+paths or access grants. An explicit native `local sources --paths` remote-control
+request can return private filesystem paths to the configured controller and CLI
+for a local configuration backup. Ordinary source listings omit these paths.

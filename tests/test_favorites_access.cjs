@@ -1,3 +1,8 @@
+const {
+    attachSourceAliases,
+    sourceName,
+    sourceNames,
+} = require("./helpers/english-source-fixture.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -9,6 +14,7 @@ const bundle = process.argv.includes("--bundle");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 
 function declarations(file, names) {
+    names = sourceNames(file, names);
     const ast = ts.createSourceFile(
         file,
         read(file),
@@ -25,6 +31,7 @@ function declarations(file, names) {
 }
 
 function variable(file, name) {
+    name = sourceName(file, name);
     const ast = ts.createSourceFile(
         file,
         read(file),
@@ -40,6 +47,7 @@ function variable(file, name) {
 }
 
 function assignment(file, name) {
+    name = sourceName(file, name);
     const ast = ts.createSourceFile(
         file,
         read(file),
@@ -57,14 +65,14 @@ function assignment(file, name) {
 }
 
 const source = bundle
-    ? read("dist/stbPlayer.js")
+    ? read("dist/player.js")
     : ts.transpileModule(
           [
               read("src/channels/favorites-lists.ts").replace(
                   /^export\s+/gm,
                   ""
               ),
-              variable("src/keyhandler/index.ts", "keys"),
+              variable("src/key-handler/index.ts", "keys"),
               declarations("src/channels/index.ts", [
                   "addToFavorites",
                   "removeFromFavorites",
@@ -105,10 +113,20 @@ function fixture(saved = new Map()) {
     w.setTimeout = w.setInterval = w.requestAnimationFrame = () => 1;
     w.console = { debug() {}, error() {}, info() {}, log() {}, warn() {} };
     w.confirm = () => false;
+    if (bundle) w.eval(read("js/runtime-polyfills.js"));
     w.eval(read("js/jquery-1.11.1.min.js"));
+    if (!process.argv.includes("--bundle")) attachSourceAliases(w);
     w.$.expr.filters.visible = (element) => element.style.display !== "none";
+    require("./helpers/shared-core-runtime.cjs")(dom.getInternalVMContext());
     vm.runInContext(source, dom.getInternalVMContext(), { timeout: 10000 });
+    if (!bundle)
+        require("./helpers/category-selector-runtime.cjs")(
+            dom.getInternalVMContext()
+        );
+    if (!process.argv.includes("--bundle"))
+        attachSourceAliases(dom.getInternalVMContext());
     const calls = [];
+    const guideUpdates = [];
     const pending = [];
     Object.assign(w, {
         _: (value) => value,
@@ -116,7 +134,7 @@ function fixture(saved = new Map()) {
         catIndex: 1,
         cats: { All: [1, 2, 3], Second: [10, 20] },
         catsArray: ["Favorites", "All", "Second"],
-        channels: { 1: {}, 2: {}, 3: {}, 10: {}, 20: {} },
+        channels: { 1: {}, 2: {}, 3: {}, 8: {}, 9: {}, 10: {}, 20: {} },
         curList: [1, 2, 3],
         enterPinAndSetAccess: (callback) => pending.push(callback),
         getChannelUrl: (id) => "https://fixture.invalid/channel/" + id,
@@ -137,6 +155,7 @@ function fixture(saved = new Map()) {
             w.curList = w.cats[w.catsArray[category]];
         },
         primaryIndex: 0,
+        providerGetItem: (key) => saved.get(key) ?? null,
         providerGetJson: (key, fallback) =>
             saved.has(key) ? JSON.parse(saved.get(key)) : fallback,
         providerSetItem: (key, value) => saved.set(key, String(value)),
@@ -150,6 +169,9 @@ function fixture(saved = new Map()) {
         sPreview: 0,
         stbPlayPip: (url) => calls.push(["pip", url]),
         stbToFullScreen() {},
+        updateChannelInfo(id) {
+            guideUpdates.push(id);
+        },
     });
     w.changeSelect = (delta) => {
         w.selIndex =
@@ -157,7 +179,14 @@ function fixture(saved = new Map()) {
     };
     w.loadFavoritesLists();
     w.cats.Favorites = w.favoritesArray;
-    return { calls, close: () => dom.window.close(), pending, saved, w };
+    return {
+        calls,
+        close: () => dom.window.close(),
+        guideUpdates,
+        pending,
+        saved,
+        w,
+    };
 }
 
 let passed = 0;
@@ -176,12 +205,16 @@ function test(name, action) {
     }
 }
 const list = (value) => Array.from(value);
-const stored = (f) => JSON.parse(f.saved.get("favoritesLists"));
+const references = (...ids) => ids.map((id) => ({ itemId: "channel:" + id }));
+const stored = (f) =>
+    JSON.parse(
+        f.saved.get("favoritesLibrary:" + f.w.__ottSourceIdentity.current(f.w))
+    ).lists;
 
 test("UI add persists once and survives reopening the provider", (f) => {
     f.w.channelsKeyHandler(f.w.keys.N3);
     f.w.channelsKeyHandler(f.w.keys.N3);
-    assert.deepEqual(stored(f).lists.Favorites, [1]);
+    assert.deepEqual(stored(f).lists.Favorites, references(1));
     const reopened = fixture(f.saved);
     try {
         assert.deepEqual(list(reopened.w.favoritesArray), [1]);
@@ -193,12 +226,14 @@ test("UI add persists once and survives reopening the provider", (f) => {
 test("UI move and delete persist the active favorites list", (f) => {
     [1, 2, 3].forEach((id) => f.w.addToFavorites(id));
     f.w.saveChannelsCats();
+    f.w.cList = [1, 2, 3];
+    f.w.__ottChannels.mount(f.w);
     f.w.listCatIndex = 0;
     f.w.listArray = f.w.cats.Favorites;
     f.w.channelsKeyHandler(f.w.keys.N7);
-    assert.deepEqual(stored(f).lists.Favorites, [2, 1, 3]);
+    assert.deepEqual(stored(f).lists.Favorites, references(2, 1, 3));
     f.w.channelsKeyHandler(f.w.keys.N8);
-    assert.deepEqual(stored(f).lists.Favorites, [2, 3]);
+    assert.deepEqual(stored(f).lists.Favorites, references(2, 3));
     f.w.loadFavoritesLists();
     assert.deepEqual(list(f.w.favoritesArray), [2, 3]);
 });
@@ -212,7 +247,7 @@ test("public add/remove helpers share the legacy arrays without duplicate mutati
     assert.deepEqual(list(f.w.cats.Favorites), [2]);
     assert.equal(f.w.favoritesArray, f.w.favoritesLists.lists.Favorites);
     assert.equal(f.w.cats.Favorites, f.w.favoritesArray);
-    assert.deepEqual(stored(f).lists.Favorites, [2]);
+    assert.deepEqual(stored(f).lists.Favorites, references(2));
 });
 
 test("switch, rename and delete preserve independent lists and active view", (f) => {
@@ -229,7 +264,7 @@ test("switch, rename and delete preserve independent lists and active view", (f)
     f.w.renameFavoritesList("Favorites", "Renamed");
     f.w.saveChannelsCats();
     assert.equal(stored(f).active, "Renamed");
-    assert.deepEqual(stored(f).lists["Second list"], [2, 3]);
+    assert.deepEqual(stored(f).lists["Second list"], references(2, 3));
     f.w.deleteFavoritesList("Renamed");
     f.w.saveChannelsCats();
     assert.equal(stored(f).active, "Second list");
@@ -238,11 +273,12 @@ test("switch, rename and delete preserve independent lists and active view", (f)
 });
 
 test("legacy single-list migration stays mutable through the UI", (f) => {
+    f.saved.delete("favoritesLibrary:" + f.w.__ottSourceIdentity.current(f.w));
     f.saved.set("favoritesArray", JSON.stringify([2]));
     f.w.loadFavoritesLists();
     f.w.cats.Favorites = f.w.favoritesArray;
     f.w.channelsKeyHandler(f.w.keys.N3);
-    assert.deepEqual(stored(f).lists.Favorites, [2, 1]);
+    assert.deepEqual(stored(f).lists.Favorites, references(2, 1));
 });
 
 test("loading a provider in category mode preserves that provider's favorites", (f) => {
@@ -256,6 +292,7 @@ test("loading a provider in category mode preserves that provider's favorites", 
             v: 1,
         })
     );
+    f.saved.delete("favoritesLibrary:" + f.w.__ottSourceIdentity.current(f.w));
     f.w.sFavorites = 0;
     f.w.cList = [1, 2, 3];
     f.w.catsArray = [];
@@ -263,7 +300,7 @@ test("loading a provider in category mode preserves that provider's favorites", 
     f.w.onChanelsLoaded();
     f.w.saveChannelsCats();
     assert.equal(stored(f).active, "Other provider");
-    assert.deepEqual(stored(f).lists["Other provider"], [2]);
+    assert.deepEqual(stored(f).lists["Other provider"], references(2));
 });
 
 for (const key of ["PIP", "STOP", "N5"])
@@ -273,6 +310,7 @@ for (const key of ["PIP", "STOP", "N5"])
             " playback or state changes",
         (f) => {
             f.w.parentalArray = [1];
+            f.w.$("#listPopUp").hide();
             f.w.channelsKeyHandler(f.w.keys[key]);
             assert.equal(f.pending.length, 1);
             assert.deepEqual(f.calls, []);
@@ -308,6 +346,11 @@ test("closing an overlay rechecks access before restoring PiP", (f) => {
     f.w.closeList();
     assert.equal(f.pending.length, 1);
     assert.deepEqual(f.calls, []);
+    assert.deepEqual(
+        f.guideUpdates,
+        [1],
+        "The playing footer is restored while PiP awaits PIN"
+    );
     f.w.parentAccess = true;
     f.pending[0]();
     assert.deepEqual(f.calls, [["pip", "https://fixture.invalid/channel/20"]]);
@@ -377,6 +420,48 @@ test("a missing channel cannot start or replace PiP", (f) => {
     assert.equal(f.pending.length, 0);
     assert.equal(f.w.pipIndex, null);
 });
+
+const capturedSelections = JSON.parse(
+    read("tests/fixtures/state/favorites-before-core.json")
+);
+for (const input of capturedSelections)
+    test("captured state: " + input.name, (f) => {
+        f.saved.delete(
+            "favoritesLibrary:" + f.w.__ottSourceIdentity.current(f.w)
+        );
+        f.saved.set("favoritesLists", JSON.stringify(input.initial));
+        f.saved.set("favoritesArray", JSON.stringify(input.prior || []));
+        let syncs = 0;
+        f.w.bindFavoritesViewRefresh(() => {
+            syncs++;
+        });
+        f.w.loadFavoritesLists();
+        const before = { ...f.w.favoritesLists.lists };
+        let result, error;
+        try {
+            result = f.w[input.operation](...(input.args || []));
+        } catch (failure) {
+            error = { message: failure.message, name: failure.name };
+        }
+        const state = f.w.favoritesLists,
+            lists = state.lists;
+        const output = {
+            origins: Object.keys(lists).map((key) => [
+                key,
+                Object.keys(before).filter((old) => before[old] === lists[key]),
+            ]),
+            result:
+                result === undefined
+                    ? { undefined: true }
+                    : JSON.parse(JSON.stringify(result)),
+            state: JSON.parse(JSON.stringify(state)),
+        };
+        if (error) output.error = error;
+        output.syncs = syncs;
+        output.alias = f.w.favoritesArray === state.lists[state.active];
+        output.aliasType = typeof f.w.favoritesArray;
+        assert.deepEqual(output, input.expected);
+    });
 
 if (failures.length) throw new Error(failures.join("\n"));
 console.log(

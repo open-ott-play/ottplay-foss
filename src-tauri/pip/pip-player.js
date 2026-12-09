@@ -5,10 +5,44 @@
 
     var instance = Number(window.location.hash.slice(1));
     var current = null;
+    var teardowns = [];
+    var teardownFailed = false;
     var lastSession = 0;
     var lifecycle = 0;
     var libraries = {};
     var booted = false;
+    var bootTimer = null;
+    var labels = {
+        loading: "Loading…",
+        playback: "Stream could not be played",
+        startup: "Player could not start",
+        runtime:
+            "Compatibility runtime could not load. Reopen the player to retry.",
+    };
+
+    function updateLabels(value) {
+        if (!value || typeof value !== "object") return;
+        Object.keys(labels).forEach(function (key) {
+            if (
+                Object.prototype.hasOwnProperty.call(value, key) &&
+                typeof value[key] === "string" &&
+                value[key].trim() &&
+                value[key].length <= 512
+            )
+                labels[key] = value[key];
+        });
+    }
+    // The native window receives a bounded text-only snapshot before runtime boot,
+    // including when the compatibility script itself could not load.
+    try {
+        var initialLabels = /[?&]labels=([^&]*)/.exec(window.location.search);
+        if (initialLabels && initialLabels[1].length <= 24000)
+            updateLabels(
+                JSON.parse(
+                    decodeURIComponent(initialLabels[1].replace(/\+/g, " "))
+                )
+            );
+    } catch (_) {}
 
     function invoke(command, args) {
         return window.__TAURI__.core.invoke(command, args);
@@ -37,9 +71,23 @@
         } catch (_) {}
     }
 
+    function waiting(state, delay) {
+        if (!active(state)) return;
+        status(labels.loading);
+        if (state.waitTimer != null) return;
+        state.waitTimer = setTimeout(function () {
+            state.waitTimer = null;
+            if (active(state)) fail(state);
+        }, delay);
+    }
+
     function release(state) {
-        if (!state) return;
-        if (state.autoCancel) state.autoCancel();
+        if (!state) return Promise.resolve();
+        if (state.waitTimer != null) clearTimeout(state.waitTimer);
+        state.waitTimer = null;
+        var teardown = Promise.resolve();
+        var failed = false;
+        try { if (state.autoCancel) state.autoCancel(); } catch (_) { failed = true; }
         state.autoCancel = null;
         state.autoNative = false;
         state.playbackEpoch++;
@@ -48,25 +96,42 @@
         if (state.hls) {
             try {
                 state.hls.destroy();
-            } catch (_) {}
+            } catch (_) { failed = true; }
             state.hls = null;
         }
         if (state.shaka) {
             try {
                 var destroyed = state.shaka.destroy();
-                if (destroyed && destroyed.catch)
-                    destroyed.catch(function () {});
-            } catch (_) {}
+                if (destroyed && destroyed.then) {
+                    teardown = destroyed;
+                    teardown.catch(function () {});
+                }
+            } catch (_) { failed = true; }
             state.shaka = null;
         }
         try {
             state.video.pause();
             state.video.removeAttribute("src");
             state.video.load();
-        } catch (_) {}
+        } catch (_) { failed = true; }
+        if (failed) teardown = Promise.reject(new Error("PiP teardown failed"));
+        // A replaced/failed engine can still own requests while the new one plays.
+        // Keep every asynchronous teardown in the window-wide drain boundary.
+        teardowns.push(teardown);
+        function retired() {
+            var index = teardowns.indexOf(teardown);
+            if (index >= 0) teardowns.splice(index, 1);
+        }
+        teardown.then(retired, function () {
+            teardownFailed = true;
+            retired();
+        });
+        return teardown;
     }
 
     function stop(session) {
+        if (bootTimer != null) clearTimeout(bootTimer);
+        bootTimer = null;
         if (typeof session === "number") {
             if (session < lastSession) return;
             lastSession = Math.max(lastSession, session);
@@ -75,13 +140,18 @@
         current = null;
         release(previous);
         status("");
+        if (typeof session === "number") {
+            Promise.all(teardowns.slice()).then(function () {
+                report({ session: session }, teardownFailed ? "stop_error" : "stopped");
+            }, function () { report({ session: session }, "stop_error"); });
+        }
     }
 
     function fail(state) {
         if (!active(state)) return;
         state.failed = true;
         release(state);
-        status("Stream could not be played");
+        status(labels.playback);
         report(state, "error");
     }
 
@@ -112,17 +182,45 @@
         }
     }
 
+    function configureHlsWorker() {
+        if (window.Hls && window.Hls.DefaultConfig) {
+            window.Hls.DefaultConfig.workerPath = new URL(
+                "./js/hls.worker.js?v=" + window.__ottMediaRuntimeVersion,
+                window.location.href
+            ).href;
+        }
+    }
+
     function library(name, path) {
         if (libraries[name]) return libraries[name];
         libraries[name] = new Promise(function (resolve, reject) {
             var script = document.createElement("script");
-            script.src = new URL(path, window.location.href).href;
-            script.onload = resolve;
-            script.onerror = function () {
-                delete libraries[name];
+            script.src = new URL(
+                path +
+                    (name === "hls"
+                        ? "?v=" + window.__ottMediaRuntimeVersion
+                        : ""),
+                window.location.href
+            ).href;
+            var settled = false;
+            var timer = setTimeout(failed, 15000);
+            function failed() {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                // Defer deletion until the Promise assignment has completed.
+                Promise.resolve().then(function () { delete libraries[name]; });
                 script.remove();
                 reject(new Error("Bundled player unavailable"));
+            }
+            script.onload = function () {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (name === "hls") configureHlsWorker();
+                resolve();
             };
+            script.onerror = failed;
             document.head.appendChild(script);
         });
         return libraries[name];
@@ -136,6 +234,7 @@
 
     function hls(state, nativeFallback) {
         function start() {
+            configureHlsWorker();
             if (!active(state)) return;
             if (!window.Hls || !window.Hls.isSupported()) {
                 if (
@@ -147,7 +246,7 @@
                 return;
             }
             try {
-                var player = new window.Hls();
+                var player = new window.Hls(state.buffer.hls);
                 state.hls = player;
                 player.on(window.Hls.Events.MANIFEST_PARSED, function () {
                     if (active(state) && state.hls === player) playVideo(state);
@@ -188,10 +287,10 @@
             if (state.video.error) fail(state);
         }
         function watch() {
+            configureHlsWorker();
             if (!active(state) || !state.autoNative) return;
             if (
-                !window.Hls ||
-                !window.Hls.isSupported() ||
+                (window.Hls && !window.Hls.isSupported()) ||
                 typeof watchAutoNativePlayback !== "function"
             ) {
                 nativeOnly();
@@ -210,7 +309,7 @@
                     state.video.removeAttribute("src");
                     state.video.load();
                 } catch (_) {}
-                status("Loading…");
+                waiting(state, 30000);
                 if (fallback) hls(state, false);
                 else direct(state);
             }
@@ -223,14 +322,18 @@
                     fallback: function () {
                         switchEngine(true);
                     },
+                    loadHls: function (done) {
+                        library("hls", "./js/hls.min.js").then(function () {
+                            done(window.Hls || null);
+                        }, function () { done(null); });
+                    },
                     restore: function () {
                         switchEngine(false);
                     },
                 }
             );
         }
-        if (window.Hls) watch();
-        else library("hls", "./js/hls.min.js").then(watch, nativeOnly);
+        watch();
     }
 
     function dash(state) {
@@ -248,6 +351,8 @@
                 }
                 var player = new window.shaka.Player();
                 state.shaka = player;
+                if (typeof player.configure === "function")
+                    player.configure({ streaming: state.buffer.shaka });
                 player.addEventListener("error", function (event) {
                     if (
                         active(state) &&
@@ -256,18 +361,20 @@
                     )
                         fail(state);
                 });
-                Promise.resolve(player.attach(state.video)).then(function () {
-                    if (active(state) && state.shaka === player)
-                        return player.load(state.url);
-                }).then(
-                    function () {
+                Promise.resolve(player.attach(state.video))
+                    .then(function () {
                         if (active(state) && state.shaka === player)
-                            playVideo(state);
-                    },
-                    function () {
-                        if (active(state)) fail(state);
-                    }
-                );
+                            return player.load(state.url);
+                    })
+                    .then(
+                        function () {
+                            if (active(state) && state.shaka === player)
+                                playVideo(state);
+                        },
+                        function () {
+                            if (active(state)) fail(state);
+                        }
+                    );
             } catch (_) {
                 fail(state);
             }
@@ -291,6 +398,7 @@
         )
             return;
         lastSession = request.session;
+        updateLabels(request.labels);
         stop();
         var previous = document.getElementById("ottplay-pip-video");
         var video = document.createElement("video");
@@ -316,16 +424,22 @@
             autoNative: false,
             autoCancel: null,
             playbackEpoch: 0,
+            waitTimer: null,
+            buffer: coreBufferPolicy(window, request.url, request.url, request.bufferSeconds, true, true),
         };
         current = state;
-        status("Loading…");
+        waiting(state, 30000);
         video.onplaying = function () {
             if (!active(state)) return;
+            if (state.waitTimer != null) clearTimeout(state.waitTimer);
+            state.waitTimer = null;
             status("");
             if (state.started) return;
             state.started = true;
             report(state, "playing");
         };
+        video.addEventListener("waiting", function () { waiting(state, 45000); });
+        video.addEventListener("stalled", function () { waiting(state, 45000); });
         video.onerror = function () {
             var code = video.error && video.error.code;
             if (state.autoNative && (code === 3 || code === 4)) return;
@@ -348,6 +462,15 @@
 
     function boot() {
         if (booted) return;
+        status(labels.loading);
+        if (
+            window.__ottRuntimePolyfillsReady !== true ||
+            !/^[a-f0-9]{16}$/.test(window.__ottMediaRuntimeVersion || "") ||
+            typeof coreBufferPolicy !== "function"
+        ) {
+            status(labels.runtime);
+            return;
+        }
         booted = true;
         document.addEventListener("mousedown", function (event) {
             if (event.button !== 0) return;
@@ -362,21 +485,28 @@
         window.addEventListener("pagehide", stop);
         try {
             var readyLifecycle = lifecycle;
+            bootTimer = setTimeout(function () {
+                bootTimer = null;
+                if (lifecycle === readyLifecycle && !current) status(labels.startup);
+            }, 30000);
             invoke("pip_player_event", {
                 event: "ready",
                 instance: instance,
                 session: 0,
             }).then(
                 function (request) {
+                    if (bootTimer != null) clearTimeout(bootTimer);
+                    bootTimer = null;
                     if (lifecycle === readyLifecycle) play(request);
                 },
                 function () {
-                    if (lifecycle === readyLifecycle)
-                        status("Player could not start");
+                    if (bootTimer != null) clearTimeout(bootTimer);
+                    bootTimer = null;
+                    if (lifecycle === readyLifecycle) status(labels.startup);
                 }
             );
         } catch (_) {
-            status("Player could not start");
+            status(labels.startup);
         }
     }
     if (document.readyState === "loading")

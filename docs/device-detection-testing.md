@@ -2,7 +2,7 @@
 
 Device selection happens twice: in `index.html` before the bundle loads, then
 in `src/app/device.ts` inside the classic bundle. Both must select the same
-`stb/<device>/stb.js`. An explicit `/f/<device>/` path takes precedence over
+`devices/<device>/device.js`. An explicit `/f/<device>/` path takes precedence over
 user-agent and native API signals, including nested `lg/*` and `samsung/*` paths.
 
 ## Automated checks
@@ -53,12 +53,31 @@ Chromium UA emulation does not reproduce a TV's engine version, firmware,
 native services, decoder or DRM implementation. ES5 parsing separately protects
 the syntax requirements of older engines.
 
+## Magic Remote on a physical LG
+
+The browser tests cover hover, wheel, click and directional-key transitions.
+They cannot prove that LG firmware makes its native pointer visible. The player
+does not force that pointer on or off. LG switches to directional mode when an
+arrow is pressed; shaking the remote switches back to pointer mode.
+
+If the pointer is missing, first compare the LG Home screen with the player and
+record whether the player was opened by Media Station X or the TV browser.
+Then open **Information → Stats for nerds** in the player. This enables diagnostics
+for the current page without restarting playback. The LG input line reports
+cursor visibility, document focus and input-event counts. Move the remote and
+click while watching the counts; `unknown` means no cursor-visibility event has
+been received, not that the pointer is hidden. Input diagnostics do not capture
+coordinates or typed text and never cancel events or change pointer mode.
+
+See LG's [Magic Remote guide](https://webostv.developer.lge.com/develop/guides/magic-remote)
+and [system UI visibility events](https://webostv.developer.lge.com/develop/guides/system-ui-visibility).
+
 ## Official LG webOS TV Simulator
 
-Install the [LG Simulator](https://webostv.developer.lge.com/develop/tools/simulator-installation)
-for the desired version and host OS, accepting its SDK agreement separately.
-The webOS TV 25 and 26 macOS downloads support ARM64. The SDK is not downloaded
-by CI or redistributed in this repository.
+The launcher installs the official [LG Simulator](https://webostv.developer.lge.com/develop/tools/simulator-installation)
+if missing; it does not install or require the webOS CLI. Automatic simulator installation targets webOS TV 26
+on Apple Silicon; other versions and hosts can use a separately installed SDK
+via `--sdk`. SDK packages are downloaded from LG, never redistributed here.
 
 Run the hosted app against the existing local stack:
 
@@ -66,37 +85,47 @@ Run the hosted app against the existing local stack:
 ./scripts/run-webos-simulator.sh
 ```
 
-The defaults are webOS TV 26 and `http://127.0.0.1:8095/`. The launcher checks
+The defaults are webOS TV 26 and `http://127.0.0.1:8443/`. The launcher checks
 `/health` and the player page, prepares `build/device-webos-simulator`, then
-calls LG's `ares-launch`. It does not start another server, deploy a build or
+starts the newest compatible installed Simulator with the app directory. It does not start another server, deploy a build or
 require local `dist/` files. The player uses the build already deployed to the
 stack. Port 8090 belongs to the playlist proxy, not the player.
 
-Install the official [webOS CLI](https://webostv.developer.lge.com/develop/tools/cli-installation)
-once, for example in a user-owned directory:
+To install prerequisites without launching the player:
 
 ```sh
-npm install --prefix "$HOME/.local/share/ottplay/webos-cli" @webos-tools/cli
+./scripts/setup-webos-simulator.sh
 ```
 
-The shell launcher checks `WEBOS_CLI`, then `ares-launch` on `PATH`, then that
-user-local installation. On the first launch, register the extracted Simulator
-SDK directory with the CLI:
+The bundled launcher uses only Node.js built-ins and passes arguments without a
+shell. Existing simulator registrations and installations are reused when their
+files still exist. A missing default SDK is restored automatically; temporary
+download files are removed after setup. Setup checks the pinned archive size and
+SHA-256 before extraction. `--no-install` disables automatic setup on launch;
+setup's `--archive` option accepts an already downloaded official ZIP.
+
+An explicit `--cli /path/to/ares-launch` or `WEBOS_CLI` selects an externally
+managed CLI. It is never installed or selected from `PATH` automatically.
+Read [CLI dependency security](webos-cli-security.md) before using this override.
+The older setup `--cli-only` option is a compatibility no-op because the bundled
+launcher needs no npm installation. To select another extracted
+Simulator directory:
 
 ```sh
 ./scripts/run-webos-simulator.sh --sdk "$HOME/Applications/webOS_TV_26_Simulator_1.5.0"
 ```
 
-The CLI remembers the directory for subsequent launches. Keep the SDK in a
-persistent directory, not `/tmp`. The directory passed to `--sdk` contains the
-Simulator `.app` on macOS, rather than being the `.app` itself. SDK installation
-and acceptance of its agreement remain separate from this script.
+Use `WEBOS_SDK_PATH` or repeat `--sdk` for subsequent launches from a custom
+location. Existing CLI registrations remain readable and are not rewritten.
+Keep the SDK in a persistent directory, not `/tmp`. The directory passed to `--sdk` contains the
+Simulator `.app` on macOS, rather than being the `.app` itself. Review the vendor
+license documents; any license dialogs remain interactive.
 
 Other examples:
 
 ```sh
 ./scripts/run-webos-simulator.sh --version 25 --sdk /path/to/webOS_TV_25_Simulator_1.4.1
-./scripts/run-webos-simulator.sh --url http://127.0.0.1:8095/
+./scripts/run-webos-simulator.sh --url http://127.0.0.1:8443/
 ./scripts/run-webos-simulator.sh --dry-run
 ./scripts/run-webos-simulator.sh --help
 ```
@@ -105,7 +134,8 @@ Other examples:
 same configuration through environment variables. `OTTP_DEVICE_TEST_PORT` is
 retained as a loopback URL fallback when `OTTP_PLAYER_URL` is not set. Explicit
 `--url` takes precedence. `--dry-run` prepares the app and prints the command
-without network checks or SDK execution. No SDK is downloaded automatically.
+without network checks, downloads or SDK execution. Missing dependencies appear
+in the printed setup plan.
 
 The launcher follows LG's
 [hosted web app](https://webostv.developer.lge.com/develop/getting-started/web-app-types)
@@ -142,13 +172,43 @@ Diagnostics are disabled in the Chromium CI matrix.
 In the [Simulator Inspector](https://webostv.developer.lge.com/develop/tools/simulator-dev-guide),
 record `navigator.userAgent`, `ott_device`, `keys.RETURN`, console errors and the
 loaded adapter request. Expect `lg/webos`, Back code 461 and
-`/stb/lg/webos/stb.js`. On a fresh profile, select a language and use the SDK's
+`/devices/lg/webos/device.js`. On a fresh profile, select a language and use the SDK's
 RCU Down, Back and OK buttons to check the first-run screen and language chooser.
-During playback, LG profiles default Left to action 1 (Menu). A saved Left
-assignment takes precedence, including action 14 (volume down); a correct LG
-profile alone does not prove its shortcut configuration. Other profiles retain
-the existing Left default of 14, and Right remains 13 (volume up). Assignments
-can be changed in **Settings > Button settings**.
+During playback, LG profiles default Left to action 1 (Menu) and Right to
+action 4 (Info). Press Right once for the channel footer, then again for the
+current programme details when EPG is available. A third press hides the
+information. Without programme details, repeated Right keeps the footer on
+its normal timeout instead of opening an empty panel. Check both animation
+settings and a guide that arrives after playback starts. Media descriptions
+containing only an image must still expand.
+webOS defaults Back to action 1 (confirm exit); NetCast and other profiles
+retain Back action 0. Other profiles retain Right action 13 (volume up).
+On the first LG startup after the Right-key upgrade, a stored Right action 13
+(volume up) is changed to action 4 (Info). Other assignments are preserved.
+New explicit volume assignments use the signed integer `+13` in the same
+`sARfun` key; existing integer readers still read action 13. This distinguishes
+a new choice from the old default without a separately persisted marker.
+Failed upgrade writes still use Info for that session and retry on the next
+startup. Explicit assignments survive reload and settings transaction rollback.
+Other profiles retain Left action 14 (volume down) and Right action 13.
+Assignments can be changed in **Settings > Button settings**. The guide remains
+available from Menu. Fullscreen Plex Left/Right retain ten-second seeking, and
+visible menus retain their own arrow navigation.
+
+Exercise both Back delivery paths: a numeric 461 key event and actual browser
+history traversal. The adapter retains one same-page history entry, so Back
+closes the player menu instead of navigating away. In unobstructed playback,
+the default Back action asks for confirmation; an open playback infobar is
+hidden first. Cancel must keep the player usable, and confirmation must exit
+only once. LG documents this distinction in its
+[Back button guide](https://webostv.developer.lge.com/develop/guides/back-button).
+
+Channel switching accepts delivered codes 427/428, Page Up/Down codes 33/34,
+and named ChannelUp/ChannelDown or PageUp/PageDown events. Test both directions
+on the actual launch shell: LG's
+[Magic Remote guide](https://webostv.developer.lge.com/develop/guides/magic-remote)
+marks Channel Up/Down unavailable to web apps, so a browser-generated event
+does not establish that a physical TV or host forwards those buttons.
 On webOS, both **STB settings** and **Interface settings** hide the playback
 engine selector. Playback chooses native HLS when supported, Shaka for DASH
 manifests, and hls.js when native HLS is unavailable or fails the Auto probe.
@@ -168,10 +228,12 @@ matrix and from physical-device acceptance.
 
 ## Android TV and Google TV
 
-Install the [Android command-line tools](https://developer.android.com/tools) and
-Java first. This launcher reuses `ANDROID_HOME` / `ANDROID_SDK_ROOT`, or finds a
-standard macOS/Linux SDK location, including the Homebrew SDK on Apple Silicon.
-Then install the official TV image and create an isolated AVD:
+Install Java first. Setup and launch install missing [Android command-line tools](https://developer.android.com/tools),
+emulator packages, the TV system image and an isolated AVD (virtual device).
+The launcher reuses `ANDROID_HOME` / `ANDROID_SDK_ROOT`, or finds a standard
+macOS/Linux SDK location, including the Homebrew SDK on Apple Silicon.
+Command-line tools are downloaded from Google with pinned checksums on macOS
+ARM64/Intel and Linux x86_64. The separate setup step is optional:
 
 ```sh
 ./scripts/setup-android-tv-emulator.sh
@@ -182,22 +244,27 @@ Then install the official TV image and create an isolated AVD:
 The default is Android TV API 36, the `tv_1080p` hardware profile and the name
 `OttplayAndroidTV`. The image uses ARM64 on Apple Silicon and x86_64 on Intel.
 `--google-tv` selects the separate Google TV image and `OttplayGoogleTV` name;
-pass it to both setup and run. Each image needs substantial disk space: the
-API 36 Android TV package alone extracts an 8 GB system image, before writable
-AVD storage. Install only the variants you need.
+use `./scripts/run-android-tv-emulator.sh --google-tv` to install and launch it.
+If using the separate setup command, pass the flag there too. Each image needs
+substantial disk space: the API 36 Android TV package alone extracts an 8 GB
+system image, before writable AVD storage. Install only the variants you need.
 
-Setup leaves SDK license prompts interactive. It never accepts terms for you
-and never overwrites an AVD. A matching existing AVD is retained; a conflicting
-image requires a different `--avd` name. Existing SDK packages are reused.
+Setup and launch leave SDK license prompts interactive. They never accept terms
+for you and never overwrite an AVD. A matching existing AVD is retained; a
+conflicting image requires a different `--avd` name. Existing SDK packages are reused.
 Setup also installs Android platform 36 and build-tools 36.0.0 when missing; the
 default launcher uses these with Java 17+ to build its small WebView test app.
+An existing AVD keeps its selected image and API version on launch. Missing
+packages are restored without replacing the device. `--no-install` disables
+automatic installation on launch; `--stop` never installs anything. `--dry-run`
+prints the setup/launch plan without downloading or creating a virtual device.
 Use `--image`, `--device`, `--avd` and `--sdk` to select another TV configuration.
 `--data-size 2048` is the default writable partition size in MB; it is applied
 only when creating a new AVD and never resizes an existing profile.
 For example, `--image 'system-images;android-35;android-tv;x86_64'` is an Intel
 host example, not a way to virtualize x86 through Rosetta on Apple Silicon.
 
-Run without arguments opens the existing hosted player at `http://127.0.0.1:8095/`.
+Run without arguments opens the existing hosted player at `http://127.0.0.1:8443/`.
 It checks the companion and player page, builds a small test APK with the installed
 SDK, boots or reuses the named TV AVD, installs the APK and opens the URL. A browser
 is not required: the test app uses the system
@@ -223,8 +290,8 @@ The APK appends `OttplayTestWebView/1.0` to the standard WebView user agent.
 Only this marked Android host gets an `auto` engine setting by default: `.m3u8`
 uses hls.js when MSE is supported, `.mpd` uses Shaka, and progressive video uses
 HTML5. Existing explicit engine preferences remain selected; choose `auto` once
-in settings to replace a saved manual choice. The loader uses hls.js 1.7.3 for
-this host, with the bundled legacy version as its CDN failure fallback. Native
+in settings to replace a saved manual choice. All hosts load the same bundled
+hls.js 1.7.4 after the shared ES5 runtime; no CDN or device-specific version is selected. Native
 Android bridges and unmarked Android hosts keep their existing engine policy.
 The APK and the hosted frontend must both be updated for this behavior.
 These engines still use the WebView's media decoder; changing the JavaScript
@@ -267,8 +334,8 @@ creates the guest keyboard only when `hw.keyboard` is enabled. A TV profile with
 `hw.dPad=yes` and `hw.keyboard=no` can therefore show remote buttons that send no
 key events into Android. Dry runs and `--stop` do not repair configuration.
 
-After boot, ADB reverses ports 8095 and 8090 for this emulator only, so the same
-`http://127.0.0.1:8095/` player and `http://127.0.0.1:8090/` playlist addresses
+After boot, ADB reverses ports 8443 and 8090 for this emulator only, so the same
+`http://127.0.0.1:8443/` player and `http://127.0.0.1:8090/` playlist addresses
 reach the host stack. A custom player URL using loopback also reverses its port.
 The script does not start that stack. The normal Android
 [host alias `10.0.2.2`](https://developer.android.com/studio/run/emulator-networking)
@@ -295,7 +362,8 @@ Android OS in CI.
 ## Samsung TV Web Simulator on macOS
 
 The standalone Samsung TV Web Simulator is an Intel NW.js application. It is
-separate from the Tizen TV firmware emulator. Install the pinned official package:
+separate from the Tizen TV firmware emulator. The launcher installs the pinned
+official package if missing; the separate setup step is optional:
 
 ```sh
 ./scripts/setup-tizen-simulator.sh
@@ -308,12 +376,17 @@ SHA256, validates archive paths, and extracts to
 `~/.local/share/ottplay/tizen-tv-simulator/10.0.6`. It neither runs a vendor
 installer nor accepts license dialogs. Review the Samsung license documents
 included with the package; any acceptance dialog remains a user action.
-An existing destination is never overwritten. `--destination` and `--cache`
-select other locations. The vendor SDK and its archive are not committed.
+A working installation is reused. Other existing destinations are never
+overwritten. `--destination` and `--cache` select other locations. A newly
+downloaded archive is removed after successful extraction unless `--keep-archive`
+is set; pre-existing cached archives are preserved. The vendor SDK and its
+archive are not committed.
 
 Run accepts `--sdk` or `TIZEN_SIMULATOR_SDK` for an existing Tizen Studio root,
-`sec-tv-simulator` directory, or `nwjs.app`. Without arguments it opens the local
-player; `--home` opens the simulator home screen. `--app` accepts a local Tizen
+`sec-tv-simulator` directory, or `nwjs.app`. An explicit SDK path must be valid;
+automatic installation applies when no override is supplied and the standard
+user-local package and `~/tizen-studio` have no simulator. Without arguments it
+opens the local player; `--home` opens the simulator home screen. `--app` accepts a local Tizen
 app HTML entry point with a valid `config.xml` manifest in the same directory,
 using the same
 `--file=file:///...` convention as
@@ -333,7 +406,7 @@ not require registration. See [Samsung's remote control guide](https://developer
 Samsung's [Simulator limitations](https://developer.samsung.com/smarttv/develop/getting-started/using-sdk/tv-simulator.html)
 exclude hosted applications, DRM and real HLS playback (HLS uses a dummy video).
 Consequently this is useful for local UI/API checks; the webOS redirect launcher
-on 8095 cannot be reused as a Samsung media compatibility test.
+on 8443 cannot be reused as a Samsung media compatibility test.
 
 For an **experimental server UI check**, run the launcher without arguments. It
 checks the existing companion and player page, generates a small local Tizen app
@@ -343,7 +416,7 @@ with the required manifest and redirect, and opens it in the simulator:
 ./scripts/run-tizen-simulator.sh
 ```
 
-The default player URL is `http://127.0.0.1:8095/`; `--url` or `OTTP_PLAYER_URL`
+The default player URL is `http://127.0.0.1:8443/`; `--url` or `OTTP_PLAYER_URL`
 overrides it. The launcher resolves its files relative to the script, so it also
 works when invoked by an absolute path from another directory. `--dry-run` prepares
 the app and prints the command without checking the server or opening the SDK.

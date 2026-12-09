@@ -52,6 +52,29 @@ function write(folder, file, bytes) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, bytes);
 }
+function inlineScriptSource(html) {
+    const parsed = new JSDOM(html);
+    try {
+        return Array.from(
+            parsed.window.document.querySelectorAll("script:not([src])"),
+            (script) => script.textContent
+        ).join("\n");
+    } finally {
+        parsed.window.close();
+    }
+}
+assert.equal(
+    inlineScriptSource(
+        '<script data-label=">">window.first = 1;</script >' +
+            '<script src="/external.js">window.external = 1;</script>' +
+            "<!-- <script>window.comment = 1;</script> -->" +
+            "<SCRIPT>window.second = 2;</SCRIPT\t>"
+    ),
+    "window.first = 1;\nwindow.second = 2;"
+);
+pass(
+    "inline boot script extraction follows HTML parsing for attributes, comments and closing-tag whitespace"
+);
 function nodes(code, predicate) {
     const ast = ts.createSourceFile(
         "fixture.ts",
@@ -84,11 +107,10 @@ const family = one(
         node.name.getText() === "fontFamilyList"
 );
 const fontOptions = one(
-    indexSource,
+    read("src/ui/subtitle-appearance.ts"),
     (node) =>
-        ts.isBinaryExpression(node) &&
-        node.operatorToken.kind === ts.SyntaxKind.BarBarToken &&
-        node.left.getText() === "w.__ottNativeFontOptions"
+        ts.isFunctionDeclaration(node) &&
+        node.name?.text === "interfaceFontOptions"
 );
 const applyFamily = one(
     indexSource,
@@ -116,7 +138,9 @@ const app = compile(
         "var w = window;",
         "var " + family + ";",
         ...coreIcons.map((node) => "var " + node + ";"),
-        "function fixtureFontOptions() { return " + fontOptions + "; }",
+        "var fixtureFontOptions = (function(host) {" +
+            fontOptions +
+            "; return function() { return interfaceFontOptions(_); }; })(window);",
         "function fixtureApplyFont() { var " +
             fallback +
             "; " +
@@ -140,34 +164,45 @@ function fixture(name, play) {
     const folder = path.join(temp, name);
     fs.mkdirSync(folder);
     write(folder, "index.html", read("index.html"));
-    write(folder, "dist/stbPlayer.js", app);
+    write(folder, "dist/player.js", app);
+    write(
+        folder,
+        "dist/shaka-tracks.js",
+        ts.transpileModule(read("src/core/shaka-tracks.ts"), {
+            compilerOptions: { target: ts.ScriptTarget.ES5 },
+        }).outputText
+    );
     for (const top of ["js", "fonts"]) {
         for (const file of walk(path.join(root, top)))
             write(folder, path.relative(root, file), fs.readFileSync(file));
     }
-    write(folder, "stbPlayer/1280.css", read("stbPlayer/1280.css"));
-    for (const lang of fs.readdirSync(path.join(root, "stbPlayer")))
-        if (/^_.*\.js$/.test(lang))
-            write(folder, "stbPlayer/" + lang, read("stbPlayer/" + lang));
+    write(folder, "styles/player.css", read("styles/player.css"));
+    for (const lang of fs.readdirSync(path.join(root, "locales")))
+        if (/\.js$/.test(lang))
+            write(folder, "locales/" + lang, read("locales/" + lang));
     for (const device of ["android", "pc"])
         write(
             folder,
-            "stb/" + device + "/stb.js",
-            read("stb/" + device + "/stb.js")
+            "devices/" + device + "/device.js",
+            read("devices/" + device + "/device.js")
         );
     const providers = play
-        ? ["demo", "m3u", "stalker", "xtream"]
+        ? ["demo", "m3u", "plex", "stalker", "vportal", "xtream"]
         : fs
-              .readdirSync(path.join(root, "prov"))
+              .readdirSync(path.join(root, "providers"))
               .filter((id) =>
-                  fs.existsSync(path.join(root, "prov", id, "prov.js"))
+                  fs.existsSync(path.join(root, "providers", id, "provider.js"))
               );
-    for (const id of providers)
+    for (const id of providers) {
+        // New managed families have no retained historical provider.js oracle.
+        if (!fs.existsSync(path.join(root, "providers", id, "provider.js")))
+            continue;
         write(
             folder,
-            "prov/" + id + "/prov.js",
-            read("prov/" + id + "/prov.js")
+            "providers/" + id + "/provider.js",
+            read("providers/" + id + "/provider.js")
         );
+    }
     return folder;
 }
 function verifyStage(folder, platform) {
@@ -226,12 +261,17 @@ function verifyStage(folder, platform) {
     );
     assert.equal(
         doc.window.document.querySelector("script").getAttribute("src"),
+        "./js/runtime-polyfills.js?v=" +
+            JSON.parse(read("js/media-runtime.json")).runtimeVersion
+    );
+    assert.equal(
+        doc.window.document.querySelectorAll("script")[1].getAttribute("src"),
         "./js/native-environment.js"
     );
     doc.window.close();
     pass(
         platform +
-            " stage: exact npm bytes/licenses, no custom fonts/PUA, environment first"
+            " stage: exact npm bytes/licenses, no custom fonts/PUA, polyfills before environment"
     );
 }
 function browser(folder, platform) {
@@ -262,6 +302,10 @@ function browser(folder, platform) {
         throw new Error("Unexpected WebSocket");
     };
     w.eval(
+        fs.readFileSync(path.join(folder, "js/runtime-polyfills.js"), "utf8")
+    );
+    assert.equal(w.__ottRuntimePolyfillsReady, true);
+    w.eval(
         fs.readFileSync(path.join(folder, "js/native-environment.js"), "utf8")
     );
     w.settings = { fontSize: 0 };
@@ -275,21 +319,38 @@ function browser(folder, platform) {
     const loaded = [];
     w.loadCSS = () => {};
     w.loadSTB = () =>
-        w.eval(fs.readFileSync(path.join(folder, "dist/stbPlayer.js"), "utf8"));
+        w.eval(fs.readFileSync(path.join(folder, "dist/player.js"), "utf8"));
     w.loadJS = (url, done) => {
         assert(
-            url.startsWith("/js/"),
+            url.startsWith("/js/") || url === "/dist/shaka-tracks.js?fixture",
             "Native boot requested a non-local dependency: " + url
         );
         loaded.push(url);
-        w.eval(fs.readFileSync(path.join(folder, url.slice(1)), "utf8"));
+        w.eval(
+            fs.readFileSync(
+                path.join(folder, url.slice(1).split("?")[0]),
+                "utf8"
+            )
+        );
         done();
     };
-    const inline = Array.from(
-        read("index.html").matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi),
-        (match) => match[1]
-    ).join("\n");
-    for (const name of ["loadJQ", "loadLibraries"])
+    const inline = inlineScriptSource(read("index.html"));
+    w.eval(
+        "var " +
+            one(
+                inline,
+                (node) =>
+                    ts.isVariableDeclaration(node) &&
+                    node.name.getText() === "mediaEngineLoads"
+            ) +
+            ";"
+    );
+    for (const name of [
+        "loadJQ",
+        "loadLibraries",
+        "loadStandardLibraries",
+        "loadMediaEngine",
+    ])
         w.eval(
             one(
                 inline,
@@ -297,13 +358,54 @@ function browser(folder, platform) {
                     ts.isFunctionDeclaration(node) && node.name?.text === name
             )
         );
-    w.loadJQ();
-    assert.deepEqual(loaded, [
-        "/js/jquery.min.js",
-        "/js/hls.min.js",
-        "/js/shaka-player.compiled.js",
-    ]);
+    w.loadJS("/js/ottplay-core.js", () => {
+        const guide = new w.OttPlayCore.NativeGuide(
+            [
+                ["news", "News"],
+                ["film", "Films"],
+            ],
+            "web",
+            (value) => value.length,
+            (value) => value
+        );
+        assert.equal(guide.resolve("", ["News Extra", "Films"]), "film");
+        w.loadJQ();
+    });
+    assert.deepEqual(
+        loaded,
+        ["/js/ottplay-core.js", "/js/jquery.min.js"],
+        "Native UI starts without downloading either playback engine"
+    );
     assert.equal(w.fixturePlayerSawEnvironment, true);
+    assert.equal(typeof w.Hls, "undefined");
+    assert.equal(typeof w.shaka, "undefined");
+    w.loadMediaEngine("hls", (ready) => assert.equal(ready, true));
+    assert.deepEqual(
+        loaded,
+        [
+            "/js/ottplay-core.js",
+            "/js/jquery.min.js",
+            "/js/hls.min.js?v=" + w.__ottMediaRuntimeVersion,
+        ],
+        "Demand loads only the selected local native engine"
+    );
+    assert.equal(
+        w.Hls.DefaultConfig.workerPath,
+        "/js/hls.worker.js?v=" + w.__ottMediaRuntimeVersion
+    );
+    assert.equal(typeof w.shaka, "undefined");
+    w.loadMediaEngine("shaka", (ready) => assert.equal(ready, true));
+    assert.deepEqual(
+        loaded,
+        [
+            "/js/ottplay-core.js",
+            "/js/jquery.min.js",
+            "/js/hls.min.js?v=" + w.__ottMediaRuntimeVersion,
+            "/js/shaka-player.compiled.js",
+            "/dist/shaka-tracks.js?fixture",
+        ],
+        "Both demanded libraries retain their reviewed local native paths"
+    );
     return dom;
 }
 function jqResult(xhr) {
@@ -355,7 +457,8 @@ async function smoke(folder, platform) {
             "JSDOM must not claim MSE codec support"
         );
         pass(
-            platform + " production boot loads current HLS/Shaka APIs locally"
+            platform +
+                " boot omits engines; explicit demand loads current local HLS/Shaka APIs"
         );
         const names = [
             "System",
@@ -373,6 +476,8 @@ async function smoke(folder, platform) {
             w.fixtureApplyFont();
             const option = w.document.createElement("div");
             option.innerHTML = w.fixtureFontOptions()[index];
+            w.document.body.appendChild(option);
+            assert.equal(option.querySelector("[style]"), null);
             assert.equal(option.textContent, names[index]);
             assert.equal(
                 w.settings.fontSize,
@@ -381,13 +486,18 @@ async function smoke(folder, platform) {
             );
             assert.equal(
                 w.document.body.style.fontFamily,
-                option.firstElementChild.style.fontFamily
+                w.getComputedStyle(option.firstElementChild).fontFamily
             );
             assert.match(
                 w.document.body.style.fontFamily,
                 /(?:sans-serif|serif|cursive)/
             );
+            option.remove();
         }
+        assert.equal(
+            w.document.querySelectorAll("#ott-font-samples").length,
+            1
+        );
         pass(platform + " all seven saved font indices map to OS font options");
         const rows = $("#rows");
         assert.equal(rows.html('<button class="entry">One</button>'), rows);
@@ -557,6 +667,45 @@ async function main() {
             await smoke(folder, platform);
         }
         const tauri = path.join(temp, "tauri");
+        const blockNotice = path.join(
+            tauri,
+            "licenses/native/block-0.1.6-LICENSE.txt"
+        );
+        const blockNoticeBytes = fs.readFileSync(blockNotice);
+        fs.rmSync(blockNotice);
+        assert.throws(() => auditNativeRuntime(tauri), /block-0\.1\.6-LICENSE/);
+        fs.writeFileSync(blockNotice, "incomplete notice");
+        assert.throws(
+            () => auditNativeRuntime(tauri),
+            /copyright and permission/
+        );
+        fs.writeFileSync(blockNotice, blockNoticeBytes);
+        pass(
+            "Tauri staging preserves the complete Blocks runtime license notice"
+        );
+        for (const name of [
+            "media-companion-native.txt",
+            "media-companion-native-sources.json",
+        ]) {
+            const notice = path.join(tauri, "licenses/native", name);
+            const originalNotice = fs.readFileSync(notice);
+            fs.writeFileSync(notice, "incomplete notice");
+            assert.throws(
+                () => auditNativeRuntime(tauri),
+                /Media companion dependency notices must remain intact/
+            );
+            fs.writeFileSync(notice, originalNotice);
+        }
+        pass(
+            "native media companion notices and source provenance remain intact"
+        );
+        const core = path.join(tauri, "js/ottplay-core.js");
+        const coreBytes = fs.readFileSync(core);
+        fs.rmSync(core);
+        assert.throws(() => auditNativeRuntime(tauri), /ottplay-core/);
+        fs.writeFileSync(core, "/* wrong revision */");
+        assert.throws(() => auditNativeRuntime(tauri), /shared core/);
+        fs.writeFileSync(core, coreBytes);
         const hls = path.join(tauri, "js/hls.min.js");
         const bytes = fs.readFileSync(hls);
         fs.appendFileSync(hls, "\n/*tampered*/");
