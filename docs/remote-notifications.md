@@ -1,0 +1,163 @@
+# Notification presentation
+
+Local player feedback and remote notifications use the same card renderer.
+Window-setting confirmations, Favorites feedback and short error messages no
+longer use the older black notice with a yellow edge. Local feedback works
+without a remote-control connection and is independent of the remote receive
+switch. A new local notice replaces the previous local notice.
+
+Home Assistant events appear as temporary cards over an active player. The
+controller supplies the title and message; the player adds the English severity
+label **Home update**, **Attention**, or **Alert**. Translate controller templates
+at their source rather than changing entity names or translating incoming text
+inside the player.
+
+The cards size themselves against the viewport, independently of the player
+skin's text size. Text ranges from 13 to 20 CSS pixels in current browsers, with
+a 14-pixel fallback. A card is at most 24 text units wide and stays within the
+window margins. Compact windows reduce padding and the number of visible text
+lines. Long titles and messages are clipped to bounded previews so three
+simultaneous notifications fit normal small windows. This is a transient preview,
+not a complete event history; keep controller messages concise.
+
+The default information footer has alpha 0.70 (30% transparency). Notification
+surfaces use 80% of the previous capped footer-plus-0.08 opacity, giving default
+alpha 0.624 (37.6% transparency). The value updates with the footer's opacity
+setting and never exceeds 0.8. Older WebViews without CSS custom properties use
+the same 0.624 default surface. The solid RGB base is
+22,28,39. The surface, text and icon share the same opacity animation without
+changing this configured surface alpha.
+
+Cards enter from the right over 480 ms, revealing their height. The background
+starts at opacity 0.04. After the entrance finishes, all layers hold for 500 ms,
+then gradually become more transparent, ending at opacity 0.18 rather than the
+previous 0.04. Text and icons fade together with the surface. The final
+320 ms also slide and close the card to the right without restarting the fade.
+As fading begins, the label and title move upward through a clipping window
+over 960 ms. The window shrinks continuously from its measured height to zero,
+so removing a line does not abruptly change the card's height. The message stays in
+the compact card until its original expiry. Reduced-motion mode keeps all
+three text rows static. Each new card also receives a fixed random downward
+offset of 0–5 CSS pixels, independently of its entrance and exit transforms.
+Offsets do not accumulate or move already displayed cards; this small variation
+is not a guarantee against display burn-in.
+Image snapshots retain their own entrance and fade, independently of text cards.
+Images use their actual display time for this animation; loading an image never
+extends the original expiry. A short remaining lifetime can truncate the
+entrance or hold. Inactivity and explicit clearing still remove cards immediately.
+
+Severity has a text label, decorative badge and a uniformly thin, closed
+1 CSS pixel outline in the same accent color. The badge matches the native LG
+presentation: twelve dots form a brightness trail that circles the stationary
+severity glyph once per second. The ring scales with the badge, fades with it
+and stays in place when repeated seek feedback updates the existing card.
+It uses CSS animation without extra timers, image downloads or frame polling;
+reduced-motion and low-memory/low-core modes keep the ring static.
+Older WebViews retain fixed-font,
+word-wrap and bounded-height fallbacks. Layout does not require backdrop filters,
+flex gap or external fonts. Heading height is measured when a card appears and
+when the viewport resizes; no animation-frame polling is needed. Low-memory or
+low-core-count devices use a simpler slide without the reveal mask and shadow.
+Reduced-motion settings
+disable all card motion and fading.
+
+Presentation does not change delivery: cards never take focus or pointer input,
+never wake a sleeping player, retain the bounded three-card queue and existing
+expiry/deduplication rules, and disappear when the player becomes inactive.
+All local and remote text is rendered literally with `textContent`. Settings
+confirmations use localized words such as **On** and **Off**, rather than HTML
+used to draw the settings list's graphical indicators.
+
+## Verification
+
+```sh
+npm run build
+node tests/test_remote_notifications.cjs
+node tests/test_command_server.cjs
+npx playwright test tests/browser/remote-notifications.spec.cjs tests/browser/notification-persistence.spec.cjs
+```
+
+The browser suite checks 640×360 (including installed-app titlebar geometry),
+960×540, 320×568, 844×390 and 1920×1080 viewports. It forces the surrounding
+player font to 48 pixels to detect inherited-size regressions and tests three
+cards, long unbroken strings, literal HTML-like input, reduced motion and
+standby clearing. It saves screenshots of the built player over synthetic
+bright and dark backgrounds; these are contrast/layout fixtures, not footage
+or physical-device certification. Native Tauri/LG/Android acceptance remains
+part of release validation.
+
+### Layout examples
+
+These are rendered screenshots of the built player with synthetic backgrounds
+and deliberately long test messages. Physical device playback is not simulated.
+
+Compact 640×360 window with installed-app titlebar spacing:
+
+![Compact notification layout](images/remote-notifications/compact.png)
+
+1920×1080 viewport:
+
+![Fullscreen notification layout](images/remote-notifications/fullscreen.png)
+
+320×568 portrait viewport:
+
+![Portrait notification layout](images/remote-notifications/portrait.png)
+
+## Per-install receive switch
+
+One durable installation setting, `sNotificationsEnabled`, controls both text
+and camera snapshots. A missing value means enabled. It is not a provider or
+media-profile preference, is not exported with profiles, and profile/local
+backup restore cannot overwrite it.
+
+The runtime-fenced `notifications` RPC accepts
+`{version:1, operation:"get", runtime}` or
+`{version:1, operation:"set", runtime, enabled:boolean}`. A successful reply
+contains `{version:1, runtime, operation, enabled, persisted:true}`. A set first
+writes and verifies persistent storage; only then does it change the receiver.
+The command works during standby and strict kiosk without waking the player.
+Storage failure is reported, not presented as a saved preference. Startup
+distinguishes an absent preference from an unreadable durable store and disables
+reception in the latter case. A rejected stale-runtime request echoes its
+validated original runtime, so the controller can acknowledge the failure.
+
+Turning reception off aborts pending notification/media requests, removes cards
+and image URLs, and retires the viewing-session identity. Command reception
+continues, so remote re-enable remains possible. Turning reception back on starts
+a fresh session: expired or previous-session events are not replayed.
+
+The first poll uses the legacy `runtime` and `active` query only. A controller
+may advertise `capabilities:{enabled:true,media:["jpeg-v1"]}` in its response.
+Only then are the corresponding `enabled` and `media=jpeg-v1` query parameters
+sent. Disabled reception always advertises `active=false`, including to older
+controllers. A controller rollback rejecting optional fields triggers a legacy
+retry instead of breaking the command lane.
+
+## Motion snapshots
+
+The initial media format is one JPEG snapshot, not a second video stream. A media notification creates no label, title, message or icon DOM nodes. Its card stays hidden until JPEG decoding succeeds, then displays only the complete image edge to edge inside the thin rounded border. Width is bounded by the normal card width, viewport width and 40% of viewport height while preserving the validated JPEG aspect ratio, including 4:3 and portrait images. Resizing recomputes these bounds. Fetch/decode failure, expiry or replacement removes the media card entirely; no empty frame or text fallback remains. Standalone notifications without a media descriptor retain the normal text layout (including controller-side text fallback when no snapshot was obtained).
+Motion-cleared events are filtered by the controller; light, outlet and occupancy
+off events are unaffected. The player does not infer event types from translated
+message text. Motion templates use the title `Motion` and the entity name alone
+as the message (for example, `Front door`). The controller owns this wording;
+the renderer does not strip suffixes from incoming text.
+
+An optional `media` descriptor contains an opaque 32-hex `id`, `kind:"image"`,
+`content_type:"image/jpeg"`, `width` (1–640), `height` (1–360), and `bytes`
+(1–163840). No camera URL or credentials are sent to the player. It obtains
+`/api/notifications/media?id=…&runtime=…` under the configured controller base,
+preserving an optional `device_id`, and sends device authorization in a header.
+The response is bounded to 224 KiB JSON with the same identity/dimensions/length,
+`data_base64`, `server_time` and `expires_at` (seconds).
+
+Media requires a bounded, abortable Fetch stream, rejected redirects and temporary
+Blob URLs. The controller must allow the authorized browser request through
+CORS. Unsupported browser/WebView transports do not advertise JPEG support and
+receive ordinary text notifications. If an unusable media descriptor nevertheless
+arrives, its hidden card is removed. The client never uses the unbounded
+command-string transport or an unauthenticated image URL.
+Only one image request/preview is owned at a time. New media retires the previous
+preview; expiry, off, standby, hidden state and reconfiguration dispose it. JPEG
+frame dimensions are checked before browser decode. Late async callbacks cannot
+attach images to a retired receiver/session. Snapshots are never written to
+persistent storage and do not change the primary player source or audio.

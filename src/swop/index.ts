@@ -1,18 +1,26 @@
 /**
- * Remote text entry (swop) — Cloudflare Worker session handoff for the ♥™ VKB key.
+ * Remote text entry (swop) — session handoff for native input and the ♥™ VKB key.
  *
- * Uses allowlisted Device UUID (`X-Swop-Client-Id`) against `settings.swopBaseUrl`.
+ * Uses a server-authenticated same-origin relay against `settings.swopBaseUrl`.
+ * The Device UUID identifies sessions; installation credentials stay on the server.
  * Optional same-origin `/local/swop.json` (gitignored; written by local install) can
  * inject base URL + clientId without committing private operator hostnames.
  */
 
 import { translate as _ } from "../localization";
 import { saveSettings, settings } from "../settings";
-import { makeQrSvg } from "../utils/qrcode";
+import {
+    type SwopSessionResponse as SessionResponse,
+    type SwopValueResponse as ValResponse,
+    validSwopClientId,
+    wire,
+} from "../shared/wire-contracts";
+import { makeQrSvg } from "../utils/qr-code";
+import { openHereNowSwop } from "./herenow-ui";
 
 declare var $: any;
 declare var keys: any;
-declare var btnDiv: (
+declare var renderButtonHint: (
     keyLabel: number,
     label: string,
     description: string,
@@ -21,37 +29,38 @@ declare var btnDiv: (
 ) => string;
 declare var strRETURN: string;
 declare var curColor: string;
-declare var showEditKey1: (_initKeys?: any) => void;
+declare var showEditKey1: (
+    _initKeys?: any,
+    secret?: boolean,
+    resume?: boolean
+) => void;
 
-const CLIENT_ID_RE = /^[A-Za-z0-9._:-]{8,128}$/;
 const POLL_MS = 2500;
 const SESSION_TIMEOUT_MS = 6e5;
+
+type AuthenticatedSessionResponse = SessionResponse & {
+    clientId?: string;
+    entryCode?: string;
+    entryUrl?: string;
+    sessionToken?: string;
+};
 
 interface LocalSwopConfig {
     clientId?: string;
     swopBaseUrl?: string;
 }
 
-interface SessionResponse {
-    code?: string;
-    error?: string;
-    expiresIn?: number;
-    url?: string;
-}
-
-interface ValResponse {
-    error?: string;
-    status?: string;
-    value?: string;
-}
-
 /**
- * Ensure a stable Device UUID suitable for the Worker allowlist charset.
+ * Ensure a stable Device UUID suitable for the SWOP identity charset.
  * Prefers an explicit id, then window/localStorage/settings; generates a secure id if possible.
  * Returns empty when no id is provisioned and the engine has no secure random API.
  */
 export function ensureDeviceClientId(preferred?: string): string {
     var w = window as any;
+    var scope =
+        typeof w.OTTInstanceNamespace === "string"
+            ? w.OTTInstanceNamespace
+            : "";
     var id = "";
     if (preferred && String(preferred).trim()) id = String(preferred).trim();
     if (!id && w.deviceUUID) id = String(w.deviceUUID).trim();
@@ -59,8 +68,8 @@ export function ensureDeviceClientId(preferred?: string): string {
         try {
             if (typeof localStorage !== "undefined") {
                 id = (
-                    localStorage.getItem("ott_device_uuid") ||
-                    localStorage.getItem("deviceId") ||
+                    localStorage.getItem(scope + "ott_device_uuid") ||
+                    localStorage.getItem(scope + "deviceId") ||
                     ""
                 ).trim();
             }
@@ -69,7 +78,7 @@ export function ensureDeviceClientId(preferred?: string): string {
         }
     }
     if (!id && settings.deviceUuid) id = String(settings.deviceUuid).trim();
-    if (!CLIENT_ID_RE.test(id)) {
+    if (!validSwopClientId(id)) {
         var random = w.crypto;
         if (!random || typeof random.getRandomValues !== "function") {
             random = w.msCrypto;
@@ -97,8 +106,8 @@ export function ensureDeviceClientId(preferred?: string): string {
     w.deviceUUID = id;
     try {
         if (typeof localStorage !== "undefined") {
-            localStorage.setItem("ott_device_uuid", id);
-            localStorage.setItem("deviceId", id);
+            localStorage.setItem(scope + "ott_device_uuid", id);
+            localStorage.setItem(scope + "deviceId", id);
         }
     } catch (_e) {
         /* private mode */
@@ -115,11 +124,7 @@ export function getSwopBaseUrl(): string {
         (typeof w.sSwopBaseUrl === "string" && w.sSwopBaseUrl) ||
         settings.swopBaseUrl ||
         "";
-    var s = String(u).trim();
-    while (s.length > 0 && s.charAt(s.length - 1) === "/") {
-        s = s.slice(0, -1);
-    }
-    return s;
+    return String(u).trim().replace(/\/+$/, "");
 }
 
 function persistSwopBaseUrl(url: string): void {
@@ -136,10 +141,15 @@ function persistSwopBaseUrl(url: string): void {
 
 /**
  * Fetch optional same-origin `/local/swop.json` and apply base URL + clientId.
+ * Hosted and packaged apps do not have a local server configuration.
  * Safe no-op on 404 / network errors (public builds have no such file).
  */
 export function applyLocalSwopConfig(done?: () => void): void {
     var finish = typeof done === "function" ? done : function () {};
+    if ((window as any).__OTTPLAY_HOSTED__ || (window as any).__ottPkgBase) {
+        finish();
+        return;
+    }
     try {
         $.ajax({
             cache: false,
@@ -173,10 +183,7 @@ export function applyLocalSwopConfig(done?: () => void): void {
 }
 
 function swopHeaders(clientId: string): Record<string, string> {
-    return {
-        "Content-Type": "application/json",
-        "X-Swop-Client-Id": clientId,
-    };
+    return { [wire.swopClientHeader]: clientId };
 }
 
 function authErrorMessage(status: number, body: any): string {
@@ -193,52 +200,82 @@ function authErrorMessage(status: number, body: any): string {
             " (" +
             detail +
             "). " +
-            _("Allowlist this Device ID") +
-            ": " +
-            ensureDeviceClientId()
+            _("Check this server's SWOP configuration.")
         );
     }
     return _("Remote text entry error") + ": " + detail;
 }
 
 /**
- * ♥™ key handler: start a swop session, show code/URL, poll until phone submits,
- * then fill `editvar` and return to the on-screen keyboard.
+ * Start a swop session, show code/URL, poll until the phone submits, then fill
+ * `editvar` and resume the original editor without saving it.
  */
 export function swopLoadValue(): void {
+    if ((window as any).__OTTPLAY_HOSTED__) {
+        try {
+            openHereNowSwop(window, _, makeQrSvg);
+        } catch (_) {
+            alert(
+                _(
+                    "Secure remote input could not start. Please use the on-screen keyboard."
+                )
+            );
+        }
+        return;
+    }
     var base = getSwopBaseUrl();
     if (!base) {
-        alert(
-            _("Remote text entry not configured") ||
-                "Remote text entry not configured"
-        );
+        alert(_("Remote text entry not configured"));
         return;
     }
 
     var clientId = ensureDeviceClientId();
-    if (!clientId) {
-        alert(
-            _(
-                "Remote text entry requires a Device ID. Ask the server operator to provision one."
-            )
-        );
+    // Legacy TV engines can obtain a secure ID from the trusted installation.
+    if (!clientId && base !== "/swop") {
+        alert(_("Remote text entry needs a Device ID."));
         return;
     }
     var cancelled = false;
     var code = "";
+    // Read access is scoped to this session and is never stored or put in the QR.
+    var sessionToken = "";
     var pollTimer: any = null;
     var w = window as any;
+    var screen = w.__ottClassicScreenPort;
+    var editor = screen && screen.owner("editor");
+    if (screen && (!editor || !editor.active())) return;
     var prevEditKey = w.editKey;
+    var releaseOwner: (() => void) | null = null;
+    var sessionTimer: any = null;
 
-    function cleanup(): void {
-        cancelled = true;
-        if (pollTimer) clearTimeout(pollTimer);
-        clearTimeout(sessionTimer);
-        if (prevEditKey) w.editKey = prevEditKey;
-        $("#listEdit").hide();
+    function ownsSession(): boolean {
+        return (
+            !cancelled &&
+            (!editor ||
+                (editor.active() && screen.owner("editor") === editor)) &&
+            w.editKey === sessionKey
+        );
     }
 
-    var sessionTimer = setTimeout(cleanup, SESSION_TIMEOUT_MS);
+    function cleanup(): void {
+        if (w.__ottCancelSwopSession === cleanup)
+            w.__ottCancelSwopSession = null;
+        if (cancelled) return;
+        cancelled = true;
+        sessionToken = "";
+        if (pollTimer) clearTimeout(pollTimer);
+        clearTimeout(sessionTimer);
+        if (w.editKey === sessionKey) w.editKey = prevEditKey;
+        if (releaseOwner) {
+            var release = releaseOwner;
+            releaseOwner = null;
+            release();
+        }
+    }
+
+    if (typeof w.__ottCancelSwopSession === "function")
+        w.__ottCancelSwopSession();
+    w.__ottCancelSwopSession = cleanup;
 
     function escapeHtml(s: string): string {
         return String(s)
@@ -249,12 +286,13 @@ export function swopLoadValue(): void {
     }
 
     function showMsg(msg: string, isError?: boolean, asHtml?: boolean): void {
+        if (!ownsSession()) return;
         var listEdit = $("#listEdit");
         listEdit
             .html(
-                '<div style="text-align:center;font-size:larger;' +
+                '<div class="swop-panel" style="' +
                     (isError ? "color:red;" : "") +
-                    '"><br/><br/><span class="swop-msg-text"></span></div>'
+                    '"><div class="swop-msg-text"></div></div>'
             )
             .show();
         var el = listEdit.find(".swop-msg-text");
@@ -265,21 +303,28 @@ export function swopLoadValue(): void {
     }
 
     function returnToVkb(value: string): void {
-        cancelled = true;
-        if (pollTimer) clearTimeout(pollTimer);
-        clearTimeout(sessionTimer);
+        if (!ownsSession()) return;
+        cleanup();
         w.editvar = value == null ? "" : String(value);
-        if (typeof w.showEditKey === "function") w.showEditKey(null);
-        else if (typeof showEditKey1 === "function") showEditKey1(null);
+        if (typeof w.showEditKey === "function")
+            w.showEditKey(null, undefined, true);
+        else if (typeof showEditKey1 === "function")
+            showEditKey1(null, undefined, true);
     }
 
     function poll(): void {
-        if (cancelled || !code) return;
+        if (!ownsSession() || !code) return;
         $.ajax({
             cache: false,
+            contentType: "application/json",
+            data: JSON.stringify({
+                clientId: clientId,
+                code: code,
+                sessionToken: sessionToken,
+            }),
             dataType: "json",
             error: function (jqXHR: any) {
-                if (cancelled) return;
+                if (!ownsSession()) return;
                 var body: any = null;
                 try {
                     body = jqXHR.responseJSON || JSON.parse(jqXHR.responseText);
@@ -294,53 +339,63 @@ export function swopLoadValue(): void {
             },
             headers: swopHeaders(clientId),
             success: function (data: ValResponse) {
-                if (cancelled) return;
+                if (!ownsSession()) return;
                 var st = data && data.status;
                 if (st === "waiting") {
                     pollTimer = setTimeout(poll, POLL_MS);
                 } else if (st === "ready") {
                     returnToVkb(data.value != null ? String(data.value) : "");
                 } else if (st === "gone") {
-                    showMsg(
-                        _("Remote session expired") || "Session expired",
-                        true
-                    );
+                    showMsg(_("Remote session expired"), true);
                 } else {
                     pollTimer = setTimeout(poll, POLL_MS);
                 }
             },
+            swopNativeRequest: true,
             timeout: 10000,
-            type: "GET",
-            url: base + "/val?c=" + encodeURIComponent(code),
+            type: "POST",
+            url: base + wire.swopValuePath,
         });
     }
 
-    var pod = document.getElementById("listPodval");
-    if (pod) pod.innerHTML = btnDiv(keys.RETURN, strRETURN, "Close");
+    var footerElement = document.getElementById("listPodval");
+    if (footerElement)
+        footerElement.innerHTML = renderButtonHint(
+            keys.RETURN,
+            strRETURN,
+            "Close"
+        );
 
-    showMsg((_("Send request") || "Send request") + "...");
-    w.editKey = function (key: number): boolean {
-        if (key === keys.RETURN || key === keys.EXIT) {
-            cleanup();
-            if (typeof w.showEditKey === "function") w.showEditKey(null);
-            else if (typeof showEditKey1 === "function") showEditKey1(null);
-            return true;
-        }
+    function sessionKey(key: number): boolean {
+        if (key === keys.RETURN || key === keys.EXIT) returnToVkb(w.editvar);
         return true;
-    };
+    }
+    w.editKey = sessionKey;
+    if (editor) releaseOwner = editor.own(cleanup);
+    if (cancelled) return;
+    sessionTimer = setTimeout(function () {
+        if (!ownsSession()) return;
+        returnToVkb(w.editvar);
+        alert(_("Remote session expired"));
+    }, SESSION_TIMEOUT_MS);
+    showMsg(_("Send request") + "...");
 
     var caption =
         (typeof w.editCaption === "string" && w.editCaption) ||
-        _("Enter value") ||
-        "Enter value";
+        _("Enter value");
     var draft = typeof w.editvar === "string" ? w.editvar : "";
 
     $.ajax({
         cache: false,
         contentType: "application/json",
-        data: JSON.stringify({ caption: caption, draft: draft }),
+        data: JSON.stringify({
+            caption: caption,
+            clientId: clientId,
+            draft: draft,
+        }),
         dataType: "json",
         error: function (jqXHR: any) {
+            if (!ownsSession()) return;
             var body: any = null;
             try {
                 body = jqXHR.responseJSON || JSON.parse(jqXHR.responseText);
@@ -355,13 +410,25 @@ export function swopLoadValue(): void {
             );
         },
         headers: swopHeaders(clientId),
-        success: function (data: SessionResponse) {
-            if (cancelled) return;
+        success: function (data: AuthenticatedSessionResponse) {
+            if (!ownsSession()) return;
             if (!data || !data.code) {
-                showMsg(_("Error Code!") || "Error Code!", true);
+                showMsg(_("Error Code!"), true);
+                return;
+            }
+            if (
+                !clientId &&
+                data.clientId &&
+                validSwopClientId(data.clientId)
+            ) {
+                clientId = ensureDeviceClientId(data.clientId);
+            }
+            if (!clientId) {
+                showMsg(_("Remote text entry returned no Device ID"), true);
                 return;
             }
             code = String(data.code);
+            sessionToken = data.sessionToken ? String(data.sessionToken) : "";
             var url =
                 (data.url && String(data.url)) ||
                 base + "/?c=" + encodeURIComponent(code);
@@ -373,33 +440,28 @@ export function swopLoadValue(): void {
                 qrSvg = "";
             }
             showMsg(
-                (_("Request sended!") || "Request sent!") +
-                    "<br/><br/>" +
-                    (_("For enter value open") || "Open") +
-                    '<br/><span style="font-size:larger;word-break:break-all;color:' +
+                _("For enter value open") +
+                    '<br/><span class="swop-url" style="color:' +
                     color +
                     '">' +
-                    escapeHtml(url) +
-                    "</span><br/><br/>" +
-                    (qrSvg
-                        ? '<div style="margin:8px auto;padding:12px;background:#ffffff;display:inline-block;line-height:0;border-radius:4px">' +
-                          qrSvg +
-                          "</div><br/><br/>"
-                        : "") +
-                    (_("and enter code") || "code") +
-                    ' <span style="font-size:200%;color:' +
+                    escapeHtml(data.entryUrl || url) +
+                    "</span><br/>" +
+                    _("and enter code") +
+                    '<span class="swop-code" style="color:' +
                     color +
                     '">' +
-                    escapeHtml(code) +
-                    "</span>",
+                    escapeHtml(data.entryCode || code) +
+                    "</span>" +
+                    (qrSvg ? '<div class="swop-qr">' + qrSvg + "</div>" : ""),
                 false,
                 true
             );
             pollTimer = setTimeout(poll, 3000);
         },
+        swopNativeRequest: true,
         timeout: 10000,
         type: "POST",
-        url: base + "/session",
+        url: base + wire.swopSessionPath,
     });
 }
 

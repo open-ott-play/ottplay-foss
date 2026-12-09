@@ -1,0 +1,3300 @@
+/* @import url('//fonts.googleapis.com/css?family=Caveat|Roboto|Roboto+Condensed&subset=cyrillic,cyrillic-ext,latin-ext'); */
+/* @import url('https://fonts.googleapis.com/css?family=Caveat:700|Roboto|Roboto+Condensed&subset=cyrillic,latin-ext'); */
+@font-face {
+    font-family: "Liberation";
+    src: url(../fonts/LiberationSans-Regular.ttf);
+}
+@font-face {
+    font-family: "Roboto";
+    src: url(../fonts/Roboto-Regular.ttf);
+}
+@font-face {
+    font-family: "RobotoCondensed";
+    src: url(../fonts/RobotoCondensed-Regular.ttf);
+}
+@font-face {
+    font-family: "Caveat";
+    src: url(../fonts/Caveat-Regular.ttf);
+}
+@font-face {
+    font-family: "Gabriela";
+    src: url(../fonts/Gabriela-Regular.ttf);
+}
+@font-face {
+    font-family: "PTSansNarrow";
+    src: url(../fonts/PTSansNarrow-Regular.ttf);
+}
+
+/* FONTELLO - BEGIN */
+@font-face {
+    font-family: "fontello";
+    src: url("../fonts/fontello.eot?14681539");
+    src:
+        url("../fonts/fontello.eot?14681539#iefix") format("embedded-opentype"),
+        url("../fonts/fontello.woff2?14681539") format("woff2"),
+        url("../fonts/fontello.woff?14681539") format("woff"),
+        url("../fonts/fontello.ttf?14681539") format("truetype"),
+        url("../fonts/fontello.svg?14681539#fontello") format("svg");
+    font-weight: normal;
+    font-style: normal;
+}
+/* FONTELLO - END */
+
+html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+}
+
+body {
+    padding: 0;
+    margin: 0;
+    overflow: hidden;
+    font-family: Helvetica, Arial, sans-serif;
+    font-size: 22px;
+    color: #f0f0f0;
+    -moz-user-select: none;
+    -ms-user-select: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+/* Localize text flow without reversing player geometry or remote key order. */
+.localized-text[dir="rtl"] {
+    text-align: right;
+}
+.localized-text[dir="ltr"] {
+    text-align: left;
+}
+.localized-text.localized-centered {
+    text-align: center;
+}
+.localized-token {
+    direction: ltr;
+    unicode-bidi: embed;
+    unicode-bidi: isolate;
+}
+[data-ui-direction="rtl"] #listCaption,
+[data-ui-direction="rtl"] #listIn .item-label,
+[data-ui-direction="rtl"] #listDetail,
+[data-ui-direction="rtl"] .osk-cap {
+    direction: rtl;
+}
+/* Key badges retain their physical LTR order inside an RTL text label. */
+[data-ui-direction="rtl"] .btn {
+    direction: ltr;
+    unicode-bidi: embed;
+    unicode-bidi: isolate;
+}
+/* The player handles keyboard focus; WebKit's video outline must not frame the picture. */
+#video,
+#videopip {
+    outline: none;
+}
+.osd {
+    position: absolute;
+}
+#numprog {
+    top: 20px;
+    left: 20px;
+    padding: 8px 14px;
+    font-weight: bold;
+    letter-spacing: 0.04em;
+    border-radius: 8px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+/* Same OSD scale and rounded panel as the channel number; never captures input. */
+#liveRecoveryStatus {
+    top: 8%;
+    left: 50%;
+    z-index: 4;
+    display: none;
+    max-width: 65%;
+    padding: 10px 16px;
+    font-size: 20px;
+    color: #f0f0f0;
+    text-align: center;
+    pointer-events: none;
+    background-color: rgba(8, 14, 20, 0.84);
+    border-radius: 8px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    transform: translateX(-50%);
+}
+#permanentTime {
+    position: absolute;
+    top: 20px;
+    right: 20px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+#launch {
+    position: absolute;
+    top: 0px;
+    right: 0px;
+    bottom: 0px;
+    left: 0px;
+    padding: 100px;
+    font-size: 20px;
+    background-color: black;
+}
+.logo {
+    position: absolute;
+    top: 0px;
+    right: 0px;
+    bottom: 0px;
+    left: 0px;
+    margin: 100px;
+    background-repeat: no-repeat;
+    background-position: bottom left;
+}
+#list_osd {
+    position: absolute;
+    top: 0px;
+    right: 0px;
+    bottom: 0px;
+    left: 0px;
+    display: none;
+}
+#list_window {
+    position: absolute;
+    top: 0px;
+    right: 0px;
+    bottom: 0px;
+    left: 0px;
+    display: none;
+}
+.list_back {
+    background-color: rgba(4, 4, 8, 0.95);
+}
+#_t {
+    position: absolute;
+    top: 0px;
+    right: 0px;
+    left: 0px;
+    height: 50px;
+    pointer-events: none;
+}
+#_b {
+    position: absolute;
+    top: 338px;
+    right: 0px;
+    bottom: 0px;
+    left: 0px;
+    pointer-events: none;
+}
+#_l {
+    position: absolute;
+    top: 0px;
+    bottom: 0px;
+    left: 0px;
+    width: 10px;
+    pointer-events: none;
+}
+#_r {
+    position: absolute;
+    top: 0px;
+    right: 0px;
+    bottom: 0px;
+    left: 522px;
+    pointer-events: none;
+}
+#list {
+    position: absolute;
+    top: 0px;
+    right: 0px;
+    bottom: 0px;
+    left: 0px;
+    z-index: 5;
+    margin: 10px;
+    overflow: hidden;
+    pointer-events: auto;
+}
+#listCaption {
+    position: absolute;
+    top: 0px;
+    right: 0px;
+    left: 0px;
+    z-index: 6;
+    box-sizing: border-box;
+    height: 52px;
+    padding: 0 12px;
+    overflow: visible;
+    font-weight: bold;
+    line-height: 52px;
+    color: #ffffff;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    background-color: rgba(0, 0, 0, 0.42);
+}
+#listTime {
+    position: absolute;
+    top: 0px;
+    right: 0px;
+    width: 88px;
+    padding-right: 6px;
+    font-size: 22px;
+    font-weight: bold;
+    text-align: right;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+    opacity: 1;
+}
+#list_s {
+    font-size: 16px;
+    opacity: 0.92;
+}
+#listPodval {
+    position: absolute;
+    right: 0px;
+    bottom: 0px;
+    left: 0px;
+    z-index: 6;
+    box-sizing: border-box;
+    height: 52px;
+    padding: 0 12px;
+    overflow: visible;
+    line-height: 52px;
+    color: #f2f2f8;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+    pointer-events: auto;
+    background-color: rgba(0, 0, 0, 0.42);
+    border-top: 1px solid rgba(255, 255, 255, 0.14);
+    opacity: 1;
+}
+#listPodval span,
+#listPodval .btn {
+    position: relative;
+    z-index: 7;
+    pointer-events: auto;
+    cursor: pointer;
+}
+@media (orientation: portrait) {
+    #listPodval {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 0.25em;
+        align-content: center;
+        align-items: center;
+        overflow-x: hidden;
+        overflow-y: auto;
+        line-height: 1.4 !important;
+    }
+}
+#listDetail {
+    position: absolute;
+    top: 330px;
+    bottom: 53px;
+    left: 0px;
+    box-sizing: border-box;
+    width: 514px;
+    padding: 10px 14px;
+    overflow: hidden;
+    line-height: 1.45;
+    color: #e8e8f0;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+#listDetail #_name {
+    /* Title + time above descr; stay above scrolling #_prd. */
+    position: relative;
+    z-index: 2;
+    margin-bottom: 0.65em;
+}
+#mediaPlaybackControls {
+    position: relative;
+    z-index: 2;
+    margin-bottom: 10px;
+    line-height: 2.2;
+}
+#listDetail #_prd {
+    font-size: smaller;
+}
+#mediaPlaybackControls > span {
+    box-sizing: border-box;
+    display: block;
+    max-width: 100%;
+    padding: 2px 8px;
+    margin-bottom: 4px;
+    cursor: pointer;
+    background: rgba(0, 0, 0, 0.2);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 6px;
+}
+#mediaPlaybackControls > span[data-state="on"],
+#mediaPlaybackControls > span[data-state="all"],
+#mediaPlaybackControls > span[data-state="one"] {
+    background: rgba(50, 150, 110, 0.32);
+    border-color: #72d7ae;
+}
+#mediaPlaybackControls > span[data-state="loading"] {
+    background: rgba(150, 110, 40, 0.32);
+    border-color: #f1cb75;
+}
+#mediaPlaybackControls > span:focus {
+    outline: 2px solid currentColor;
+    outline-offset: 1px;
+}
+#listDetail #_descr {
+    /* Scroll only inside this band — never over title/time/next (OTT). */
+    position: relative;
+    z-index: 1;
+    margin-bottom: 0;
+    overflow: hidden;
+}
+#listDetail #_nextpr {
+    /* Channel details anchor this above the list footer when descriptions show. */
+    z-index: 3;
+    box-sizing: border-box;
+    line-height: 1.35;
+}
+.ott-channel-detail-time,
+.ott-channel-description,
+.ott-channel-next {
+    font-size: smaller;
+}
+.ott-channel-next {
+    width: 100%;
+    white-space: nowrap;
+}
+.ott-channel-next-overlay {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    padding: 4px 14px;
+    background-color: rgba(8, 8, 14, 0.96);
+}
+#listDetail .ott-channel-thumbnail {
+    float: left;
+    background-size: cover;
+}
+#listPopUp {
+    position: absolute;
+    bottom: 53px;
+    left: 0px;
+    /* Keep Actions above programme-detail layers, below the list chrome. */
+    z-index: 4;
+    display: none;
+    padding: 14px 18px;
+    margin: 10px;
+    line-height: 1.45;
+    color: #f0f0f6;
+    background-color: rgba(8, 8, 14, 0.97);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 10px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+}
+#listIn {
+    position: absolute;
+    top: 53px;
+    right: 0px;
+    bottom: 53px;
+    left: 522px;
+    padding: 4px 0px;
+    overflow: hidden;
+}
+.list-scroll {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 2;
+    pointer-events: auto;
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(240, 240, 240, 0.35);
+    border-radius: 4px;
+}
+.list-scroll-before,
+.list-scroll-thumb {
+    width: 100%;
+}
+.list-scroll-thumb {
+    background-color: rgba(180, 180, 200, 0.85);
+    border-radius: 3px;
+}
+#listAbout {
+    position: absolute;
+    top: 53px;
+    right: 0px;
+    bottom: 53px;
+    left: 522px;
+    box-sizing: border-box;
+    display: none;
+    padding: 14px 16px;
+    overflow: hidden;
+    line-height: 1.5;
+    color: #e6e6ee;
+}
+#listEdit {
+    position: absolute;
+    top: 53px;
+    right: 0px;
+    bottom: 53px;
+    left: 522px;
+    box-sizing: border-box;
+    display: none;
+    padding: 14px 16px;
+    line-height: 1.45;
+}
+/* Fit the complete remote-entry prompt between the caption and footer,
+   independently of channel-list font settings. Keep the manual code above QR. */
+.swop-panel {
+    display: table;
+    width: 100%;
+    height: 100%;
+    font-size: 3.333vh;
+    line-height: 1.35;
+    text-align: center;
+    table-layout: fixed;
+}
+.swop-msg-text {
+    display: table-cell;
+    vertical-align: middle;
+}
+.swop-url {
+    font-size: 1.15em;
+    word-break: break-all;
+}
+.swop-code {
+    display: block;
+    font-size: 1.8em;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+.swop-qr {
+    display: inline-block;
+    padding: 0.4em;
+    margin-top: 0.5em;
+    line-height: 0;
+    background: #ffffff;
+    border-radius: 4px;
+}
+.swop-qr svg {
+    display: block;
+    width: 30vh;
+    height: 30vh;
+}
+#listEdit .osk-cap {
+    max-height: 2.9em;
+    margin-bottom: 0.45em;
+    overflow: hidden;
+    font-weight: bold;
+    color: #ffffff;
+    letter-spacing: 0.03em;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+}
+#listEdit #ee {
+    box-sizing: border-box;
+    width: 100%;
+    height: 2.8em;
+    padding: 0.45em 0.65em;
+    margin: 0 0 0.75em 0;
+    overflow: auto;
+    word-wrap: break-word;
+    white-space: pre-wrap;
+    background-color: rgba(0, 0, 0, 0.35);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+}
+#listEdit .osk-key {
+    box-sizing: border-box;
+    display: inline-block;
+    margin: 2px 1px;
+    vertical-align: middle;
+    text-align: center;
+    background-color: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+#listEdit #cursor {
+    display: inline-block;
+    width: 3px;
+    height: 1.2em;
+    vertical-align: top;
+    border-radius: 1px;
+}
+#listEdit input#editvar {
+    box-sizing: border-box;
+    width: 95%;
+    padding: 0.35em 0.5em;
+    font-size: 150%;
+    color: #f0f0f0;
+    background-color: rgba(0, 0, 0, 0.45);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 6px;
+}
+#listEdit #editRemoteInput {
+    padding: 0.4em 0.8em;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    background-color: rgba(255, 255, 255, 0.1);
+    border: 1px solid currentColor;
+    border-radius: 6px;
+}
+#listEdit #editRemoteInput:focus {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
+}
+#listAbout .osk-key {
+    box-sizing: border-box;
+    display: inline-block;
+    margin: 2px 1px;
+    overflow: hidden;
+    vertical-align: middle;
+    text-align: center;
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 6px;
+}
+#listAbout .value-selector {
+    position: relative;
+    height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+    font-size: larger;
+}
+#listAbout .value-selector > span,
+#listAbout .value-selector > .osk-key {
+    white-space: nowrap;
+}
+#listAbout .value-selector > .osk-key {
+    text-overflow: ellipsis;
+}
+.item {
+    position: relative;
+    z-index: 1;
+    clear: both;
+    box-sizing: border-box;
+    display: flex;
+    flex-shrink: 0;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    /* Horizontal inset only — vertical padding must stay 0 so pageSize rows
+       pack into live #listIn (WKWebView subpixel growth → ~21 of 25). */
+    padding: 0 10px;
+    margin: 0;
+    contain: layout style;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: normal; /* showPage inline px overrides */
+    white-space: nowrap;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+    pointer-events: auto;
+    border: none;
+    border-radius: 3px;
+    box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.1);
+}
+/* Shared row separators, including menus, settings and dialog lists.
+   Modern catalog cards keep their more specific border/focus styling. */
+body.hide-list-separators .item {
+    box-shadow: none;
+}
+.progress_div {
+    /* Flex row child inside .item — never float (WKWebView/Tauri). */
+    float: none;
+    flex-shrink: 0;
+    overflow: hidden;
+    background-color: rgba(68, 68, 102, 0.55);
+    border-radius: 3px;
+}
+.ott-channel-number,
+.ott-channel-archive,
+.ott-channel-picon,
+.ott-channel-progress {
+    flex-grow: 0;
+    flex-shrink: 0;
+    min-height: 0;
+    max-height: 100%;
+}
+.ott-channel-number {
+    overflow: hidden;
+    line-height: inherit;
+    text-align: right;
+    white-space: nowrap;
+}
+.ott-channel-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    max-height: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: inherit;
+    white-space: nowrap;
+}
+.ott-channel-no-epg {
+    color: #3c3c0a;
+}
+.ott-channel-progress {
+    align-self: center;
+    margin-left: auto;
+}
+.ott-channel-progress-fill {
+    font-size: 1px;
+}
+/* Settings / submenu name+value rows (replaces float:left/right).
+   Keep in sync with DOM properties in showPage — WKWebView needs both. */
+.item-label {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: normal;
+    white-space: nowrap;
+}
+.item-value {
+    flex: 0 0 auto;
+    max-width: 42%;
+    margin-left: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: normal;
+    text-align: right;
+    white-space: nowrap;
+}
+.img {
+    /* Channel-row picon: in-flow flex child. DOM width/height from the channel
+       renderer avoid height:auto collapse under the native style policy. */
+    float: none;
+    flex-shrink: 0;
+    min-width: 0;
+    min-height: 0;
+    max-height: 100%;
+    margin-right: 8px;
+    background-repeat: no-repeat;
+    background-position: center center;
+    background-size: contain;
+    border-radius: 4px;
+}
+#info1 {
+    right: 0px;
+    bottom: 0px;
+    left: 0px;
+    display: none;
+    padding: 18px 22px 22px 22px;
+    overflow: hidden;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
+}
+.ott-kiosk-strict #info1 {
+    pointer-events: none;
+    user-select: none;
+}
+.ott-kiosk-strict #channel {
+    /* Keep the admitted seek margin in the footer hit surface. */
+    pointer-events: auto;
+}
+.ott-kiosk-strict #progress_div {
+    pointer-events: auto;
+    touch-action: none;
+}
+.ott-kiosk-strict #progress,
+.ott-kiosk-strict #progress_r {
+    min-height: 24px;
+}
+.ott-kiosk-strict #audio_badge,
+.ott-kiosk-strict #dialogbox,
+.ott-kiosk-strict #listAbout,
+.ott-kiosk-strict #listEdit,
+.ott-kiosk-strict #list_window,
+.ott-kiosk-strict #list_osd,
+.ott-kiosk-strict #descr,
+.ott-kiosk-strict #progress_span,
+.ott-kiosk-strict #volume_div {
+    display: none !important;
+}
+.ott-kiosk-strict video::-webkit-media-controls {
+    display: none !important;
+}
+#picon {
+    float: left;
+    box-sizing: border-box;
+    width: 80px;
+    height: 80px;
+    background-color: rgba(0, 0, 0, 0.25);
+    background-repeat: no-repeat;
+    background-position: center center;
+    background-size: contain;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
+}
+#channel {
+    float: left;
+    width: 1040px;
+    padding: 0px 20px;
+    overflow: hidden;
+    white-space: nowrap;
+}
+#channel_number {
+    float: left;
+    width: 70px;
+    font-weight: bold;
+    opacity: 0.9;
+}
+#channel_name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: bold;
+    letter-spacing: 0.01em;
+}
+#progress_div {
+    width: 100%;
+    margin: 6px 0px 4px 0px;
+    overflow: hidden;
+    background-color: rgba(68, 68, 102, 0.55);
+    border-radius: 4px;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+#progress {
+    height: 8px;
+    border-radius: 4px 0 0 4px;
+}
+#progress_r {
+    float: right;
+    height: 8px;
+    background-color: rgba(68, 68, 102, 0.85);
+}
+#progress_div .tooltip {
+    position: fixed;
+    display: none;
+    background-color: #600;
+    border-radius: 50%;
+    box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35);
+}
+#progress_div .tooltip span {
+    position: relative;
+    top: -1.5em;
+    display: inline-block;
+    padding: 0px 0.35em;
+    text-align: center;
+    white-space: nowrap;
+    background-color: #446;
+    border-radius: 0.25em;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+#begin_time {
+    box-sizing: border-box;
+    display: inline-block;
+    width: 120px;
+    padding-right: 0.5em;
+    font-size: 22px;
+    vertical-align: bottom;
+    color: #e8e8e8;
+}
+#end_time {
+    display: inline-block;
+    width: 120px;
+    font-size: 22px;
+    vertical-align: bottom;
+    color: #e8e8e8;
+    text-align: right;
+}
+#programm_name {
+    display: inline-block;
+    width: 780px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
+}
+#nbegin_time {
+    box-sizing: border-box;
+    display: inline-block;
+    width: 120px;
+    padding-right: 0.5em;
+    font-size: 20px;
+    vertical-align: bottom;
+    color: #a8a8b8;
+}
+#nend_time {
+    display: inline-block;
+    width: 120px;
+    font-size: 20px;
+    vertical-align: bottom;
+    color: #a8a8b8;
+    text-align: right;
+}
+#nprogramm_name {
+    display: inline-block;
+    width: 780px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
+    color: #a8a8b8;
+}
+#data {
+    float: right;
+    width: 80px;
+    font-size: 22px;
+    text-align: right;
+    white-space: nowrap;
+    opacity: 0.92;
+}
+#current_s {
+    font-size: 16px;
+    opacity: 0.75;
+}
+#video_res {
+    font-size: 16px;
+    opacity: 0.75;
+}
+#video_res.playback-feedback {
+    /* One metadata line; a terminal error opens details only on explicit input. */
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 1;
+}
+#video_res[role="button"] {
+    cursor: pointer;
+}
+#video_res[role="button"]:focus {
+    outline: 2px solid currentColor;
+}
+#descr {
+    padding: 0px 100px;
+    margin: 0px 0px 16px 0px;
+    line-height: 1.35;
+    color: #d8d8e0;
+}
+#programm_name2 {
+    margin-bottom: 4px;
+    font-weight: bold;
+    letter-spacing: 0.01em;
+}
+#programm_duration {
+    font-size: 0.95em;
+    opacity: 0.8;
+}
+#buffering,
+#pip_buffering {
+    position: absolute;
+    display: none;
+    width: 30px;
+    height: 30px;
+    margin: 0;
+}
+.ott-spinner {
+    position: relative;
+    display: block;
+    width: 30px;
+    height: 30px;
+    margin: 0.6em auto;
+}
+.ott-spinner.ott-spinner--inline {
+    display: inline-block;
+    width: 1.25em;
+    height: 1.25em;
+    margin: 0 0.35em 0 0;
+    vertical-align: middle;
+}
+#mute {
+    position: absolute;
+    top: 50%;
+    left: 0px;
+    display: none;
+    width: 40px;
+    height: 40px;
+    background-repeat: no-repeat;
+    background-position: center center;
+    background-size: 20px;
+}
+#volume_div {
+    position: absolute;
+    top: 40%;
+    left: 10px;
+    display: none;
+    width: 14px;
+    height: 20%;
+    overflow: hidden;
+    background-color: rgba(0, 0, 0, 0.75);
+    border: 4px solid rgba(0, 0, 0, 0.75);
+    border-radius: 8px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+#volume {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: 50%;
+    background-color: #2e7d32;
+}
+#dialogbox {
+    position: absolute;
+    z-index: 8;
+    box-sizing: border-box;
+    display: none;
+    min-width: 30%;
+    max-width: 80%;
+    max-height: 90%;
+    padding: 18px 22px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    line-height: 1.5;
+    color: #f2f2f8;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+    background-color: rgba(10, 10, 16, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 10px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+}
+.btn {
+    box-sizing: border-box;
+    display: inline-block;
+    min-width: 1em;
+    max-height: 1.6em;
+    padding: 0.05em 0.45em;
+    margin: 0 0.05em;
+    font-size: smaller;
+    font-weight: bold;
+    line-height: 1.15;
+    vertical-align: middle;
+    color: #f8f8f8;
+    text-align: center;
+    text-decoration: none;
+    background-color: #4a4a52;
+    border: 0.02em solid #212121;
+    border-radius: 0.3em;
+    box-shadow:
+        0 0.1em #ffffff22 inset,
+        0.02em 0.02em 0.12em 0 #00000080;
+}
+.btn:hover {
+    background: #3a3a42;
+}
+#listIn .item-label > .btn {
+    /* Raise settings action text by 0.1em without changing the button height. */
+    padding-bottom: 0.25em;
+    line-height: 0.95;
+}
+.red {
+    background-color: #d32f2f;
+}
+.green {
+    background-color: #2e7d32;
+}
+.yellow {
+    background-color: #fbc02d;
+}
+.blue {
+    background-color: #1976d2;
+}
+.w100 {
+    width: 100px;
+}
+.w50 {
+    width: 50px;
+}
+#testFont {
+    white-space: nowrap;
+}
+.fontello {
+    font-family: "fontello";
+    font-style: normal;
+    font-weight: normal;
+    font-variant: normal;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-transform: none;
+}
+.btn .fontello {
+    font-weight: normal;
+    line-height: 1;
+}
+/* Studio 2026: original OTT-play FOSS presentation; existing settings own
+   density, typography, visibility and opacity. No vertical row decoration. */
+.theme-studio #listCaption,
+.theme-studio #listPodval,
+.theme-studio #listTime {
+    font-weight: normal;
+    color: #f0f3f1;
+    letter-spacing: normal;
+    text-shadow: none;
+    background-color: #0e1114;
+}
+.theme-studio #listCaption {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.theme-studio #listTime {
+    z-index: 7;
+    padding-left: 0.4em;
+    color: #a3afa9;
+}
+.theme-studio #listDetail,
+.theme-studio #listAbout {
+    line-height: 1.3;
+    color: #f0f3f1;
+    border-top: none;
+}
+.theme-studio #listDetail #_name {
+    margin-bottom: 0.5em;
+}
+.theme-studio #_name .ott-channel-detail-accent {
+    font-weight: bold;
+    color: #f0f3f1 !important;
+}
+.theme-studio .ott-channel-programme {
+    color: #a3afa9 !important;
+}
+.theme-studio .ott-channel-detail-time,
+.theme-studio .ott-channel-description,
+.theme-studio .ott-channel-no-epg,
+.theme-studio #nprogramm_name,
+.theme-studio #nbegin_time,
+.theme-studio #nend_time {
+    color: #a3afa9;
+}
+.theme-studio #_nextpr {
+    background-color: #0e1114;
+}
+.theme-studio .ott-channel-next-overlay {
+    padding-right: 0;
+    padding-left: 0;
+}
+.theme-studio #listPopUp,
+.theme-studio #dialogbox {
+    color: #f0f3f1;
+    text-shadow: none;
+    background-color: #1a2025;
+    border-radius: 10px;
+    box-shadow: none;
+}
+.theme-studio .item {
+    text-shadow: none;
+    border-radius: 4px;
+    box-shadow: none;
+}
+/* Explicit state survives keyboard, pointer, paging and asynchronous EPG fills.
+   These rules also override the legacy inline colours inside settings rows. */
+.theme-studio .item.ott-selected {
+    background-color: #e7f1eb !important;
+}
+.theme-studio .item.ott-selected,
+.theme-studio .item.ott-selected * {
+    color: #112119 !important;
+}
+.theme-studio .item.ott-selected .ott-channel-programme,
+.theme-studio .item.ott-selected .ott-channel-no-epg {
+    color: #4a6255 !important;
+}
+.theme-studio .ott-playing::after {
+    position: absolute;
+    top: 25%;
+    left: 0;
+    width: 3px;
+    height: 50%;
+    content: "";
+    background-color: #8bddb8;
+}
+.theme-studio .ott-playing.ott-selected::after {
+    background-color: #112119;
+}
+.theme-studio .ott-selected .ott-channel-progress-fill {
+    background-color: #4a6255 !important;
+}
+.theme-studio .list-scroll,
+.theme-studio .progress_div,
+.theme-studio #progress_div {
+    background-color: #2b3430;
+    border: none;
+    box-shadow: none;
+}
+.theme-studio .list-scroll-thumb {
+    background-color: #a3afa9;
+}
+.theme-studio #info1 {
+    border-top-color: #2b3430;
+    box-shadow: none;
+}
+.theme-studio .btn {
+    text-shadow: none;
+    background-color: #1a2025;
+    border: 1px solid #2b3430;
+    border-radius: 4px;
+    box-shadow: none;
+}
+.theme-studio .ott-selected .btn {
+    background-color: transparent;
+}
+.theme-studio .red {
+    background-color: #d97171;
+}
+.theme-studio .green {
+    background-color: #8bddb8;
+}
+.theme-studio .yellow {
+    background-color: #dec889;
+}
+.theme-studio .blue {
+    background-color: #8ab9de;
+}
+.theme-studio #picon,
+.theme-studio .img,
+.theme-studio #numprog,
+.theme-studio #permanentTime {
+    box-shadow: none;
+}
+.theme-studio .interface-credits a {
+    color: #8bddb8;
+}
+
+/* PLi-HD visual adaptation; see docs/interface-history.md for credits.
+   PLi-HD by littlesat and contributors, based on Magic_HD_Shadow_MiniTV
+   by Vali (2009-2010), with derived work from VU+NL, Milo and others.
+   Reference: https://github.com/littlesat/skin-PLiHD */
+.theme-pli-hd #listCaption,
+.theme-pli-hd #listPodval {
+    color: #f0f0f0;
+    text-shadow: none;
+    background-color: #242424;
+}
+.theme-pli-hd #listCaption {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: normal;
+    letter-spacing: normal;
+}
+.theme-pli-hd #listTime {
+    z-index: 7;
+    padding-left: 0.4em;
+    font-weight: normal;
+    line-height: 2.36;
+    color: #f0f0f0;
+    text-shadow: none;
+    background-color: #242424;
+}
+.theme-pli-hd #listDetail {
+    line-height: 1.3;
+    color: #f0f0f0;
+    border-top: none;
+}
+.theme-pli-hd #listDetail #_name {
+    margin-bottom: 0.45em;
+}
+.theme-pli-hd #listPodval {
+    background-color: #000;
+}
+.theme-pli-hd .ott-channel-next-overlay {
+    padding-right: 0;
+    padding-left: 0;
+}
+.theme-pli-hd #_nextpr {
+    background-color: rgba(8, 8, 8, 0.96);
+}
+.theme-pli-hd #listPopUp,
+.theme-pli-hd #dialogbox {
+    color: #f0f0f0;
+    text-shadow: none;
+    background-color: #080808;
+    border-radius: 0;
+    box-shadow: none;
+}
+.theme-pli-hd .item {
+    text-shadow: none;
+    border-radius: 0;
+    box-shadow: none;
+}
+.theme-pli-hd .ott-channel-no-epg {
+    color: #aaa;
+}
+.theme-pli-hd .list-scroll,
+.theme-pli-hd .list-scroll-thumb,
+.theme-pli-hd .progress_div,
+.theme-pli-hd #progress_div,
+.theme-pli-hd #progress,
+.theme-pli-hd #picon,
+.theme-pli-hd .img,
+.theme-pli-hd #volume_div {
+    border-radius: 0;
+    box-shadow: none;
+}
+.theme-pli-hd .list-scroll,
+.theme-pli-hd .progress_div {
+    background-color: #242424;
+}
+.theme-pli-hd .list-scroll-thumb {
+    background-color: #aaa;
+}
+.theme-pli-hd #info1 {
+    border-top-color: #555;
+    box-shadow: none;
+}
+.theme-pli-hd .btn {
+    padding: 0.05em 0.3em;
+    text-shadow: none;
+    background-color: #303240;
+    border: 1px solid #555;
+    border-radius: 0;
+    box-shadow: none;
+}
+.theme-pli-hd .btn:hover {
+    background-color: #555;
+}
+.interface-credits {
+    height: 100%;
+    overflow: auto;
+    font-size: 0.85em;
+    line-height: 1.45;
+    color: #f0f0f0;
+}
+.interface-credits p {
+    margin: 0 0 0.8em;
+}
+.interface-credits a {
+    color: #fcc000;
+    text-decoration: underline;
+}
+.theme-pli-hd .red {
+    background-color: #ff4a3c;
+}
+.theme-pli-hd .green {
+    background-color: #56c856;
+}
+.theme-pli-hd .yellow {
+    color: #080808;
+    background-color: #ffc000;
+}
+.theme-pli-hd .blue {
+    background-color: #879ce1;
+}
+#plogo {
+    background-position: top right;
+}
+#nprogramm_name,
+#nbegin_time,
+#nend_time {
+    color: #bdbdbd;
+}
+.epg-entry {
+    padding: 3px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.epg-time {
+    display: inline-block;
+    width: 78px;
+    font-size: 13px;
+    font-weight: bold;
+    color: #d0d0dc;
+}
+.epg-name {
+    font-size: 14px;
+    font-weight: bold;
+    color: #ffffff;
+    letter-spacing: 0.015em;
+}
+.epg-descr {
+    padding-left: 78px;
+    font-size: smaller;
+    line-height: 1.3;
+    color: #c0c0cc;
+}
+.epg-archive-tag {
+    margin-right: 4px;
+    font-size: 11px;
+    font-weight: bold;
+    vertical-align: middle;
+    color: lime;
+}
+.epg-footer-archive {
+    margin-left: 12px;
+    font-size: 12px;
+    vertical-align: middle;
+    color: lime;
+}
+
+/* EPG styles must also work with the native nonce-based style-src policy. */
+.ott-epg-time {
+    color: var(--ott-epg-time-color, inherit);
+}
+.ott-epg-detail-time,
+.ott-epg-description {
+    font-size: smaller;
+}
+.ott-epg-description {
+    overflow: hidden;
+}
+
+/* Shared orbit indicator for playback, PiP, menus and provider dialogs.
+   Keep the 30px layout box; separated dots leave the center and edges clear.
+   Position and size both change so motion remains readable at TV distance. */
+.ott-spinner {
+    width: 30px;
+    height: 30px;
+    pointer-events: none;
+    background: none;
+    border: none;
+    -webkit-animation: ott-spinner-orbit 1.6s linear infinite;
+    animation: ott-spinner-orbit 1.6s linear infinite;
+}
+.ott-spinner .blob {
+    position: absolute;
+    width: 20%;
+    height: 20%;
+    background: #82e4e0;
+    border-radius: 50%;
+    /* A dark edge keeps the light dots distinct over bright video. */
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.85);
+    -webkit-animation: ott-spinner-breathe 1.6s ease-in-out infinite;
+    animation: ott-spinner-breathe 1.6s ease-in-out infinite;
+}
+.ott-spinner .blob:nth-child(1) {
+    top: 12%;
+    left: 39%;
+    width: 22%;
+    height: 22%;
+    background: #e1fff7;
+}
+.ott-spinner .blob:nth-child(2) {
+    top: 40%;
+    left: 67%;
+    -webkit-animation-delay: -1.2s;
+    animation-delay: -1.2s;
+}
+.ott-spinner .blob:nth-child(3) {
+    top: 67%;
+    left: 40%;
+    background: #9ebcff;
+    -webkit-animation-delay: -0.8s;
+    animation-delay: -0.8s;
+}
+.ott-spinner .blob:nth-child(4) {
+    top: 40%;
+    left: 13%;
+    background: #c4a8f0;
+    -webkit-animation-delay: -0.4s;
+    animation-delay: -0.4s;
+}
+@-webkit-keyframes ott-spinner-orbit {
+    from {
+        -webkit-transform: rotate(0deg);
+    }
+    to {
+        -webkit-transform: rotate(360deg);
+    }
+}
+@keyframes ott-spinner-orbit {
+    from {
+        transform: rotate(0deg);
+    }
+    to {
+        transform: rotate(360deg);
+    }
+}
+@-webkit-keyframes ott-spinner-breathe {
+    0%,
+    100% {
+        -webkit-transform: scale(1);
+    }
+    50% {
+        -webkit-transform: scale(0.8);
+    }
+}
+@keyframes ott-spinner-breathe {
+    0%,
+    100% {
+        transform: scale(1);
+    }
+    50% {
+        transform: scale(0.8);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .ott-spinner,
+    .ott-spinner .blob:nth-child(n) {
+        -webkit-animation: none;
+        animation: none;
+    }
+}
+
+/* digital zoom: crop scaled #video (Toggle Zoom Mode) */
+/* Flex-center letterbox inside whatever box JS sets (full-plane or list preview).
+   Do NOT pin inset:0 here — that left the plane under #_t in list mode so the
+   yellow/chrome edge clipped the picture top ("жёлтая линия отрезает шапку").
+   Fullscreen pin is stbToFullScreen(); preview box is stbSetWindow(). */
+#vdiv {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    background-color: #000;
+}
+/* Default contain (OTT companion); applyAspectRatio sets geometry once metadata is known. */
+#video {
+    object-fit: contain;
+    object-position: center center;
+}
+#videopip {
+    object-position: center center;
+}
+
+.hosted-epg-diagnostics {
+    height: 80%;
+    overflow: auto;
+    font-family: inherit;
+    font-size: 0.8em;
+    white-space: pre-wrap;
+    touch-action: pan-y;
+}
+
+/* Modern owns presentation geometry; the shared screen port still owns every
+   selection, action, source and decoder. All overrides leave Classic intact. */
+body.interface-modern {
+    --modern-rail-width: 0px;
+    --modern-gutter: 5vw;
+    --modern-header-height: 21vh;
+    --modern-footer-height: 7vh;
+    --modern-hero-height: 27vh;
+    --modern-surface: #22282a;
+    --modern-panel: #303638;
+    --modern-text: #f5f6f6;
+    --modern-muted: #b9bec1;
+    --modern-accent: #eab52d;
+}
+body.interface-modern #list {
+    inset: 0 !important;
+    width: auto !important;
+    height: auto !important;
+    margin: 0 !important;
+    color: var(--modern-text) !important;
+    background: var(--modern-surface) !important;
+}
+body.interface-modern #listCaption {
+    top: 14vh !important;
+    right: var(--modern-gutter) !important;
+    left: var(--modern-gutter) !important;
+    display: block;
+    height: 6vh !important;
+    padding: 0 !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 0.85em !important;
+    font-weight: 500;
+    line-height: 6vh !important;
+    color: var(--modern-text) !important;
+    white-space: nowrap;
+    text-shadow: none;
+    background: transparent !important;
+    border: 0 !important;
+}
+body.interface-modern #listTime {
+    top: 4vh !important;
+    right: var(--modern-gutter) !important;
+    z-index: 8;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    width: 10vw !important;
+    height: 7vh !important;
+    padding: 0 !important;
+    font-size: 0.72em !important;
+    font-weight: 400;
+    color: var(--modern-muted) !important;
+    text-shadow: none;
+    background: transparent !important;
+    box-shadow: none;
+}
+body.interface-modern #listPodval {
+    right: var(--modern-gutter) !important;
+    bottom: 0 !important;
+    left: calc(var(--modern-rail-width) + var(--modern-gutter)) !important;
+    box-sizing: border-box;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3em 1em;
+    align-content: center;
+    align-items: center;
+    justify-content: center;
+    height: var(--modern-footer-height) !important;
+    padding: 0.4em 0 !important;
+    overflow: auto;
+    font-size: 0.72em !important;
+    line-height: 1.5 !important;
+    color: var(--modern-muted) !important;
+    text-shadow: none;
+    background: transparent !important;
+    border: 0 !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
+    border-radius: 0;
+}
+body.interface-modern #listPodval > span {
+    display: inline-flex;
+    gap: 0.25em;
+    align-items: center;
+    min-height: 2.4em;
+    white-space: nowrap;
+}
+body.interface-modern #modernShell {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+}
+body.interface-modern #modernRail {
+    position: absolute;
+    top: 4vh;
+    left: 50%;
+    z-index: 8;
+    box-sizing: border-box;
+    max-width: 66vw;
+    min-height: 48px;
+    padding: 0.22em;
+    overflow: auto hidden;
+    pointer-events: auto;
+    background: rgba(22, 27, 29, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 999px;
+    box-shadow:
+        inset 0 1px 2px rgba(255, 255, 255, 0.13),
+        0 5px 20px rgba(0, 0, 0, 0.18);
+    transform: translateX(-50%);
+}
+body.interface-modern .modern-rail-actions {
+    display: flex;
+    flex-direction: row;
+    gap: 0.15em;
+    align-items: center;
+}
+body.interface-modern .modern-rail-action {
+    box-sizing: border-box;
+    display: inline-flex;
+    flex: 0 0 auto;
+    gap: 0.45em;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0.6em 0.9em;
+    overflow: hidden;
+    font: inherit;
+    font-size: 0.8em;
+    line-height: 1.2;
+    color: var(--modern-muted);
+    text-align: center;
+    white-space: nowrap;
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    transition:
+        background-color 160ms ease,
+        color 160ms ease,
+        box-shadow 160ms ease;
+}
+body.interface-modern .modern-rail-icon {
+    display: inline-flex;
+    flex: 0 0 1.1em;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.1em;
+}
+body.interface-modern .modern-rail-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+body.interface-modern .modern-rail-action:hover,
+body.interface-modern .modern-rail-action[aria-current="page"] {
+    color: var(--modern-text);
+    background: #30343f;
+}
+body.interface-modern .modern-rail-action:focus,
+body.interface-modern .modern-rail-action.ott-selected {
+    color: #17191f;
+    outline: 0;
+    background: var(--modern-text);
+    border-color: var(--modern-text);
+}
+body.interface-modern .modern-rail-action:disabled {
+    cursor: default;
+    opacity: 0.4;
+}
+body.interface-modern #modernHero {
+    position: absolute;
+    top: var(--modern-header-height);
+    right: var(--modern-gutter);
+    left: var(--modern-gutter);
+    box-sizing: border-box;
+    display: flex;
+    gap: 2vw;
+    height: var(--modern-hero-height);
+    padding: 1.5vh 0 2vh;
+    overflow: hidden;
+}
+body.interface-modern #modernHero[hidden] {
+    display: none;
+}
+body.interface-modern .modern-hero-art {
+    flex: 0 0 auto;
+    align-self: center;
+    width: 38vh;
+    max-width: 42vw;
+    height: 21.375vh;
+    overflow: hidden;
+    background: linear-gradient(145deg, #3b4448, #232a2d);
+    border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+}
+body.interface-modern .modern-hero-art img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+body.interface-modern #modernHero:not(.modern-hero-with-art) .modern-hero-art {
+    display: none;
+}
+body.interface-modern .modern-hero-copy {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-width: 0;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+}
+body.interface-modern .modern-eyebrow {
+    display: block;
+    flex: 0 0 auto;
+    margin-bottom: 0.4em;
+    font-size: 0.6em;
+    font-weight: 600;
+    color: var(--modern-accent);
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+}
+body.interface-modern .modern-hero-title {
+    display: -webkit-box;
+    flex: 0 1 auto;
+    -webkit-box-orient: vertical;
+    min-height: 1.12em;
+    margin: 0 0 0.25em;
+    overflow: hidden;
+    -webkit-line-clamp: 2;
+    font-size: 1.35em;
+    font-weight: 600;
+    line-height: 1.12;
+    letter-spacing: -0.03em;
+}
+body.interface-modern .modern-hero-meta,
+body.interface-modern .modern-hero-summary {
+    margin: 0.45em 0 0;
+    overflow: hidden;
+    font-size: 0.72em;
+    line-height: 1.4;
+    color: var(--modern-muted);
+}
+body.interface-modern .modern-hero-meta {
+    flex: 0 0 auto;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+body.interface-modern .modern-hero-summary {
+    display: -webkit-box;
+    flex: 1 1 0;
+    -webkit-box-orient: vertical;
+    min-height: 1.4em;
+    -webkit-line-clamp: 3;
+}
+body.interface-modern #modernLibraryHeading {
+    position: absolute;
+    top: 14vh;
+    right: var(--modern-gutter);
+    left: var(--modern-gutter);
+    z-index: 3;
+    display: flex;
+    gap: 1em;
+    align-items: center;
+    justify-content: space-between;
+    height: 6vh;
+    overflow: hidden;
+    font-size: 0.78em;
+    color: var(--modern-muted);
+}
+body.interface-modern .modern-library-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+body.interface-modern .modern-library-count {
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+}
+body.interface-modern #listIn {
+    top: var(--modern-header-height) !important;
+    right: var(--modern-gutter) !important;
+    bottom: calc(var(--modern-footer-height) + 1vh) !important;
+    left: var(--modern-gutter) !important;
+    box-sizing: border-box;
+    width: auto !important;
+    height: auto !important;
+    padding: 0 !important;
+}
+body.interface-modern .modern-screen-catalog #listIn {
+    top: var(--modern-header-height) !important;
+}
+body.interface-modern .modern-screen-menu #modernHero,
+body.interface-modern .modern-screen-menu #modernLibraryHeading {
+    display: none;
+}
+body.interface-modern .modern-screen-menu #listIn {
+    right: 34vw !important;
+}
+body.interface-modern #listDetail {
+    top: var(--modern-header-height) !important;
+    right: var(--modern-gutter) !important;
+    bottom: var(--modern-footer-height) !important;
+    left: auto !important;
+    box-sizing: border-box;
+    width: 24vw !important;
+    height: auto !important;
+    padding: 0.8em !important;
+    overflow: auto;
+    font-size: 0.78em !important;
+    color: var(--modern-muted) !important;
+    background: var(--modern-panel);
+    border: 0 !important;
+    border-radius: 12px;
+}
+body.interface-modern .modern-screen-catalog #listDetail {
+    visibility: hidden;
+    pointer-events: none;
+}
+body.interface-modern .modern-screen-catalog.modern-empty #listDetail {
+    top: calc(var(--modern-header-height) + 3vh) !important;
+    right: var(--modern-gutter) !important;
+    bottom: calc(var(--modern-footer-height) + 2vh) !important;
+    left: calc(var(--modern-rail-width) + var(--modern-gutter)) !important;
+    visibility: visible;
+    width: auto !important;
+    padding: 1.5em !important;
+    color: var(--modern-text) !important;
+    pointer-events: auto;
+}
+body.interface-modern .modern-has-controls #listDetail {
+    top: auto !important;
+    right: var(--modern-gutter) !important;
+    bottom: var(--modern-footer-height) !important;
+    z-index: 4;
+    padding: 0 !important;
+    overflow: visible;
+    background: transparent;
+}
+body.interface-modern .modern-has-controls #mediaPlaybackControls {
+    visibility: visible;
+    pointer-events: auto;
+    background: var(--modern-panel);
+    border-radius: 8px;
+}
+body.interface-modern #listIn.modern-catalog {
+    box-sizing: border-box;
+    align-content: start;
+    padding: 0;
+}
+body.interface-modern #listIn .modern-card,
+body.interface-modern #listIn .modern-channel {
+    position: relative;
+    box-sizing: border-box;
+    min-width: 0;
+    padding: 0;
+    overflow: hidden;
+    color: #f0f3f1;
+    text-shadow: none;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    border-radius: 12px;
+    box-shadow: none;
+    transition:
+        border-color 140ms ease-out,
+        box-shadow 140ms ease-out;
+}
+body.interface-modern #listIn .modern-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+}
+body.interface-modern .modern-art {
+    position: relative;
+    box-sizing: border-box;
+    display: block;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    background: linear-gradient(145deg, #263f3b, #172126 65%, #2f293a);
+}
+body.interface-modern .modern-art img {
+    position: relative;
+    z-index: 1;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center center;
+}
+body.interface-modern .modern-card .modern-art {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+body.interface-modern .modern-view-library .modern-card .modern-art {
+    flex: 0 0 auto;
+    height: 0;
+    padding-top: 150%;
+}
+body.interface-modern .modern-card .modern-art img {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+}
+body.interface-modern .modern-card .modern-art::after {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 2;
+    height: 48%;
+    pointer-events: none;
+    content: "";
+    background: linear-gradient(
+        180deg,
+        rgba(8, 10, 14, 0) 0%,
+        rgba(8, 10, 14, 0.42) 100%
+    );
+}
+body.interface-modern
+    #listIn
+    .modern-card.ott-selected:not(.ott-playing)
+    .modern-art::before {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.5em;
+    height: 2.5em;
+    font-size: 0.82em;
+    color: #15171d;
+    pointer-events: none;
+    content: "\25B6";
+    background: #f5f5f7;
+    border-radius: 50%;
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+    transform: translate(-50%, -50%);
+}
+body.interface-modern .modern-art-fallback {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 2.6em;
+    font-weight: bold;
+    color: rgba(240, 243, 241, 0.72);
+}
+body.interface-modern .modern-copy {
+    box-sizing: border-box;
+    display: block;
+    flex: 0 0 auto;
+    min-width: 0;
+    padding: 0.4em 0.5em;
+    overflow: hidden;
+}
+body.interface-modern .modern-title {
+    display: block;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    max-height: 1.35em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    -webkit-line-clamp: 1;
+    font-size: 0.95em;
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: normal;
+}
+body.interface-modern .modern-meta {
+    display: block;
+    margin-top: 0.16em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 0.74em;
+    line-height: 1.3;
+    color: #abbab3;
+    white-space: nowrap;
+}
+body.interface-modern .modern-meta:empty {
+    display: none;
+}
+[data-ui-direction="rtl"] #listIn .modern-copy {
+    text-align: right;
+    direction: rtl;
+}
+body.interface-modern .modern-number {
+    box-sizing: border-box;
+    display: block;
+    flex: 0 0 auto;
+    min-width: 2em;
+    font-size: 0.8em;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+body.interface-modern .modern-card .modern-number {
+    position: absolute;
+    top: 0.55em;
+    left: 0.55em;
+    z-index: 2;
+    display: none;
+    padding: 0.2em 0.45em;
+    color: #f0f3f1;
+    background: rgba(9, 15, 18, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 7px;
+}
+body.interface-modern #listIn .modern-card.ott-selected {
+    z-index: 2;
+    background-color: #303739 !important;
+    border-color: #f5f6f6;
+    box-shadow:
+        0 0 0 2px rgba(245, 246, 246, 0.9),
+        0 12px 24px rgba(0, 0, 0, 0.35);
+}
+body.interface-modern #listIn .modern-card.ott-selected,
+body.interface-modern #listIn .modern-card.ott-selected * {
+    color: #f0f3f1 !important;
+}
+body.interface-modern #listIn .modern-card.ott-selected .modern-meta {
+    color: #c3d4c9 !important;
+}
+body.interface-modern #listIn .modern-channel {
+    flex-direction: row;
+    align-items: center;
+    padding: 0.25em 0.45em;
+}
+body.interface-modern .modern-channel .modern-art {
+    flex: 0 0 auto;
+    width: 2.7em;
+    height: 86%;
+    max-height: 3.2em;
+    margin-left: 0.35em;
+    border-radius: 8px;
+}
+body.interface-modern .modern-channel .modern-art img {
+    box-sizing: border-box;
+    padding: 0.15em;
+    object-fit: contain;
+}
+body.interface-modern .modern-channel .modern-art-fallback {
+    font-size: 1.35em;
+}
+body.interface-modern .modern-channel .modern-copy {
+    flex: 1 1 auto;
+    padding: 0.15em 0.55em;
+}
+body.interface-modern .modern-channel .modern-title {
+    display: block;
+    max-height: 1.3em;
+    white-space: nowrap;
+}
+body.interface-modern #listIn .modern-channel.ott-selected {
+    background-color: #e7f1eb !important;
+    border-color: #e7f1eb;
+    box-shadow: inset 0 0 0 1px rgba(17, 33, 25, 0.2);
+}
+body.interface-modern #listIn .modern-channel.ott-selected,
+body.interface-modern #listIn .modern-channel.ott-selected * {
+    color: #112119 !important;
+}
+body.interface-modern #listIn .modern-channel.ott-selected .modern-meta {
+    color: #4a6255 !important;
+}
+body.interface-modern .modern-progress {
+    position: absolute;
+    right: 0.65em;
+    bottom: 0;
+    left: 0.65em;
+    height: 3px;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.08);
+    border-radius: 3px;
+}
+body.interface-modern .modern-progress > span {
+    display: block;
+    width: 0;
+    height: 100%;
+    background: #8bddb8;
+}
+body.interface-modern .ott-selected .modern-progress > span {
+    background: #426650;
+}
+body.interface-modern #listIn .modern-card.ott-playing::after {
+    position: absolute;
+    top: 0.55em;
+    right: 0.55em;
+    bottom: auto;
+    left: auto;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.8em;
+    height: 1.8em;
+    font-size: 0.64em;
+    color: #15171d;
+    content: "\25B6";
+    background: var(--modern-accent);
+    border: 0;
+    border-radius: 999px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+body.interface-modern #listIn .modern-channel.ott-playing::after {
+    position: absolute;
+    top: 24%;
+    bottom: 24%;
+    left: 0;
+    width: 3px;
+    height: auto;
+    content: "";
+    background: #8bddb8;
+}
+body.interface-modern #listIn .modern-channel.ott-selected.ott-playing::after {
+    background: #426650;
+}
+body.interface-modern #listDetail {
+    line-height: 1.4;
+    text-shadow: none;
+}
+body.interface-modern #listDetail.modern-detail #_name {
+    margin-bottom: 0.55em;
+    font-size: 1.2em;
+    line-height: 1.25;
+}
+body.interface-modern #listDetail.modern-detail #_prd {
+    font-size: 0.9em;
+    line-height: 1.45;
+}
+body.interface-modern #listDetail .modern-detail-art,
+body.interface-modern #listDetail .ott-channel-thumbnail {
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    border-radius: 10px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+/* Settings, categories, editor, track menus and transient dialogs keep their
+   shared focus/input implementation and their measured row geometry. */
+body.interface-modern #listIn:not(.modern-catalog) .item {
+    box-sizing: border-box;
+    padding: 0.35em 0.8em;
+    color: var(--modern-text);
+    text-shadow: none;
+    background: rgba(255, 255, 255, 0.035);
+    border-bottom: 1px solid var(--modern-surface);
+    border-radius: 9px;
+    box-shadow: none;
+}
+body.hide-list-separators.interface-modern #listIn:not(.modern-catalog) .item {
+    /* Retain the border's space so toggling never changes row geometry. */
+    border-bottom-color: transparent;
+}
+body.interface-modern #listIn:not(.modern-catalog) .item.ott-selected {
+    color: #15171d !important;
+    background: #f5f5f7 !important;
+    box-shadow: none;
+}
+body.interface-modern #listIn .item.ott-selected .item-value {
+    color: inherit !important;
+}
+body.interface-modern #listAbout,
+body.interface-modern #listEdit {
+    top: var(--modern-header-height) !important;
+    right: var(--modern-gutter) !important;
+    bottom: var(--modern-footer-height) !important;
+    left: calc(var(--modern-rail-width) + var(--modern-gutter)) !important;
+    z-index: 9;
+    box-sizing: border-box;
+    width: auto !important;
+    height: auto !important;
+    padding: 1.5em !important;
+    overflow: auto;
+    line-height: 1.45;
+    color: var(--modern-text) !important;
+    background: var(--modern-panel) !important;
+    border: 1px solid #383c48;
+    border-radius: 14px;
+}
+body.interface-modern #listEdit .osk-cap {
+    max-height: none;
+    margin-bottom: 1em;
+    font-size: 1em !important;
+    line-height: 1.35;
+    letter-spacing: 0;
+    text-shadow: none;
+}
+body.interface-modern #listEdit > br + br {
+    display: none;
+}
+body.interface-modern #listEdit input#editvar {
+    width: 100% !important;
+    padding: 0.65em;
+    font-size: 1em !important;
+    line-height: 1.5;
+    background: #0e1015;
+    border-color: #686e7d;
+    border-radius: 9px;
+}
+body.interface-modern #listEdit input#editvar:focus {
+    outline: 2px solid var(--modern-accent);
+    outline-offset: 2px;
+}
+body.interface-modern #listEdit button,
+body.interface-modern #listEdit [role="button"] {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    min-height: 2.6em;
+    padding: 0.5em 0.9em;
+    margin-top: 0.5em;
+    font: inherit;
+    line-height: 1.4;
+    vertical-align: middle;
+    color: var(--modern-text);
+    white-space: normal;
+    background: #303540;
+    border: 1px solid #555b69;
+    border-radius: 8px;
+}
+body.interface-modern #listEdit button:focus,
+body.interface-modern #listEdit [role="button"]:focus {
+    outline: 2px solid var(--modern-accent);
+    outline-offset: 2px;
+}
+body.interface-modern #listPopUp,
+body.interface-modern #dialogbox {
+    box-sizing: border-box;
+    max-width: 88vw !important;
+    max-height: 80vh !important;
+    padding: 1.2em !important;
+    overflow: auto;
+    line-height: 1.5;
+    color: var(--modern-text) !important;
+    text-shadow: none;
+    background: var(--modern-panel) !important;
+    border: 1px solid #555b69 !important;
+    border-radius: 16px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+}
+/* Center the complete Modern dialog box, including its padding and border. */
+body.interface-modern #dialogbox {
+    position: fixed;
+    top: 50% !important;
+    left: 50% !important;
+    width: max-content !important;
+    transform: translate(-50%, -50%);
+}
+body.interface-modern #listPopUp {
+    bottom: calc(var(--modern-footer-height) + 1vh) !important;
+    left: calc(var(--modern-rail-width) + var(--modern-gutter)) !important;
+    z-index: 10;
+    margin: 0;
+}
+body.interface-modern .btn,
+body.interface-modern .osk-key {
+    text-shadow: none;
+    border-radius: 6px;
+    box-shadow: none;
+}
+body.interface-modern #info1 {
+    right: 2vw !important;
+    bottom: 2vh !important;
+    left: 2vw !important;
+    box-sizing: border-box;
+    width: auto !important;
+    max-height: 72vh;
+    padding: 1em 1.25em !important;
+    overflow: auto;
+    color: var(--modern-text) !important;
+    background: rgba(17, 19, 24, 0.94) !important;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 14px;
+    box-shadow: 0 12px 38px rgba(0, 0, 0, 0.35);
+}
+body.interface-modern #info1 #channel {
+    box-sizing: border-box;
+    width: calc(100% - 5em) !important;
+    padding-right: 0;
+    padding-left: 1em;
+}
+body.interface-modern #info1 #picon {
+    width: 5em !important;
+    height: 5em !important;
+    border: 0;
+    border-radius: 8px;
+}
+body.interface-modern #channel_name {
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+body.interface-modern #begin_time,
+body.interface-modern #nbegin_time {
+    width: 5.25em !important;
+    font-size: inherit !important;
+}
+body.interface-modern #end_time,
+body.interface-modern #nend_time {
+    width: 3.25em !important;
+    font-size: inherit !important;
+}
+body.interface-modern #programm_name,
+body.interface-modern #nprogramm_name {
+    width: calc(100% - 9.5em) !important;
+}
+body.interface-modern #channel_number,
+body.interface-modern #data {
+    color: var(--modern-muted);
+}
+body.interface-modern #progress_div {
+    margin-top: 0.55em;
+    background: rgba(255, 255, 255, 0.16) !important;
+    border-radius: 6px;
+}
+body.interface-modern #progress {
+    background: var(--modern-accent) !important;
+}
+body.interface-modern #numprog,
+body.interface-modern #permanentTime,
+body.interface-modern #liveRecoveryStatus {
+    text-shadow: none;
+    border-radius: 10px;
+}
+body.interface-modern #numprog {
+    box-sizing: border-box;
+    max-width: 90vw;
+    max-height: 70vh;
+    padding: 0.6em;
+    overflow: auto;
+    color: var(--modern-text) !important;
+    background: var(--modern-panel) !important;
+    border: 1px solid #555b69;
+}
+body.interface-modern #numprog [aria-pressed] {
+    padding: 0.5em 0.65em;
+    font-size: 0.9em;
+    line-height: 1.3;
+    color: var(--modern-text) !important;
+    background: transparent !important;
+    border-radius: 6px;
+}
+body.interface-modern #numprog [aria-pressed="true"] {
+    color: var(--modern-surface) !important;
+    background: var(--modern-text) !important;
+}
+/* Native-style catalogue shell, shared by every provider. */
+body.interface-modern .modern-screen-catalog #listCaption {
+    display: none;
+}
+body.interface-modern .modern-account-actions {
+    position: absolute;
+    top: 4vh;
+    left: var(--modern-gutter);
+    z-index: 9;
+    display: flex;
+    gap: 0.35em;
+    pointer-events: auto;
+}
+body.interface-modern .modern-account-actions .modern-rail-action {
+    width: 2.8em;
+    height: 2.8em;
+    padding: 0.55em;
+    background: rgba(25, 30, 32, 0.9);
+    border-color: rgba(255, 255, 255, 0.18);
+    box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.12);
+}
+body.interface-modern .modern-account-actions .modern-rail-label {
+    display: none;
+}
+body.interface-modern .modern-rail-icon svg {
+    width: 1.3em;
+    height: 1.3em;
+}
+body.interface-modern .modern-library-actions,
+body.interface-modern .modern-hero-actions {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 0.5em;
+    align-items: center;
+    pointer-events: auto;
+}
+body.interface-modern .modern-library-actions .modern-rail-action {
+    padding: 0.4em 0.8em;
+    font-size: 1em;
+}
+body.interface-modern .modern-rail-action.modern-rail-selected,
+body.interface-modern .modern-rail-action:focus,
+body.interface-modern .modern-hero-action:focus {
+    color: #192022;
+    outline: 0;
+    background: #f5f6f6;
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.3);
+}
+body.interface-modern .modern-hero-action {
+    box-sizing: border-box;
+    display: inline-flex;
+    gap: 0.5em;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0.65em 1.15em;
+    font: inherit;
+    font-size: 0.8em;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--modern-text);
+    white-space: nowrap;
+    cursor: pointer;
+    background: rgba(30, 35, 38, 0.8);
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    border-radius: 999px;
+}
+body.interface-modern .modern-hero-action > svg {
+    display: block;
+    flex-shrink: 0;
+    width: 1.2em;
+    height: 1.2em;
+}
+body.interface-modern .modern-hero-action:first-child {
+    color: #111719;
+    background: #f5f6f6;
+}
+body.interface-modern .modern-view-home #modernHero {
+    inset: 0 0 30vh;
+    height: auto;
+    padding: 0;
+}
+body.interface-modern .modern-view-home .modern-hero-art {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    border-radius: 0;
+    box-shadow: none;
+}
+body.interface-modern .modern-view-home #modernHero::after {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    content: "";
+    background:
+        linear-gradient(
+            90deg,
+            rgba(15, 20, 22, 0.94),
+            rgba(15, 20, 22, 0.24) 80%
+        ),
+        linear-gradient(0deg, var(--modern-surface), rgba(34, 40, 42, 0) 60%);
+}
+body.interface-modern .modern-view-home .modern-hero-copy {
+    position: absolute;
+    bottom: 8vh;
+    left: var(--modern-gutter);
+    z-index: 2;
+    width: 52%;
+    height: auto;
+    max-height: 44vh;
+}
+body.interface-modern .modern-view-home .modern-hero-title {
+    font-size: 2em;
+    font-weight: 600;
+    line-height: 1.1;
+}
+body.interface-modern .modern-view-home .modern-hero-summary {
+    flex: 0 1 auto;
+    margin-bottom: 0.85em;
+    font-size: 0.8em;
+}
+body.interface-modern .modern-view-home #listIn {
+    top: 69vh !important;
+}
+body.interface-modern .modern-view-home #modernLibraryHeading {
+    top: 63vh;
+}
+body.interface-modern .modern-view-home.modern-has-shelves #modernHero {
+    bottom: 62vh;
+}
+body.interface-modern .modern-view-home.modern-has-shelves .modern-hero-copy {
+    bottom: 2vh;
+    max-height: 25vh;
+}
+body.interface-modern
+    .modern-view-home.modern-has-shelves
+    #modernLibraryHeading {
+    top: 39vh !important;
+}
+body.interface-modern .modern-view-home.modern-has-shelves #listIn {
+    top: 45vh !important;
+}
+body.interface-modern #listIn.modern-shelves {
+    flex-direction: column;
+    overflow: hidden;
+}
+body.interface-modern .modern-shelf {
+    flex: 0 0 auto;
+    min-width: 0;
+}
+body.interface-modern .modern-shelf-heading {
+    display: flex;
+    gap: 1em;
+    align-items: center;
+    justify-content: space-between;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 0.95em;
+    font-weight: 600;
+    line-height: 1.1;
+    color: var(--modern-text);
+    white-space: nowrap;
+}
+body.interface-modern .modern-shelf-heading > span {
+    flex-shrink: 0;
+    font-size: 0.75em;
+    font-weight: 400;
+    color: var(--modern-muted);
+}
+body.interface-modern .modern-shelf-track {
+    display: grid;
+    min-width: 0;
+}
+body.interface-modern #listIn.modern-shelves .modern-card {
+    width: 100%;
+    min-width: 0;
+    line-height: normal;
+}
+body.interface-modern #listIn.modern-shelf-compact .modern-card {
+    flex-direction: row;
+}
+body.interface-modern #listIn.modern-shelf-compact .modern-art {
+    flex: 0 0 30%;
+}
+body.interface-modern #listIn.modern-shelf-compact .modern-art::before {
+    max-width: calc(100% - 8px);
+    max-height: calc(100% - 8px);
+}
+body.interface-modern #listIn.modern-shelf-compact .modern-copy {
+    flex: 1 1 auto;
+    align-self: center;
+}
+body.interface-modern #listIn.modern-shelf-compact .modern-meta {
+    display: none;
+}
+body.interface-modern .modern-view-library.modern-screen-grid #modernHero {
+    display: none;
+}
+body.interface-modern .modern-screen-live #listIn {
+    top: 49vh !important;
+}
+body.interface-modern .modern-screen-live #modernHero {
+    top: 21vh;
+}
+body.interface-modern .modern-screen-menu #listDetail {
+    width: 27vw !important;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.07) !important;
+}
+body.interface-modern .modern-hero-actions:empty,
+body.interface-modern .modern-library-actions:empty {
+    display: none;
+}
+@media (max-width: 1100px) {
+    body.interface-modern {
+        --modern-gutter: 3vw;
+    }
+    body.interface-modern #listTime {
+        display: none;
+    }
+    body.interface-modern #modernRail {
+        right: var(--modern-gutter);
+        left: auto;
+        max-width: 72vw;
+        transform: none;
+    }
+    body.interface-modern .modern-rail-action {
+        padding: 0.55em 0.65em;
+    }
+}
+@media (max-width: 800px) {
+    body.interface-modern .modern-screen-menu #listIn {
+        right: var(--modern-gutter) !important;
+        bottom: calc(var(--modern-footer-height) + 24vh) !important;
+    }
+    body.interface-modern .modern-screen-menu #listDetail {
+        top: auto !important;
+        bottom: var(--modern-footer-height) !important;
+        left: var(--modern-gutter) !important;
+        visibility: visible;
+        width: auto !important;
+        height: 22vh !important;
+        pointer-events: auto;
+    }
+    body.interface-modern .modern-rail-label {
+        display: none;
+    }
+    body.interface-modern .modern-rail-action {
+        min-width: 44px;
+        padding: 0.5em;
+    }
+    body.interface-modern .modern-view-home .modern-hero-copy {
+        width: 74%;
+    }
+}
+@media (max-width: 600px), (orientation: portrait) {
+    body.interface-modern {
+        --modern-gutter: 16px;
+        --modern-header-height: 23vh;
+        --modern-footer-height: 12vh;
+    }
+    body.interface-modern #modernRail {
+        top: 3vh;
+        right: 12px;
+        max-width: calc(100vw - 128px);
+    }
+    body.interface-modern .modern-account-actions {
+        top: 3vh;
+        left: 12px;
+        gap: 2px;
+    }
+    body.interface-modern .modern-account-actions .modern-rail-action {
+        width: 44px;
+        height: 44px;
+    }
+    body.interface-modern .modern-rail-action {
+        font-size: 18px;
+    }
+    body.interface-modern #listCaption,
+    body.interface-modern #modernLibraryHeading {
+        top: 14vh !important;
+    }
+    body.interface-modern .modern-view-home #modernLibraryHeading {
+        top: 54vh !important;
+    }
+    body.interface-modern .modern-view-home #listIn {
+        top: 61vh !important;
+    }
+    body.interface-modern .modern-view-home #modernHero {
+        bottom: 40vh;
+    }
+    body.interface-modern .modern-view-home .modern-hero-copy {
+        bottom: 7vh;
+        width: calc(100% - 32px);
+        max-height: 36vh;
+    }
+    body.interface-modern .modern-view-home .modern-hero-title {
+        font-size: 1.4em;
+    }
+    body.interface-modern .modern-hero-summary {
+        -webkit-line-clamp: 2;
+    }
+    body.interface-modern .modern-hero-art {
+        width: 32vw;
+        height: 18vw;
+    }
+    body.interface-modern #listEdit,
+    body.interface-modern #listAbout {
+        padding: 1em !important;
+    }
+    body.interface-modern #listPodval {
+        gap: 0.2em 0.65em;
+        font-size: 0.7em !important;
+    }
+    body.interface-modern #listDetail {
+        visibility: hidden;
+        pointer-events: none;
+    }
+    body.interface-modern #info1 {
+        padding: 0.75em !important;
+        font-size: 0.8em;
+    }
+    body.interface-modern #info1 #channel {
+        width: 100% !important;
+        padding-left: 0;
+    }
+    body.interface-modern #info1 #picon {
+        display: none;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    body.interface-modern #listIn .modern-card,
+    body.interface-modern #listIn .modern-channel,
+    body.interface-modern .modern-rail-action {
+        transition: none;
+    }
+}
+
+/* Modern playback overlay. It is created only by the optional Modern asset;
+   Classic keeps its own footer, shortcuts and click bands untouched. */
+body.interface-modern.modern-player-ready #info1 {
+    visibility: hidden !important;
+}
+body.interface-modern.modern-player-ready #permanentTime {
+    top: 2vh !important;
+    right: 2.4vw !important;
+    padding: 0.35em 0.7em !important;
+    font-size: 0.9em;
+    color: var(--modern-muted) !important;
+    text-shadow: none;
+    background: rgba(12, 14, 19, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    box-shadow: none;
+}
+#modernPlayer {
+    position: fixed;
+    inset: 0;
+    z-index: 4;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    font-family: inherit;
+    color: var(--modern-text, #f5f5f7);
+    pointer-events: none;
+}
+#modernPlayer[hidden] {
+    display: none !important;
+}
+#modernPlayer .modern-player-scrim {
+    position: absolute;
+    inset: 0;
+    pointer-events: auto;
+    touch-action: manipulation;
+    background: transparent;
+}
+#modernPlayer .modern-player-panel {
+    position: relative;
+    z-index: 1;
+    box-sizing: border-box;
+    width: calc(100% - 8.333vw);
+    max-height: 88vh;
+    padding: clamp(16px, 1.25vw, 28px);
+    margin-bottom: calc(5vh + env(safe-area-inset-bottom, 0px));
+    overflow: hidden auto;
+    pointer-events: auto;
+    scrollbar-width: none;
+    background: rgba(34, 40, 42, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: clamp(18px, 1.667vw, 36px);
+    box-shadow: 0 12px 42px rgba(0, 0, 0, 0.38);
+}
+#modernPlayer .modern-player-panel::-webkit-scrollbar {
+    display: none;
+}
+#modernPlayer .modern-player-head {
+    display: flex;
+    flex-direction: column;
+    gap: clamp(16px, 2.08vw, 40px);
+    align-items: stretch;
+}
+#modernPlayer .modern-player-heading {
+    min-width: 0;
+    max-width: 100%;
+    text-align: start;
+}
+#modernPlayer .modern-player-kicker {
+    display: inline-flex;
+    gap: 0.5em;
+    align-items: center;
+    font-size: clamp(12px, 1.25vw, 28px);
+    font-weight: 700;
+    color: var(--modern-accent, #e9ad36);
+    text-transform: uppercase;
+    letter-spacing: 0.14em;
+}
+#modernPlayer.modern-player-live .modern-player-kicker::before {
+    display: inline-block;
+    width: 0.55em;
+    height: 0.55em;
+    content: "";
+    background: currentColor;
+    border-radius: 50%;
+    box-shadow: 0 0 0 0.2em rgba(233, 173, 54, 0.22);
+}
+#modernPlayer .modern-player-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    margin: 0.16em 0 0.12em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    font-size: clamp(24px, 2.083vw, 64px);
+    font-weight: 700;
+    line-height: 1.06;
+    color: var(--modern-text, #f5f5f7);
+    letter-spacing: -0.02em;
+    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
+}
+#modernPlayer .modern-player-meta {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: clamp(13px, 1.25vw, 28px);
+    color: var(--modern-muted, #b5b8c3);
+    white-space: nowrap;
+}
+#modernPlayer .modern-player-summary {
+    display: block;
+    max-width: 100%;
+    margin: 0.5em 0 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: clamp(13px, 0.9vw, 19px);
+    line-height: 1.45;
+    color: var(--modern-muted, #b5b8c3);
+    text-align: start;
+    white-space: nowrap;
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.55);
+}
+#modernPlayer .modern-player-summary[hidden],
+#modernPlayer .modern-player-next[hidden],
+#modernPlayer .modern-player-status[hidden] {
+    display: none !important;
+}
+#modernPlayer .modern-player-actions {
+    box-sizing: border-box;
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: clamp(8px, 0.6vw, 14px);
+    align-items: center;
+    align-self: flex-end;
+    justify-content: flex-start;
+    width: max-content;
+    min-width: 0;
+    max-width: 100%;
+    padding: 6px 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-padding-inline: 8px;
+    scrollbar-width: none;
+    direction: ltr;
+}
+#modernPlayer .modern-player-actions::-webkit-scrollbar {
+    display: none;
+}
+#modernPlayer .modern-player-action[hidden] {
+    display: none !important;
+}
+#modernPlayer .modern-player-action {
+    position: relative;
+    box-sizing: border-box;
+    display: grid;
+    flex: 0 0 auto;
+    place-items: center;
+    width: clamp(44px, 3.333vw, 80px);
+    height: clamp(44px, 3.333vw, 80px);
+    padding: 0;
+    color: var(--modern-text, #f5f5f7);
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 50%;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+    transition:
+        background-color 120ms ease,
+        border-color 120ms ease,
+        box-shadow 120ms ease,
+        transform 120ms ease;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+}
+#modernPlayer .modern-player-action:hover {
+    background: rgba(255, 255, 255, 0.2);
+}
+#modernPlayer .modern-player-action:disabled {
+    cursor: default;
+    opacity: 0.5;
+}
+#modernPlayer .modern-player-action[aria-pressed="true"] {
+    color: var(--modern-accent, #e9ad36);
+    border-color: currentColor;
+}
+#modernPlayer .modern-player-action:focus {
+    outline: 3px solid #ffffff;
+    outline-offset: 3px;
+}
+#modernPlayer .modern-player-action.modern-player-primary {
+    width: clamp(44px, 3.333vw, 80px);
+    height: clamp(44px, 3.333vw, 80px);
+    color: #17140d;
+    background: var(--modern-accent, #e9ad36);
+    border-color: transparent;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+}
+#modernPlayer .modern-player-action.modern-player-primary:hover {
+    background: #f2bd55;
+}
+#modernPlayer .modern-player-action:focus {
+    z-index: 1;
+    display: flex;
+    gap: 8px;
+    width: auto;
+    min-width: 46px;
+    max-width: 100%;
+    padding: 0 14px;
+    border-radius: 999px;
+}
+#modernPlayer .modern-player-action.modern-player-primary:focus {
+    width: auto;
+}
+#modernPlayer .modern-player-action:not(.modern-player-primary):focus {
+    background: rgba(255, 255, 255, 0.22);
+    border-color: var(--modern-accent, #e9ad36);
+}
+#modernPlayer .modern-player-action:focus .modern-player-action-icon {
+    flex: 0 0 22px;
+    width: 22px;
+    height: 22px;
+}
+#modernPlayer .modern-player-action:focus .modern-player-action-label {
+    position: static;
+    width: auto;
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: clamp(12px, 0.85vw, 16px);
+    font-weight: 600;
+    line-height: 1.1;
+    white-space: nowrap;
+    border: 0;
+    clip: auto;
+}
+#modernPlayer .modern-player-action[data-modern-player-action="play"] svg path {
+    fill: currentColor;
+    stroke: none;
+}
+#modernPlayer .modern-player-action-icon {
+    display: block;
+    width: 52%;
+    height: 52%;
+    pointer-events: none;
+}
+#modernPlayer .modern-player-action-icon svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+#modernPlayer .modern-player-action-icon svg text {
+    font-family: inherit;
+    font-size: 8px;
+    font-weight: 700;
+    fill: currentColor;
+    stroke: none;
+}
+#modernPlayer .modern-player-action-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    white-space: nowrap;
+    border: 0;
+    clip: rect(0, 0, 0, 0);
+}
+#modernPlayer .modern-player-timeline {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 4px;
+    align-items: center;
+    margin-top: clamp(16px, 2.08vw, 40px);
+    direction: ltr;
+}
+#modernPlayer .modern-player-elapsed,
+#modernPlayer .modern-player-remaining {
+    grid-row: 2;
+    min-width: 3.4em;
+    font-size: clamp(12px, 0.86vw, 18px);
+    font-variant-numeric: tabular-nums;
+    color: var(--modern-text, #f5f5f7);
+    white-space: nowrap;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+}
+#modernPlayer .modern-player-remaining {
+    grid-column: 2;
+    color: var(--modern-muted, #b5b8c3);
+    text-align: right;
+}
+#modernPlayer .modern-player-track {
+    display: flex;
+    grid-row: 1;
+    grid-column: 1 / -1;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    height: 2.2em;
+    cursor: pointer;
+}
+#modernPlayer .modern-player-timeline[hidden] {
+    display: none !important;
+}
+#modernPlayer .modern-player-progress {
+    position: relative !important;
+    top: auto !important;
+    right: auto !important;
+    bottom: auto !important;
+    left: auto !important;
+    box-sizing: border-box !important;
+    flex: 1 1 auto;
+    width: 100% !important;
+    height: 6px !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    touch-action: none;
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.24) !important;
+    border: 0 !important;
+    border-radius: 999px;
+    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35) !important;
+}
+#modernPlayer .modern-player-progress #progress {
+    position: relative;
+    min-width: 6px;
+    height: 100% !important;
+    background: var(--modern-accent, #e9ad36) !important;
+    border-radius: 999px;
+}
+#modernPlayer .modern-player-progress #progress::after {
+    position: absolute;
+    top: 50%;
+    right: -0.55em;
+    width: 1.1em;
+    height: 1.1em;
+    content: "";
+    background: #ffffff;
+    border-radius: 50%;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    transform: translateY(-50%);
+}
+#modernPlayer .modern-player-progress #progress_r {
+    display: none !important;
+}
+#modernPlayer .modern-player-progress:focus {
+    outline: 3px solid #ffffff;
+    outline-offset: 5px;
+}
+#modernPlayer .modern-player-progress .tooltip {
+    position: fixed !important;
+    z-index: 9;
+    padding: 0 !important;
+    color: #15130d;
+    background: #ffffff !important;
+    border-radius: 999px !important;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4) !important;
+}
+#modernPlayer .modern-player-progress .tooltip span {
+    top: 0 !important;
+    padding: 0.2em 0.6em !important;
+    font-size: 12px;
+    color: inherit;
+    background: transparent !important;
+}
+#modernPlayer .modern-player-next {
+    margin-top: 0.5em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: clamp(12px, 0.85vw, 18px);
+    color: var(--modern-muted, #b5b8c3);
+    text-align: start;
+    white-space: nowrap;
+}
+#modernPlayer .modern-player-next::before {
+    margin-inline-end: 0.5em;
+    color: var(--modern-accent, #e9ad36);
+    content: "›";
+}
+#modernPlayer .modern-player-tabs {
+    display: flex;
+    justify-content: center;
+    margin-top: clamp(12px, 2vh, 24px);
+}
+#modernPlayer .modern-player-tabs[hidden] {
+    display: none;
+}
+#modernPlayer .modern-player-tabs .modern-player-action {
+    display: flex;
+    gap: 8px;
+    width: auto;
+    padding: 0 20px;
+    border-radius: 999px;
+}
+#modernPlayer .modern-player-tabs .modern-player-action-icon {
+    width: 22px;
+    height: 22px;
+}
+#modernPlayer .modern-player-tabs .modern-player-action-label {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    clip: auto;
+}
+body.interface-modern .playback-info-card {
+    display: flex;
+    gap: clamp(16px, 2vw, 38px);
+    align-items: flex-start;
+    max-width: 100%;
+    text-align: start;
+}
+body.interface-modern .playback-info-art {
+    flex: 0 1 24%;
+    width: 24%;
+    max-height: 40vh;
+    object-fit: contain;
+    border-radius: 12px;
+}
+body.interface-modern .playback-info-thumbnail {
+    height: min(30vh, 240px);
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: contain;
+}
+body.interface-modern .playback-info-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-height: 58vh;
+    overflow: auto;
+    font-size: clamp(16px, 1.46vw, 32px);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+body.interface-modern .playback-info-copy h2 {
+    margin: 0 0 0.6em;
+    font-size: 1.35em;
+}
+body.interface-modern .playback-info-copy p {
+    margin: 0;
+    line-height: 1.5;
+}
+body.interface-modern .playback-info-actions {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 12px;
+}
+body.interface-modern .playback-info-close,
+body.interface-modern .playback-info-restart {
+    flex: 0 0 auto;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0.5em 1em;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+}
+body.interface-modern .playback-info-copy:focus,
+body.interface-modern .playback-info-close:focus,
+body.interface-modern .playback-info-restart:focus {
+    outline: 2px solid var(--modern-accent, #e9ad36);
+    outline-offset: 3px;
+}
+#modernPlayer .modern-player-status {
+    display: inline-block;
+    max-width: 100%;
+    padding: 0.32em 0.7em;
+    margin-top: 0.7em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: clamp(12px, 0.8vw, 17px);
+    color: #f0d79c;
+    white-space: nowrap;
+    background: rgba(55, 43, 20, 0.72);
+    border: 1px solid rgba(233, 173, 54, 0.38);
+    border-radius: 8px;
+}
+#modernPlayer .modern-player-status-action {
+    cursor: pointer;
+}
+#modernPlayer .modern-player-status-action:focus {
+    outline: 3px solid #ffffff;
+    outline-offset: 2px;
+}
+#modernPlayer .modern-player-actions-focus .modern-player-timeline {
+    opacity: 0.72;
+}
+#modernPlayer .modern-player-panel {
+    animation: modern-player-rise 180ms ease-out both;
+}
+@keyframes modern-player-rise {
+    from {
+        opacity: 0;
+        transform: translateY(1.2vh);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+@media (max-width: 760px) {
+    body.interface-modern .playback-info-card {
+        flex-wrap: wrap;
+    }
+    body.interface-modern .playback-info-copy {
+        flex-basis: 60%;
+        max-height: 48vh;
+    }
+    body.interface-modern .playback-info-actions {
+        margin-inline-start: auto;
+    }
+    #modernPlayer .modern-player-panel {
+        width: calc(100% - 24px);
+        max-height: 88vh;
+        padding: 16px;
+        margin-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    }
+    #modernPlayer .modern-player-head {
+        flex-direction: column;
+        gap: 1.1em;
+        align-items: stretch;
+    }
+    #modernPlayer .modern-player-heading {
+        max-width: 100%;
+    }
+    #modernPlayer .modern-player-title {
+        font-size: clamp(22px, 7vw, 32px);
+        white-space: normal;
+    }
+    #modernPlayer .modern-player-meta,
+    #modernPlayer .modern-player-kicker {
+        font-size: 13px;
+    }
+    #modernPlayer .modern-player-summary {
+        max-width: 100%;
+        font-size: 13px;
+    }
+    #modernPlayer .modern-player-actions {
+        flex-wrap: nowrap;
+        gap: 8px;
+        justify-content: flex-start;
+        width: 100%;
+        max-width: 100%;
+    }
+    #modernPlayer .modern-player-action {
+        width: 46px;
+        height: 46px;
+    }
+    #modernPlayer .modern-player-action.modern-player-primary {
+        width: 46px;
+        height: 46px;
+    }
+    #modernPlayer .modern-player-elapsed,
+    #modernPlayer .modern-player-remaining {
+        min-width: 3em;
+        font-size: 13px;
+    }
+    #modernPlayer .modern-player-timeline {
+        margin-top: 1.1em;
+    }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+    #modernPlayer .modern-player-panel {
+        max-height: 90vh;
+        padding: 12px 16px;
+        margin-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    }
+    #modernPlayer .modern-player-head {
+        gap: 8px;
+    }
+    #modernPlayer .modern-player-timeline {
+        margin-top: 8px;
+    }
+    #modernPlayer .modern-player-summary,
+    #modernPlayer .modern-player-next {
+        display: none !important;
+    }
+    #modernPlayer .modern-player-title {
+        font-size: clamp(20px, 4.4vh, 30px);
+    }
+    #modernPlayer .modern-player-action {
+        width: 44px;
+        height: 44px;
+    }
+    #modernPlayer .modern-player-action.modern-player-primary {
+        width: 44px;
+        height: 44px;
+    }
+}
+/* Ten-foot layouts need larger targets and type without losing the rail. */
+@media (min-width: 1440px) {
+    #modernPlayer .modern-player-panel {
+        padding: 1.25vw;
+    }
+    #modernPlayer .modern-player-title {
+        font-size: clamp(30px, 2.083vw, 64px);
+    }
+    #modernPlayer .modern-player-meta,
+    #modernPlayer .modern-player-summary {
+        font-size: clamp(16px, 1.05vw, 22px);
+    }
+    #modernPlayer .modern-player-action {
+        width: clamp(48px, 3.333vw, 80px);
+        height: clamp(48px, 3.333vw, 80px);
+    }
+    #modernPlayer .modern-player-action.modern-player-primary {
+        width: clamp(48px, 3.333vw, 80px);
+        height: clamp(48px, 3.333vw, 80px);
+    }
+    #modernPlayer .modern-player-progress {
+        height: 8px !important;
+    }
+    #modernPlayer .modern-player-elapsed,
+    #modernPlayer .modern-player-remaining {
+        font-size: clamp(15px, 0.95vw, 20px);
+    }
+}
+#modernPlayer .modern-player-action:active {
+    transform: scale(0.96);
+}
+@media (hover: none) {
+    #modernPlayer .modern-player-action:hover {
+        background: rgba(255, 255, 255, 0.12);
+    }
+    #modernPlayer .modern-player-action.modern-player-primary:hover {
+        background: var(--modern-accent, #e9ad36);
+    }
+}
+[data-ui-direction="rtl"] #modernPlayer .modern-player-heading,
+[data-ui-direction="rtl"] #modernPlayer .modern-player-summary,
+[data-ui-direction="rtl"] #modernPlayer .modern-player-next {
+    text-align: right;
+}
+@media (prefers-reduced-motion: reduce) {
+    #modernPlayer .modern-player-panel {
+        animation: none;
+    }
+    #modernPlayer .modern-player-action {
+        transition: none;
+    }
+}

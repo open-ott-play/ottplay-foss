@@ -1,8 +1,13 @@
+import { nativePromiseToJq } from "./jquery-bridge";
 import { resolveNativePlugin } from "./native-bridge";
-import { installCapacitorHttpTransport } from "./native-http";
+import "./native-http";
 import { StalkerPortal } from "./stalker-portal";
+import { nativeWebFallback } from "./web-fallback";
 
 export interface M3UProxyPlugin {
+    cancelProxyFetch?(opts: {
+        requestId: string;
+    }): Promise<{ cancelled: boolean }>;
     /**
      * Fetch a remote URL with injected User-Agent and Referer headers.
      * Mirrors Tauri `proxy_fetch` and Mode A `cp.php` behavior.
@@ -17,33 +22,22 @@ export interface M3UProxyPlugin {
         url: string;
         referer?: string;
         userAgent?: string;
+        requestId?: string;
     }): Promise<{ body: string }>;
 }
 
-const UA_PRESETS: Record<string, string> = {
-    dune: "Mozilla/5.0 (Dune HD; DuneOS) AppleWebKit/537.36 (KHTML, like Gecko) DuneHD/1.0 Chrome/68.0.3440.106 Safari/537.36",
-    mag: "Mozilla/5.0 (STB; Infomir MAG524) Maple 6.0 QtWebKit/3.0",
-    tizen: "Mozilla/5.0 (SMART-TV; Linux; Tizen 5.5) AppleWebKit/537.36 (KHTML, like Gecko) SamsungTV/3.0 Chrome/76.0.3809.146 Safari/537.36",
-    viera: "Mozilla/5.0 (Unknown; Linux; Viera/1.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/68.0.3440.106 Safari/537.36",
-    webos: "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/68.0.3440.106 Safari/537.36 LG Browser/9.00.00",
-};
-
-function resolveUA(input?: string): string {
-    if (!input) return "OTT-play-FOSS/1.0";
-    const key = input.toLowerCase();
-    return UA_PRESETS[key] ?? input;
-}
-
 class M3UProxyWeb {
-    async proxyFetch(_opts: {
+    proxyFetch(_opts: {
         url: string;
         referer?: string;
         userAgent?: string;
     }): Promise<{ body: string }> {
-        console.warn(
-            "[M3UProxy] native impl not available, returning empty body"
-        );
-        return { body: "" };
+        return nativeWebFallback(function () {
+            console.warn(
+                "[M3UProxy] native impl not available, returning empty body"
+            );
+            return { body: "" };
+        });
     }
 }
 
@@ -59,75 +53,38 @@ interface NativeXmltvChannel {
     names?: string[];
 }
 
-function normalizeNativeEpgName(name: string): string {
-    return String(name || "")
-        .toLowerCase()
-        .replace(/[+-]\s*\d+\s*(ч|h|hours?)?/g, "")
-        .replace(/\([^)]*\)/g, "")
-        .replace(/\s+/g, " ")
-        .trim()
-        .replace(/^(hd|fhd|uhd|4k)\s+|\s+(hd|fhd|uhd|4k)$/g, "")
-        .trim();
-}
-
-function nativeEpgMatchScore(a: string, b: string): number {
-    if (!a || !b) return 0;
-    if (a.indexOf(b) >= 0 || b.indexOf(a) >= 0)
-        return Math.min(a.length, b.length) / Math.max(a.length, b.length);
-    var aa = a.split(" ").filter(function (word, index, words) {
-        return words.indexOf(word) === index;
-    });
-    var bb = b.split(" ").filter(function (word, index, words) {
-        return words.indexOf(word) === index;
-    });
-    var common = aa.filter(function (word) {
-        return bb.indexOf(word) >= 0;
-    }).length;
-    return common >= Math.max(2, Math.floor(Math.min(aa.length, bb.length) / 2))
-        ? common / Math.max(aa.length, bb.length)
-        : 0;
-}
-
-/** Raw tvg-id wins over similar display names, on the same selected source. */
-export function matchNativeXmltvChannel(
-    entries: NativeXmltvChannel[],
+/** Data conversion only: ordered ID/alias/fuzzy decisions belong to the shared core. */
+function createNativeXmltvMatcher(
+    entries: NativeXmltvChannel[]
+): (
     id: string,
     tvgName: string,
     name: string
-): NativeXmltvChannel | undefined {
-    var exactId = entries.filter(function (entry) {
-        return entry.id === id;
-    })[0];
-    if (id && exactId) return exactId;
-    var names = [tvgName, name].filter(Boolean);
-    for (var n = 0; n < names.length; n++) {
-        var target = normalizeNativeEpgName(names[n]);
-        if (!target) continue;
-        var exact = entries.filter(function (entry) {
-            return (entry.names || [entry.name]).some(function (candidate) {
-                return normalizeNativeEpgName(candidate) === target;
-            });
-        })[0];
-        if (exact) return exact;
-    }
-    // Deterministic closest substring, after all exact names have been tried.
-    var best: NativeXmltvChannel | undefined;
-    var score = 0;
-    names.forEach(function (name) {
-        var target = normalizeNativeEpgName(name);
-        if (!target) return;
-        entries.forEach(function (entry) {
-            (entry.names || [entry.name]).forEach(function (candidate) {
-                candidate = normalizeNativeEpgName(candidate);
-                var next = nativeEpgMatchScore(target, candidate);
-                if (next >= 0.4 && next > score) {
-                    best = entry;
-                    score = next;
-                }
-            });
+) => NativeXmltvChannel | undefined {
+    var rows: string[][] = [];
+    var channels: Record<string, NativeXmltvChannel> = Object.create(null);
+    entries.forEach(function (entry) {
+        if (!channels[entry.id]) channels[entry.id] = entry;
+        // Retain explicit IDs even when a channel has no searchable aliases.
+        var aliases = entry.names || [entry.name];
+        (aliases.length ? aliases : [""]).forEach(function (alias) {
+            rows.push([entry.id, alias]);
         });
     });
-    return best;
+    var index = new (window as any).OttPlayCore.NativeGuide(
+        rows,
+        "web",
+        function (value: string) {
+            return value.length;
+        },
+        function (value: number) {
+            return value;
+        }
+    );
+    return function (id: string, tvgName: string, name: string) {
+        var resolved = index.resolve(id, [tvgName, name]);
+        return typeof resolved === "string" ? channels[resolved] : undefined;
+    };
 }
 
 function nativeLogoFallback(name: string): string {
@@ -152,7 +109,7 @@ export async function matchCapacitorM3u(
     var metadata = header.native_channels || {};
     var groups: Record<
         string,
-        Promise<{ channels: NativeXmltvChannel[] }>
+        Promise<ReturnType<typeof createNativeXmltvMatcher>>
     > = {};
     var plugin = (window as any).Capacitor.Plugins.MobileXmltvEpg;
     var lines = (parts[2] || "").split("\n").filter(Boolean);
@@ -166,10 +123,15 @@ export async function matchCapacitorM3u(
             var sources = Array.isArray(info.xmltv_urls) ? info.xmltv_urls : [];
             var key = JSON.stringify(sources);
             if (!groups[key])
-                groups[key] = plugin.getChannels({ xmltv_urls: sources });
+                groups[key] = plugin
+                    .getChannels({ xmltv_urls: sources })
+                    .then(function (result: {
+                        channels: NativeXmltvChannel[];
+                    }) {
+                        return createNativeXmltvMatcher(result.channels);
+                    });
             var index = await groups[key];
-            var found = matchNativeXmltvChannel(
-                index.channels,
+            var found = index(
                 String(info.tvg_id || ""),
                 info.tvg_name || "",
                 name
@@ -190,18 +152,6 @@ export async function matchCapacitorM3u(
     );
 }
 
-function isLocalCapacitorCompanionUrl(url: string): boolean {
-    try {
-        var target = new URL(url, window.location.href);
-        var current = new URL(window.location.href);
-        return (
-            target.protocol === current.protocol && target.host === current.host
-        );
-    } catch (_e) {
-        return false;
-    }
-}
-
 function setupCapacitorCompanionShim(): void {
     const $ = (window as any).$;
     if (
@@ -214,48 +164,53 @@ function setupCapacitorCompanionShim(): void {
     }
     if ((window as any).__ottCapacitorAjaxShim) return;
     (window as any).__ottCapacitorAjaxShim = true;
-    installCapacitorHttpTransport($, StalkerPortal);
+    const cancellableProxy =
+        (window as any).Capacitor?.getPlatform?.() === "ios" &&
+        typeof M3UProxy.cancelProxyFetch === "function" &&
+        typeof StalkerPortal.cancelHttpRequest === "function";
+    window.installCapacitorHttpTransport(
+        $,
+        StalkerPortal,
+        cancellableProxy ? M3UProxy : undefined
+    );
     const origAjax = $.ajax.bind($);
 
-    function jqFromPromise(promise: Promise<string>, opts: any): any {
-        const dfd = $.Deferred();
-        promise.then(
-            (text: string) => {
-                try {
-                    if (typeof opts.success === "function") {
-                        opts.success(text, "success", dfd);
-                    }
-                } catch (_e) {}
-                try {
-                    if (typeof opts.complete === "function") {
-                        opts.complete(dfd, "success");
-                    }
-                } catch (_e3) {}
-                dfd.resolve(text);
-            },
-            (err: any) => {
-                const msg = err != null ? String(err) : "proxy_fetch failed";
-                try {
-                    if (typeof opts.error === "function") {
-                        opts.error(
-                            { responseText: msg, status: 0 },
-                            "error",
-                            msg
-                        );
-                    }
-                } catch (_e2) {}
-                try {
-                    if (typeof opts.complete === "function") {
-                        opts.complete(dfd, "error");
-                    }
-                } catch (_e3) {}
-                dfd.reject(msg);
-            }
-        );
-        return dfd.promise(dfd) as any;
+    function isLocalCapacitorCompanionUrl(url: string): boolean {
+        try {
+            var target = new URL(url, window.location.href);
+            var current = new URL(window.location.href);
+            return (
+                target.protocol === current.protocol &&
+                target.host === current.host
+            );
+        } catch (_e) {
+            return false;
+        }
+    }
+
+    function extractProxyField(
+        data: any,
+        key: "ua" | "referer"
+    ): string | undefined {
+        if (!data) return undefined;
+        if (typeof data === "string") {
+            const pattern =
+                key === "ua" ? /(?:^|&)ua=([^&]*)/ : /(?:^|&)referer=([^&]*)/;
+            const m = pattern.exec(data);
+            if (m)
+                return (
+                    decodeURIComponent(m[1].replace(/\+/g, " ")) || undefined
+                );
+            return undefined;
+        }
+        const value = data[key];
+        if (typeof value === "string" && value) return value;
+        return undefined;
     }
 
     $.ajax = function (urlOrOpts: any, maybeOpts?: any): any {
+        if ((window as any).__ottStandby?.blocked())
+            return origAjax(urlOrOpts, maybeOpts);
         let opts: any;
         if (typeof urlOrOpts === "string") {
             opts = Object.assign({ url: urlOrOpts }, maybeOpts || {});
@@ -268,12 +223,14 @@ function setupCapacitorCompanionShim(): void {
             isLocalCapacitorCompanionUrl(url) &&
             /\/m3u\/match-(channels|logos)(?:[?#]|$)/.test(url)
         ) {
-            return jqFromPromise(
+            return nativePromiseToJq(
+                $,
                 matchCapacitorM3u(
                     typeof opts.data === "string" ? opts.data : "",
                     url.indexOf("match-logos") >= 0
                 ),
-                opts
+                opts,
+                "proxy_fetch failed"
             );
         }
         if (
@@ -298,15 +255,21 @@ function setupCapacitorCompanionShim(): void {
                 } catch (_e) {}
                 return dfd.promise(dfd) as any;
             }
-            const ua = extractUA(data);
-            const referer = extractReferer(data);
-            return jqFromPromise(
+            const ua = extractProxyField(data, "ua");
+            const referer = extractProxyField(data, "referer");
+            if (cancellableProxy) {
+                opts.data = { referer, ua, url: target };
+                return origAjax(opts);
+            }
+            return nativePromiseToJq(
+                $,
                 M3UProxy.proxyFetch({
                     referer,
                     url: target,
                     userAgent: ua,
                 }).then((res) => res.body),
-                opts
+                opts,
+                "proxy_fetch failed"
             );
         }
 
@@ -314,28 +277,4 @@ function setupCapacitorCompanionShim(): void {
     };
 }
 
-function extractUA(data: any): string | undefined {
-    if (!data) return undefined;
-    if (typeof data === "string") {
-        const m = /(?:^|&)ua=([^&]*)/.exec(data);
-        if (m) return decodeURIComponent(m[1].replace(/\+/g, " ")) || undefined;
-        return undefined;
-    }
-    const ua = (data as any).ua;
-    if (typeof ua === "string" && ua) return ua;
-    return undefined;
-}
-
-function extractReferer(data: any): string | undefined {
-    if (!data) return undefined;
-    if (typeof data === "string") {
-        const m = /(?:^|&)referer=([^&]*)/.exec(data);
-        if (m) return decodeURIComponent(m[1].replace(/\+/g, " ")) || undefined;
-        return undefined;
-    }
-    const ref = (data as any).referer;
-    if (typeof ref === "string" && ref) return ref;
-    return undefined;
-}
-
-export { M3UProxy, resolveUA, setupCapacitorCompanionShim, UA_PRESETS };
+export { M3UProxy, setupCapacitorCompanionShim };

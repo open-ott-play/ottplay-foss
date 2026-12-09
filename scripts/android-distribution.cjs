@@ -1,7 +1,17 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { isManagedProviderScript } = require("./provider-assets.cjs");
 
-const PLAY_PROVIDERS = ["demo", "m3u", "stalker", "xtream"];
+const PLAY_PROVIDERS = [
+    "demo",
+    "offline",
+    "m3u",
+    "plex",
+    "stalker",
+    "torrent",
+    "vportal",
+    "xtream",
+];
 
 function transformDistribution(code, flavor) {
     if (!["full", "play"].includes(flavor))
@@ -66,21 +76,31 @@ function stagePlayProviders(root, destination) {
     const descriptions = {
         demo: "An original synthetic video test pattern for checking playback. No broadcast content is included.",
         m3u: "Open an M3U playlist that you are authorized to use. No television subscription or channels are included.",
+        offline:
+            "Play files imported into local device storage without a network connection.",
+        plex: "Connect to your own Plex server and browse its libraries and folders. Server settings are stored on this device.",
         stalker:
             "Connect to your authorized Stalker portal using its address and credentials. No portal subscription is included.",
+        vportal:
+            "Open your VPortal media library with independently saved profiles.",
         xtream: "Connect using your authorized Xtream-compatible server address and credentials. No subscription is included.",
     };
     for (const id of PLAY_PROVIDERS) {
         const dir = path.join(destination, id);
         fs.mkdirSync(dir, { recursive: true });
-        fs.copyFileSync(
-            path.join(root, "prov", id, "prov.js"),
-            path.join(dir, "prov.js")
-        );
+        if (
+            !isManagedProviderScript(
+                path.join(root, "providers", id, "provider.js")
+            )
+        )
+            fs.copyFileSync(
+                path.join(root, "providers", id, "provider.js"),
+                path.join(dir, "provider.js")
+            );
         fs.writeFileSync(path.join(dir, "about.html"), descriptions[id] + "\n");
         if (id === "demo")
             fs.writeFileSync(
-                path.join(dir, "about_rus.html"),
+                path.join(dir, "about-ru.html"),
                 descriptions[id] + "\n"
             );
     }

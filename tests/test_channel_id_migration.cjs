@@ -1,13 +1,33 @@
+const storageImports =
+    require("./helpers/remote-transfer-dependency.cjs").storage;
+const {
+    attachSourceAliases,
+    sourceNames,
+} = require("./helpers/english-source-fixture.cjs");
 /* Actual provider load, storage and favorites code: only proven channel identities migrate. */
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const ts = require("typescript");
+const { localizationRuntime } = require("./helpers/localization-runtime.cjs");
+const { settingsSource } = require("./helpers/settings-source-fixture.cjs");
 const root = path.join(__dirname, "..");
 function source(file, names) {
+    names = sourceNames(file, names);
     const text = fs.readFileSync(path.join(root, file), "utf8");
-    if (!names) return text.replace(/^export\s+/gm, "");
+    if (!names) {
+        const module = ts.createSourceFile(
+            file,
+            text,
+            ts.ScriptTarget.Latest,
+            true
+        );
+        return module.statements
+            .filter((node) => !ts.isImportDeclaration(node))
+            .map((node) => node.getText(module).replace(/^export\s+/, ""))
+            .join("\n");
+    }
     const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
     const found = ast.statements.filter(
         (node) =>
@@ -30,6 +50,9 @@ const c = {
     $() {
         return {
             append() {
+                return this;
+            },
+            hide() {
                 return this;
             },
             is: () => true,
@@ -56,6 +79,8 @@ const c = {
     normalizePlayerMode: (mode) => mode,
     onChanelsLoaded() {
         c.loadFavoritesLists();
+        c.cats = { All: c.cList };
+        c.catsArray = ["All"];
         c.loadEpgTimers();
     },
     setPlayerMode() {},
@@ -63,7 +88,9 @@ const c = {
     settings: { epgRemindMinutes: 0 },
 };
 c.window = c;
+Object.assign(c, storageImports(c.require));
 vm.createContext(c);
+require("./helpers/shared-core-runtime.cjs")(c);
 vm.runInContext(
     ts.transpileModule(
         [
@@ -77,7 +104,11 @@ vm.runInContext(
                 "loadEpgTimers",
                 "startEpgTimer",
             ]),
-            source("src/provider/index.ts", ["loadChannels"]),
+            source("src/provider/index.ts", [
+                "isOwner",
+                "desktopReady",
+                "loadChannels",
+            ]),
         ].join("\n"),
         {
             compilerOptions: {
@@ -88,6 +119,10 @@ vm.runInContext(
     ).outputText,
     c
 );
+vm.runInContext(settingsSource(), c);
+c.settings.epgRemindMinutes = 0;
+attachSourceAliases(c);
+require("./helpers/guide-runtime-fixture.cjs").install(c);
 c.setProviderPrefix("current:");
 const put = (key, value) => c.providerSetItem(key, JSON.stringify(value));
 const read = (key) => JSON.parse(c.providerGetItem(key));
@@ -143,14 +178,32 @@ function load() {
     assert.equal(c.__ottRecordPortHash, undefined);
 }
 load();
-assert.deepEqual(read("favoritesArray"), expected);
+assert.deepEqual(
+    read("favoritesArray"),
+    ids,
+    "Raw favorites remain rollback bytes"
+);
 assert.deepEqual(
     Array.from(c.favoritesArray),
-    expected,
-    "Favorites must load the migrated IDs, not stale storage"
+    [200, 201],
+    "Only uniquely resolved stable favorites are projected"
 );
-assert.deepEqual(read("favoritesLists").lists.Main, expected);
-assert(read("favoritesLists").lists.Large.every((id) => id === 200));
+assert.deepEqual(read("favoritesLists").lists.Main, ids);
+assert(read("favoritesLists").lists.Large.every((id) => id === 100));
+const favoriteEnvelope = read(
+    "favoritesLibrary:" + c.__ottSourceIdentity.current(c)
+);
+assert.equal(favoriteEnvelope.version, 2);
+assert.deepEqual(favoriteEnvelope.lists.lists.Main.slice(0, 2), [
+    { itemId: "channel:200" },
+    { itemId: "channel:201" },
+]);
+assert.equal(favoriteEnvelope.lists.lists.Main[2].ambiguous, true);
+assert.equal(favoriteEnvelope.lists.lists.Main[3].ambiguous, true);
+assert.deepEqual(
+    favoriteEnvelope.lists.lists.Main.slice(4).map((ref) => ref.legacyId),
+    [103, 999]
+);
 assert.equal(read("favoritesLists").extra, "keep");
 assert.deepEqual(read("cats").Custom, expected);
 assert.deepEqual(read("parentalArray"), expected);
@@ -168,7 +221,7 @@ assert.equal(
 );
 assert.equal(saved.get("foreign:favoritesArray"), "[100]");
 assert.equal(saved.get("epgTimers"), foreignTimers);
-const oldTimer = c.epgTimers[0].ti;
+const oldTimer = nextTimer - 1;
 writes.length = 0;
 load();
 assert(
@@ -180,6 +233,58 @@ assert(
     "Reload must cancel the previously scheduled provider timer"
 );
 
+put("playbackJournal", {
+    bookmark: { archiveStart: 123, channelId: "100", kind: "archive" },
+    history: [
+        { channelId: "100", kind: "live" },
+        { channelId: "100", kind: "vod" },
+    ],
+    sourceId: "classic",
+    updatedAt: 1000,
+    version: 2,
+});
+load();
+assert.equal(read("playbackJournal").bookmark.channelId, "200");
+assert.equal(read("playbackJournal").history[0].channelId, "200");
+assert.equal(
+    read("playbackJournal").history[1].channelId,
+    "100",
+    "media identities are not channel hashes"
+);
+for (const envelope of [
+    {
+        bookmark: { channelId: "100" },
+        history: [],
+        sourceId: "classic",
+        updatedAt: 1000,
+        version: 3,
+    },
+    {
+        bookmark: { channelId: "100" },
+        history: [],
+        sourceId: "other",
+        updatedAt: 1000,
+        version: 2,
+    },
+    {
+        bookmark: { channelId: "100" },
+        history: null,
+        sourceId: "classic",
+        updatedAt: 1000,
+        version: 2,
+    },
+]) {
+    put("playbackJournal", envelope);
+    const before = c.providerGetItem("playbackJournal");
+    load();
+    assert.equal(
+        c.providerGetItem("playbackJournal"),
+        before,
+        "migration retains unreadable envelopes byte-for-byte"
+    );
+}
+c.providerDelItem("playbackJournal");
+
 // A provider switch after collection must not write through stale storage functions.
 put("favoritesArray", [100]);
 const oldGet = c.providerGetItem;
@@ -189,6 +294,74 @@ c.providerGetItem = () => "[100]";
 c.finishPortChannelIdMigration(migration);
 c.providerGetItem = oldGet;
 assert.deepEqual(read("favoritesArray"), [100]);
+// A completed request from an older load cannot release queued channel commands.
+let completedLoads = 0;
+const played = [];
+c.onChannelsLoaded = () => {
+    completedLoads++;
+    c.channels = { ready: { channel_name: "Ready" } };
+    c.cList = c.curList = ["ready"];
+    c.catsArray = ["Current"];
+    c.cats = { Current: ["ready"] };
+};
+c.playChannel = (category, channel) => played.push([category, channel]);
+c.exports = {};
+const commandLocale = { window: c };
+vm.createContext(commandLocale);
+vm.runInContext(localizationRuntime(), commandLocale);
+c.require = (name) =>
+    name === "../shared/wire-contracts"
+        ? require("./load-wire.cjs")()
+        : name === "../localization"
+          ? commandLocale
+          : name === "../ui/notification-banners"
+            ? require("./helpers/notification-banners.cjs")()
+            : {};
+c.document = { getElementById: () => null };
+vm.runInContext(
+    ts.transpileModule(
+        fs.readFileSync(path.join(root, "src/commands/index.ts"), "utf8"),
+        {
+            compilerOptions: {
+                module: ts.ModuleKind.CommonJS,
+                target: ts.ScriptTarget.ES5,
+            },
+        }
+    ).outputText,
+    c
+);
+const command = { channel_number: 1, command: "channel_by_number" };
+c.loadChannels();
+const olderLoad = loaded;
+c.loadChannels();
+const currentLoad = loaded;
+assert.equal(c.commandChannelsReady, false);
+olderLoad();
+assert.equal(completedLoads, 0, "stale completion cannot run current startup");
+assert.equal(c.commandChannelsReady, false);
+assert.equal(c.exports.handleCommand(command), "deferred");
+assert.deepEqual(played, []);
+currentLoad();
+assert.equal(completedLoads, 1);
+assert.equal(c.commandChannelsReady, true);
+assert.equal(c.exports.handleCommand(command), "accepted");
+assert.deepEqual(played, [[0, 0]]);
+olderLoad();
+assert.equal(completedLoads, 1);
+
+// A provider startup callback can itself start another asynchronous channel load.
+c.onChannelsLoaded = () => c.loadChannels();
+c.loadChannels();
+loaded();
+assert.equal(
+    c.commandChannelsReady,
+    false,
+    "nested load remains unready after its parent returns"
+);
+assert.equal(c.exports.handleCommand(command), "deferred");
+c.onChannelsLoaded = () => {};
+loaded();
+assert.equal(c.commandChannelsReady, true);
 console.log(
     "PASS channel ID migration: actual load/storage/favorites, collision safety, provider isolation and reload"
 );

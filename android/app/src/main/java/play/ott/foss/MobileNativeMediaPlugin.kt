@@ -1,11 +1,15 @@
 package play.ott.foss
 
 import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Context.AUDIO_SERVICE
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import android.view.View
 import android.view.WindowManager
@@ -24,20 +28,68 @@ class MobileNativeMediaPlugin : Plugin() {
         private const val TAG = "MobileNativeMedia"
     }
 
-    private var isFullscreen = false
     @Volatile private var backgroundAudioActive = false
+
+    // WebView visibility is unreliable on older Fire OS. Use the OS power state
+    // and Activity lifecycle; background audio outside kiosk remains opt-in.
+    private var foreground = true
+    private var screenRevision = 0
+    private var screenReceiverRegistered = false
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            publishScreenState()
+        }
+    }
+
+    private fun screenState(): JSObject {
+        val power = bridge.context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        return JSObject().apply {
+            put("ok", true)
+            put("awake", foreground && power.isInteractive)
+            put("revision", screenRevision)
+        }
+    }
+
+    private fun publishScreenState() {
+        screenRevision++
+        notifyListeners("screenStateChanged", screenState(), true)
+    }
+
+    @PluginMethod
+    fun getScreenState(call: PluginCall) {
+        activity.runOnUiThread { call.resolve(screenState()) }
+    }
 
     override fun load() {
         super.load()
         bindMediaWebView()
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        // These are protected system broadcasts, so no exported flag is required.
+        bridge.context.registerReceiver(screenReceiver, filter)
+        screenReceiverRegistered = true
     }
 
     override fun handleOnResume() {
         super.handleOnResume()
         bindMediaWebView()
+        foreground = true
+        publishScreenState()
+    }
+
+    override fun handleOnPause() {
+        foreground = false
+        publishScreenState()
+        super.handleOnPause()
     }
 
     override fun handleOnDestroy() {
+        if (screenReceiverRegistered) {
+            bridge.context.unregisterReceiver(screenReceiver)
+            screenReceiverRegistered = false
+        }
         if (MediaPlaybackService.clearWebView(bridge.webView)) {
             backgroundAudioActive = false
             bridge.context.stopService(Intent(bridge.context, MediaPlaybackService::class.java))
@@ -119,12 +171,14 @@ class MobileNativeMediaPlugin : Plugin() {
             return
         }
 
-        val params = PictureInPictureParams.Builder()
-            .setAspectRatio(android.util.Rational(16, 9))
-            .build()
-
         activity.runOnUiThread {
             try {
+                // Keep API 26 objects inside the guarded callback. Capturing
+                // params adds PictureInPictureParams to a synthetic method's
+                // signature, which Capacitor reflects at startup on API 22.
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(android.util.Rational(16, 9))
+                    .build()
                 val entered = activity.enterPictureInPictureMode(params)
                 call.resolve(JSObject().apply { put("ok", entered) })
             } catch (e: Exception) {
@@ -140,7 +194,6 @@ class MobileNativeMediaPlugin : Plugin() {
     @PluginMethod
     fun setFullscreen(call: PluginCall) {
         val fullscreen = call.getBoolean("fullscreen") ?: false
-        isFullscreen = fullscreen
         val activity = bridge.activity
 
         activity.runOnUiThread {
@@ -184,6 +237,7 @@ class MobileNativeMediaPlugin : Plugin() {
      */
     @PluginMethod
     fun startBackgroundAudio(call: PluginCall) {
+        if (NativeWork.isStandby) { call.reject("Player is in standby", "standby"); return }
         val title = call.getString("title") ?: "OTT-play FOSS"
         val artist = call.getString("artist") ?: "Now playing"
         val ctx = bridge.context
@@ -250,6 +304,7 @@ class MobileNativeMediaPlugin : Plugin() {
     /** Resume MediaSession / notification after pause. */
     @PluginMethod
     fun resumeBackgroundAudio(call: PluginCall) {
+        if (NativeWork.isStandby) { call.reject("Player is in standby", "standby"); return }
         val title = call.getString("title") ?: "OTT-play FOSS"
         val artist = call.getString("artist") ?: "Now playing"
         val ctx = bridge.context
@@ -387,6 +442,11 @@ class MobileNativeMediaPlugin : Plugin() {
     }
 
     private fun restoreSystemUi(systemUi: View) {
-        systemUi.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        val playerActivity = activity as? MainActivity
+        if (playerActivity != null) {
+            playerActivity.restoreImmersiveMode()
+        } else {
+            systemUi.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        }
     }
 }

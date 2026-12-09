@@ -6,11 +6,23 @@ use serde_json::Value as JsonValue;
 use tokio::sync::RwLock;
 use tokio::time::{interval, Duration};
 
+pub mod artwork;
+pub mod audio_normalization;
+pub mod local_compatibility;
+pub mod background_work;
+pub mod control_discovery;
+pub mod companion;
 pub mod db;
 pub mod m3u;
+pub mod multiview;
 pub mod native_xmltv;
+pub mod offline_media;
 mod proxy;
+pub mod runtime_diagnostics;
+mod shared_guide;
+pub mod stalker;
 pub mod tmdb;
+pub mod vportal;
 pub mod xmltv;
 
 // ---------------------------------------------------------------------------
@@ -19,20 +31,61 @@ pub mod xmltv;
 
 /// Fetch XMLTV from `urls`, parse, persist to SQLite, return channels+programs.
 pub async fn fetch_xmltv(urls: &[String]) -> anyhow::Result<xmltv::XmltvCache> {
+    fetch_xmltv_inner(urls, None).await
+}
+
+pub async fn fetch_xmltv_tracked(
+    urls: &[String],
+    work: background_work::WorkLease,
+) -> anyhow::Result<xmltv::XmltvCache> {
+    fetch_xmltv_inner(urls, Some(work)).await
+}
+
+async fn fetch_xmltv_inner(
+    urls: &[String],
+    work: Option<background_work::WorkLease>,
+) -> anyhow::Result<xmltv::XmltvCache> {
+    let refresh = shared_guide::GuideRefresh::new(urls.len())?;
     let mut all_channels: HashMap<String, xmltv::Channel> = HashMap::new();
     let mut all_programs: HashMap<String, Vec<xmltv::Programme>> = HashMap::new();
+    let mut failure = None;
 
-    for url in urls {
-        match xmltv::fetch_single(url).await {
-            Ok((ch, pr)) => {
-                for (id, c) in ch {
-                    all_channels.entry(id.clone()).or_insert(c);
-                }
-                for (id, progs) in pr {
-                    all_programs.entry(id.clone()).or_default().extend(progs);
-                }
+    while refresh.action()? == "FETCH" {
+        let source_index = refresh.index()?;
+        let url = &urls[source_index];
+        let fetched = match &work {
+            Some(work) => {
+                work.check().map_err(anyhow::Error::msg)?;
+                xmltv::fetch_single_tracked(url, false, work.clone()).await
             }
-            Err(e) => tracing::warn!("XMLTV fetch failed for {url}: {e}"),
+            None => xmltv::fetch_single(url).await,
+        };
+        if let Some(work) = &work {
+            work.check().map_err(anyhow::Error::msg)?;
+        }
+        match fetched {
+            Ok((mut ch, pr)) => {
+                for id in refresh.unowned(ch.keys().cloned().collect())? {
+                    let channel = ch
+                        .remove(&id)
+                        .expect("shared core selected an incoming channel");
+                    all_channels.insert(id, channel);
+                }
+                for (id, mut progs) in pr {
+                    all_programs
+                        .entry(id)
+                        .and_modify(|existing| existing.append(&mut progs))
+                        .or_insert(progs);
+                }
+                refresh.advance(true, true)?;
+            }
+            Err(e) => {
+                // fetch_single returns only credential-free failure categories.
+                let error = anyhow::anyhow!("source {}: {e}", source_index + 1);
+                tracing::warn!("XMLTV fetch failed: {error}");
+                failure = Some(error);
+                refresh.advance(false, true)?;
+            }
         }
     }
 
@@ -45,14 +98,41 @@ pub async fn fetch_xmltv(urls: &[String]) -> anyhow::Result<xmltv::XmltvCache> {
             .as_secs(),
     };
 
-    // Persist to SQLite
-    if let Some(pool) = db::pool().await? {
-        if let Err(e) = db::persist(&pool, &cache).await {
-            tracing::warn!("SQLite persist error: {e}");
+    let mut pool = None;
+    loop {
+        match refresh.action()?.as_str() {
+            "OPEN_DATABASE" => match db::pool().await {
+                Ok(opened) => {
+                    refresh.advance(true, opened.is_some())?;
+                    pool = opened;
+                }
+                Err(_) => {
+                    failure = Some(anyhow::anyhow!("EPG database unavailable"));
+                    refresh.advance(false, false)?;
+                }
+            },
+            "WRITE_DATABASE" => {
+                let result = db::persist(
+                    pool.as_ref().expect("shared core requested an open pool"),
+                    &cache,
+                )
+                .await;
+                let succeeded = result.is_ok();
+                if result.is_err() {
+                    tracing::warn!("EPG database write failed");
+                }
+                refresh.advance(succeeded, true)?;
+            }
+            "REPLACE" => return Ok(cache),
+            "FAIL" => return Err(failure.expect("shared core retained a refresh failure")),
+            _ => anyhow::bail!("Unexpected shared guide refresh action"),
         }
     }
+}
 
-    Ok(cache)
+/// Shared refresh policy; hosts count rejected refreshes and execute timers.
+pub fn epg_refresh_interval(consecutive_failures: u32) -> anyhow::Result<u64> {
+    shared_guide::refresh_interval(consecutive_failures)
 }
 
 /// Return EPG slice for `channel_id`.
@@ -68,45 +148,66 @@ pub async fn get_epg_slice(
     channel_id: &str,
     time_shift_hours: i64,
     archive_hours: i64,
-) -> JsonValue {
+) -> anyhow::Result<JsonValue> {
+    get_epg_slice_using(
+        cache, channel_id, time_shift_hours, archive_hours, shared_guide::slice,
+    )
+}
+
+/// Return a slice using the snapshot's existing shared-core context.
+/// This synchronous operation belongs on a blocking worker in async servers.
+pub fn get_epg_slice_with_index(
+    cache: &xmltv::XmltvCache,
+    index: &xmltv::MatchIndex,
+    _hash: &str,
+    channel_id: &str,
+    time_shift_hours: i64,
+    archive_hours: i64,
+) -> anyhow::Result<JsonValue> {
+    get_epg_slice_using(
+        cache, channel_id, time_shift_hours, archive_hours,
+        |times, now, archive, shift| index.slice(times, now, archive, shift),
+    )
+}
+
+fn get_epg_slice_using(
+    cache: &xmltv::XmltvCache,
+    channel_id: &str,
+    time_shift_hours: i64,
+    archive_hours: i64,
+    select: impl FnOnce(Vec<Vec<f64>>, i64, i64, i64) -> anyhow::Result<Vec<Vec<f64>>>,
+) -> anyhow::Result<JsonValue> {
     let now = chrono::Utc::now().timestamp();
-    let lookback_h = if archive_hours > 0 { archive_hours } else { 48 };
-    let window_start = now - lookback_h * 3600;
-    let window_end = now + 48 * 3600;
-    let shift_secs = time_shift_hours * 3600;
-
-    let programs = cache.programs.get(channel_id).cloned().unwrap_or_default();
-
-    let epg_data: Vec<JsonValue> = programs
-        .into_iter()
-        .filter(|p| {
-            let start = p.start + shift_secs;
-            let stop = p.stop + shift_secs;
-            stop > window_start && start < window_end
-        })
-        .map(|p| {
-            serde_json::json!({
-                "time": p.start + shift_secs,
-                "time_to": p.stop + shift_secs,
-                "name": p.title,
-                "descr": p.desc,
-                "icon": p.icon,
-            })
-        })
-        .collect();
-
-    serde_json::json!({ "epg_data": epg_data })
+    let programs = cache.programs.get(channel_id).map(Vec::as_slice).unwrap_or(&[]);
+    let times = programs.iter().map(|p| vec![p.start as f64, p.stop as f64]).collect();
+    let rows = select(times, now, archive_hours, time_shift_hours)?;
+    let epg_data: Vec<JsonValue> = rows.into_iter().map(|row| {
+        let p = &programs[row[0] as usize];
+        serde_json::json!({ "time": row[1] as i64, "time_to": row[2] as i64,
+            "name": p.title, "descr": p.desc, "icon": p.icon })
+    }).collect();
+    Ok(serde_json::json!({ "epg_data": epg_data }))
 }
 
 /// Fuzzy-match a playlist channel name against XMLTV channels.
 /// Returns `(xmltv_channel_id, channel_name, score)`.
-pub fn match_channel(name: &str, channels: &xmltv::Channels) -> Option<(String, f32)> {
+pub fn match_channel(
+    name: &str,
+    channels: &xmltv::Channels,
+) -> anyhow::Result<Option<(String, f32)>> {
     xmltv::match_channel(name, channels)
 }
 
 /// Background task: refresh XMLTV every 2h, update the shared cache.
 pub async fn background_refresh(xmltv_urls: Vec<String>, cache: Arc<RwLock<xmltv::XmltvCache>>) {
-    let mut ticker = interval(Duration::from_secs(2 * 3600));
+    let seconds = match shared_guide::refresh_interval(0) {
+        Ok(seconds) => seconds,
+        Err(error) => {
+            tracing::warn!("XMLTV refresh policy failed: {error}");
+            return;
+        }
+    };
+    let mut ticker = interval(Duration::from_secs(seconds));
     loop {
         ticker.tick().await;
         tracing::info!("XMLTV background refresh triggered");
@@ -174,10 +275,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn indexed_slice_preserves_archive_shift_and_missing_channel() -> anyhow::Result<()> {
+        let cache = sample_cache(chrono::Utc::now().timestamp());
+        let index = xmltv::build_match_index(&cache.channels)?;
+        for channel in ["ch1", "missing"] {
+            for archive in [0, 24, 144] {
+                for shift in [-12, 0, 2, 24] {
+                    assert_eq!(
+                        get_epg_slice_with_index(&cache, &index, "", channel, shift, archive)?,
+                        get_epg_slice(&cache, "", channel, shift, archive).await?,
+                        "channel={channel}, archive={archive}, shift={shift}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn archive_hours_extends_lookback() {
         let now = chrono::Utc::now().timestamp();
         let cache = sample_cache(now);
-        let def = get_epg_slice(&cache, "", "ch1", 0, 0).await;
+        let def = get_epg_slice(&cache, "", "ch1", 0, 0).await.unwrap();
         let def_arr = def["epg_data"].as_array().unwrap();
         // Default 48h lookback excludes the 72h-old programme
         assert!(
@@ -186,7 +305,7 @@ mod tests {
             def_arr
         );
 
-        let deep = get_epg_slice(&cache, "", "ch1", 0, 144).await;
+        let deep = get_epg_slice(&cache, "", "ch1", 0, 144).await.unwrap();
         let deep_arr = deep["epg_data"].as_array().unwrap();
         assert!(
             deep_arr.iter().any(|p| p["name"] == "old"),

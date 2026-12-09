@@ -77,19 +77,22 @@ const keyboard = declarations(
         "_keysL",
         "_keysP",
         "_keys",
+        "_keyPage",
+        "_keyPages",
         "_keysSymbol",
         "_keyUp",
         "_keyE",
         "_keysRu",
         "_setCase",
+        "_keyboardCharacter",
+        "_buildKeyboard",
         "_ottplaylang",
         "_localizedAlphabet",
-        "_showLangKey",
         "_setLang",
         "_setPunct",
         "showEditKey1",
         "showEdit",
-        "btnDiv",
+        "renderButtonHint",
     ],
     true
 );
@@ -145,10 +148,10 @@ function treeBytes(directory) {
 }
 function makeStage(directory) {
     fs.mkdirSync(path.join(directory, "fonts"), { recursive: true });
-    fs.mkdirSync(path.join(directory, "stbPlayer"), { recursive: true });
+    fs.mkdirSync(path.join(directory, "styles"), { recursive: true });
     fs.copyFileSync(
-        path.join(root, "stbPlayer/1280.css"),
-        path.join(directory, "stbPlayer/1280.css")
+        path.join(root, "styles/player.css"),
+        path.join(directory, "styles/player.css")
     );
     for (const name of fs.readdirSync(path.join(root, "fonts"))) {
         if (/^fontello\./i.test(name) || name === "Gabriela-Regular.ttf")
@@ -165,7 +168,7 @@ function makeStage(directory) {
     try {
         fs.writeFileSync(
             path.join(directory, "controls.html"),
-            w.btnDiv(w.keys.PLAY, w.strPlayPause, "Play / pause")
+            w.renderButtonHint(w.keys.PLAY, w.strPlayPause, "Play / pause")
         );
     } finally {
         w.close();
@@ -177,6 +180,7 @@ function domFixture(code = "", css = "") {
         { runScripts: "outside-only", url: "https://localhost/index.html" }
     );
     const w = dom.window;
+    require("./helpers/screen-runtime.cjs")(w);
     w.document.querySelector("style").textContent = css;
     w.eval(fs.readFileSync(path.join(root, "js/jquery-1.11.1.min.js"), "utf8"));
     Object.assign(w, {
@@ -197,8 +201,8 @@ function domFixture(code = "", css = "") {
             RETURN: 14,
             YELLOW: 12,
         },
-        listPodvalElement: w.document.getElementById("listPodval"),
-        saveCPD() {},
+        listFooterElement: w.document.getElementById("listPodval"),
+        saveListPanelState() {},
         sNoColorKeys: false,
         stbGetItem: () => "_eng",
     });
@@ -263,7 +267,7 @@ try {
     );
     fs.cpSync(full, play, { recursive: true });
     stagePlaySystemIcons(play);
-    const css = fs.readFileSync(path.join(play, "stbPlayer/1280.css"), "utf8");
+    const css = fs.readFileSync(path.join(play, "styles/player.css"), "utf8");
     test("staging removes all five icon fonts and preserves Full plus unrelated font bytes", () => {
         assert.deepEqual(treeBytes(full), before);
         assert(
@@ -278,7 +282,7 @@ try {
             before["fonts/Gabriela-Regular.ttf"]
         );
         for (const name of [
-            "stbPlayer/1280.css",
+            "styles/player.css",
             "channels.js",
             "core.js",
             "ui.js",
@@ -287,7 +291,7 @@ try {
             assertNoIconFont(fs.readFileSync(path.join(play, name), "utf8"));
         assert(
             fs
-                .readFileSync(path.join(full, "stbPlayer/1280.css"), "utf8")
+                .readFileSync(path.join(full, "styles/player.css"), "utf8")
                 .includes("fontello.woff2")
         );
     });
@@ -331,10 +335,14 @@ try {
             w._doKey = (key) => {
                 pressed = key;
             };
-            w.Function(
-                "event",
-                controls.firstElementChild.getAttribute("onclick")
-            )({ stopPropagation() {} });
+            w.document.getElementById("listPodval").appendChild(controls);
+            w.eval(declarations(ui, ["uiInit"]));
+            w.uiInit();
+            assert.equal(
+                controls.firstElementChild.getAttribute("onclick"),
+                null
+            );
+            controls.firstElementChild.click();
             assert.equal(
                 pressed,
                 w.keys.PLAY,
@@ -478,7 +486,7 @@ try {
                 actual.keyStrings = { yes: "Enabled" };
                 assert.equal(actual._("yes"), "Enabled");
                 const controls = w.document.getElementById("controls");
-                controls.innerHTML = actual.btnDiv(
+                controls.innerHTML = actual.renderButtonHint(
                     actual.keys.PLAY,
                     actual.strPlayPause,
                     "Play / pause"

@@ -31,7 +31,7 @@ replaced by system `sans-serif` text and Unicode symbols such as `▸`, `■`, `
 their appearance can vary across devices. The web/legacy distribution retains
 its existing font files.
 
-Native builds use npm-locked jQuery 4.0.0, hls.js 1.7.3 and Shaka Player 5.2.10.
+Native builds use npm-locked jQuery 4.0.0, hls.js 1.7.4 and Shaka Player 5.3.3.
 Their license files and a generated version/hash manifest accompany the native
 assets. The older vendor JavaScript files remain for the web/legacy profile.
 
@@ -42,7 +42,7 @@ viewing rights. The Play flavor is a reviewable submission artifact, not a claim
 that Google has approved the application or any content source.
 
 Before public distribution, resolve the outstanding inherited-core permission
-question in the [provenance record](../legacy-provenance.md). The root MIT statement
+question in the [inherited component notices](../legacy-provenance.md). The root MIT statement
 does not establish the original authors' grant for imported code. Missing
 local evidence alone does not establish infringement or justify rewriting the
 entire player. Native builds no longer carry the historical text/icon fonts;
@@ -126,10 +126,10 @@ overlaid into Play. Missing frontend files, an incorrect application ID, invalid
 plugin metadata or a failed generator stop packaging. The preparer also verifies
 the exact Play provider inventory, frontend identity and ES5 scripts.
 
-Shared player assets use an explicit list: `1280.css`, language packs (`_*.js`)
-and, in Full only, the startup `icon.png`. Play excludes the startup image and
+Shared player assets use an explicit list: `styles/player.css`, language packs (`locales/*.js`)
+and, in Full only, the startup `images/player-logo.png`. Play excludes the startup image and
 its matching `favicon.ico`, removes their rendering/request code, and does not
-replace them with another logo. Adding an image to `stbPlayer/` does not
+replace them with another logo. Adding an image to `images/` does not
 automatically include it in a package. Staging removes old output first; the
 package audit rejects additional player images and a Play build containing either
 legacy logo file or references to it. Full retains its dynamically loaded provider

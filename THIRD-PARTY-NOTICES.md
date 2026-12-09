@@ -6,25 +6,59 @@ does not replace their licenses or establish permission for material whose
 provenance remains unverified. This is not a complete inventory of transitive
 native dependencies or a statement of store approval.
 
+## Historical native webOS application
+
+The separate GPL-3.0-or-later SDL/PlxNative application is now maintained in
+[ottplay-lg](https://github.com/open-ott-play/ottplay-lg), with its preserved
+upstream attribution, license, patches and corresponding-source obligations.
+It is not linked into the MIT web player, Tauri shell or OTT server.
+Previously published FOSS native releases retain their own exact source assets
+and notices; removing the duplicate producer does not relicense those releases.
+See the [migration and provenance note](docs/native-webos.md).
+
+## PLi-HD interface design
+
+The PLi-HD theme is a visual adaptation of the Enigma2 skin maintained by
+**littlesat and contributors**, based on **Magic_HD_Shadow_MiniTV by Vali
+(2009–2010)**, with derived work credited upstream to **VU+NL, Milo and others**.
+Credit for the original design belongs to those authors. No upstream skin
+images, fonts or XML files are bundled by this adaptation.
+
+See [Interface credits and design history](docs/interface-history.md) for the
+English history, pinned source references, adaptation details and the upstream
+authorship terms. The original source is
+[littlesat/skin-PLiHD](https://github.com/littlesat/skin-PLiHD). The project's MIT
+license does not relicense the upstream skin or imply OpenPLi endorsement.
+
+## Keyboard alphabet data
+
+The localized keyboard alphabets and their coverage fixtures derive from
+[Unicode CLDR 48](https://github.com/unicode-org/cldr/tree/acd6d88ae493633240e19a87a721076a8a75c310),
+Copyright © 1991–2025 Unicode, Inc., under the
+[Unicode License V3](js/licenses/Unicode-3.0.txt) (`Unicode-3.0`). The complete
+license is shipped with web and native packages. See
+[localization contracts and sources](docs/localization.md) for the selected
+writing systems, additional characters and case-mapping behavior.
+
 ## Native runtime: Tauri and Capacitor
 
-Native builds use the exact npm-locked releases **jQuery 4.0.0**, **hls.js 1.7.3**
-and **Shaka Player 5.2.10**. This applies to Tauri, iOS, Android Full and Android
+Native builds use the exact npm-locked releases **jQuery 4.1.0**, **hls.js 1.7.4**
+and **Shaka Player 5.3.6**. This applies to Tauri, iOS, Android Full and Android
 Play. Their package license files are copied into `licenses/native/` in the native
 frontend by the asset preparer; `native-runtime.json` records the versions and
 file hashes. Verify those outputs against the release artifact, not the older web
 vendor filenames.
 
-- **jQuery 4.0.0:** MIT; [official release license](https://github.com/jquery/jquery/blob/4.0.0/LICENSE.txt).
-- **hls.js 1.7.3:** Apache 2.0; [official release license](https://github.com/video-dev/hls.js/blob/v1.7.3/LICENSE).
-- **Shaka Player 5.2.10:** Apache 2.0 with the additional notices retained in its
-  [official release license](https://github.com/shaka-project/shaka-player/blob/v5.2.10/LICENSE).
+- **jQuery 4.1.0:** MIT; [official release license](https://github.com/jquery/jquery/blob/4.1.0/LICENSE.txt).
+- **hls.js 1.7.4:** Apache 2.0; [official release license](https://github.com/video-dev/hls.js/blob/v1.7.4/LICENSE).
+- **Shaka Player 5.3.6:** Apache 2.0 with the additional notices retained in its
+  [official release license](https://github.com/shaka-project/shaka-player/blob/v5.3.6/LICENSE).
   Its additional MIT notices and `third_party/SUMMARY.txt` are retained in
   `licenses/native/shaka-player-LICENSE.txt` and
   `licenses/native/shaka-third-party/SUMMARY.txt`; other upstream license/notice
   files under `third_party` retain their relative paths in that directory.
-- **Capacitor core, Android, iOS and CLI/template 8.5.2:** MIT;
-  [official release license](https://github.com/ionic-team/capacitor/blob/8.5.2/LICENSE).
+- **Capacitor core, Android, iOS and CLI/template 8.6.3:** MIT;
+  [official release license](https://github.com/ionic-team/capacitor/blob/8.6.3/LICENSE).
 - **Capacitor App 8.1.1:** MIT, with its separate Ionic copyright.
   [Complete license](licenses/android/Capacitor-App-8.1.1-LICENSE.txt), copied
   unchanged from the installed package and checked against its
@@ -41,16 +75,76 @@ This is not a complete native dependency inventory. Preserve the notices of
 resolved transitive dependencies when updating packages. An MIT notice for
 Capacitor core does not replace the App plugin's different copyright statement.
 
+The macOS media-control backend uses **block 0.1.6** under MIT, with the narrow
+upstream opaque-type soundness fix documented in [the vendored source inventory](vendor/README.md).
+Its [complete copyright and permission notice](vendor/block-0.1.6-LICENSE.txt)
+is preserved in the source and copied to `licenses/native/block-0.1.6-LICENSE.txt`
+in Tauri packages. The original license remains in force for the backport.
+
+## Media companion native dependencies
+
+The native media companion uses **librqbit 9.1.0** and its supporting Rust
+packages. The [consolidated notices](js/licenses/media-companion-native.txt)
+preserve upstream license texts and additional copyright and attribution files
+for the 82 registry-origin packages added or version-updated with this feature. This
+includes the additional BSD terms in `encoding_rs` and `matchit`, alongside the
+MIT, Apache 2.0, Zlib and ISC license texts supplied by these packages.
+
+The [source manifest](js/licenses/media-companion-native-sources.json) records
+each package version, Cargo archive checksum, license-file source and exact
+text hash. When an archive omitted its license file, the text was retrieved
+from the commit recorded in that archive's `.cargo_vcs_info.json`. Unchanged
+texts shared by several packages appear once, with all packages identified.
+The `librqbit` package is locally patched to bound metadata-reader concurrency,
+metadata allocation and discovered-peer queues. Its unchanged Apache 2.0
+license remains in [the vendored source](vendor/librqbit-9.1.0/LICENSE);
+[the modification record](vendor/librqbit-9.1.0/PATCHES.md) identifies the changes.
+Both files ship in `licenses/native/` in native frontend packages and remain
+under `js/licenses/` in web/server assets. Some listed dependencies only apply
+to particular build targets; this supplements the existing native inventory.
+
+## Linux GStreamer playback compatibility plugin
+
+Linux DEB and AppImage builds include an app-private modified
+`gst-plugins-base1.0` playback plugin from Ubuntu source version
+`1.24.2-1ubuntu0.6`. All 16 distribution patches are retained, followed by
+GStreamer's upstream stream-synchronizer flush correction
+[`03febb5048d0612157fad0ddadeaaeed924aadf0`](https://github.com/GStreamer/gstreamer/commit/03febb5048d0612157fad0ddadeaaeed924aadf0).
+The plugin remains under its upstream LGPL terms; the surrounding project's
+MIT license does not replace them. Original file-specific copyright and
+license information is preserved in
+[the distribution copyright file](packaging/linux-playback-compat/debian-copyright)
+and [upstream license](packaging/linux-playback-compat/COPYING).
+
+Both formats carry the complete pinned source archives, original and adapted
+patches, build script and notices under
+`usr/share/doc/ottplay-foss/linux-playback-compat/`. The
+[rebuild instructions](packaging/linux-playback-compat/README.md) explain the
+offline source layout and the modification. Build receipts identify the source,
+compiler flags and binary. The AppImage package verification additionally records
+its final plugin hash after the normal relative-search-path transformation.
+
+## Shared ES5 media runtime
+
+Every profile ships the same npm-locked **hls.js 1.7.4** UMD distribution.
+`js/runtime-polyfills.js` contains **core-js 3.50.0** (MIT) and the project's web
+API shims (MIT). It executes before third-party libraries in each page and is
+imported synchronously by the ES5 loader in `js/hls.worker.js`. The worker is a
+modified distribution with its versioned compatibility loader identified in the
+generated file; the upstream worker bytes following that loader are unchanged.
+`js/media-runtime.json` records inputs and output hashes. Runtime packages retain
+[core-js notices](js/licenses/core-js-LICENSE.txt),
+[hls.js notices](js/licenses/hls.js-LICENSE.txt),
+[the full Apache 2.0 license](js/licenses/Apache-2.0.txt), and
+[the project license](js/licenses/project-LICENSE.txt).
+
 ## Web and legacy player libraries
 
 - **jQuery 1.11.1** (`js/jquery-1.11.1.min.js`): MIT.
   [Complete license](licenses/android/jquery-1.11.1-LICENSE.txt), copied from
   [upstream 1.11.1](https://github.com/jquery/jquery/blob/1.11.1/MIT-LICENSE.txt).
-- **hls.js 0.14.17** (`js/hls.min.js`): Apache 2.0.
-  [Upstream copyright and license notices](licenses/android/hls.js-0.14.17-LICENSE.txt),
-  copied from [upstream v0.14.17](https://github.com/video-dev/hls.js/blob/v0.14.17/LICENSE),
-  retain both Dailymotion and Brightcove attribution.
-  The [complete Apache 2.0 text](licenses/android/Apache-2.0.txt) is also included.
+- **hls.js 1.7.4** (`js/hls.min.js`): Apache 2.0, unchanged upstream UMD bytes.
+  The shared media-runtime notices above apply to browser and native packages.
 - **Shaka Player 3.3.19** (`js/shaka-player.compiled.js`): Apache 2.0, with an
   additional MIT notice for language-mapping-list by Ali Al Dallal.
   [Complete upstream license and additional notice](licenses/android/shaka-player-3.3.19-LICENSE.txt),
@@ -163,12 +257,13 @@ relicensing the application itself under OFL.
 
 ## Provenance still requiring confirmation
 
-- **Legacy player code:** source comments identify ports of `stbPlayer.js` and
-  `stb/core.js`. A grant from the original authors for the imported code has not
+- **Legacy player code:** source comments identify ports of the original
+  `stbPlayer.js` and `stb/core.js` (the latter is retained as
+  `devices/legacy-core.js`). A grant from the original authors for the imported code has not
   been established by this inventory. Publication and the root MIT declaration
-  alone do not establish that grant. See the [source and permission record](docs/legacy-provenance.md)
-  for the verified import history and the specific evidence still needed.
-- **Legacy startup artwork (Full only):** `stbPlayer/icon.png` and the matching
+  alone do not establish that grant. See the
+  [inherited component notices](docs/legacy-provenance.md).
+- **Legacy startup artwork (Full only):** `images/player-logo.png` and the matching
   `favicon.ico` remain in Full and the shared web/desktop distributions. Play
   excludes both files and the code/HTML that displays or requests them. Their
   authorship and redistribution permission remain unverified; no new license is
@@ -192,3 +287,39 @@ not download broadcast footage, music, logos or external images. The Android
 provider links to hosted output; the reviewed APK contains no demo video or
 FFmpeg executable. This describes the media's reproducible source and does not
 assign the licenses of the generation tools to the rest of the application.
+
+## Shared guide core
+
+Guide rules are compiled from the independently maintained Kotlin source in the
+unification workspace. The pinned distribution and its source receipt live in
+`vendor/ottplay-core.*`. Its Kotlin runtime notices are included in
+`vendor/ottplay-core.LICENSE.txt` and staged alongside the browser artifact.
+
+Rust hosts execute that same artifact using rquickjs 0.14.0 and its bundled
+QuickJS-NG engine. Both use the MIT license; complete upstream notices are in
+`licenses/native/rquickjs-LICENSE.txt` and `licenses/native/QuickJS-NG-LICENSE.txt`.
+The build stages these notices in `js/licenses` for web/server/native packages.
+iOS uses the system JavaScriptCore framework.
+
+## Optional PC2 streaming engine
+
+`js/video.min.js` is the unchanged **Video.js 7.21.7** upstream UMD, including
+**VHS 2.16.3**. It is loaded only by `/f/pc2`, after the common ES5 runtime.
+Both use Apache 2.0; their installed license texts are preserved in
+[js/licenses/video.js-LICENSE.txt](js/licenses/video.js-LICENSE.txt) and
+[js/licenses/@videojs-http-streaming-LICENSE.txt](js/licenses/@videojs-http-streaming-LICENSE.txt).
+The UMD retains upstream bundled-component notices, including vtt.js and
+parse-headers; the shared [Apache 2.0 text](js/licenses/Apache-2.0.txt) is packaged
+alongside them. Version and output hashes are recorded in `js/media-runtime.json`.
+
+## Parental PIN password derivation
+
+The selected SHA-256, HMAC, PBKDF2, codec and bit-array modules of
+[SJCL 1.0.9](https://github.com/bitwiseshiftleft/sjcl) are used under
+[BSD-2-Clause](js/licenses/SJCL-1.0.9.txt). The selected source inventory and
+package integrity are in `js/vendor/sjcl-pin-source.json`. An exact reversible
+`sjcl-pin-word-arrays.patch.json` replaces only internal array copying to avoid
+V8 species-probe deoptimization; cryptographic rounds and work factors remain
+upstream. The fallback PIN
+deriver schedules the standard single-block PBKDF2 loop across timers using
+these HMAC primitives; it does not use SJCL randomness or encryption modes.

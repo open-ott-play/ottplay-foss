@@ -6,7 +6,13 @@ const ts = require("typescript");
 const root = path.resolve(__dirname, "..");
 const core = ts
     .transpileModule(
-        fs.readFileSync(path.join(root, "src/core/index.ts"), "utf8"),
+        [
+            "src/core/buffer-policy.ts",
+            "src/core/native-hls.ts",
+            "src/core/index.ts",
+        ]
+            .map((file) => fs.readFileSync(path.join(root, file), "utf8"))
+            .join("\n"),
         {
             compilerOptions: {
                 module: ts.ModuleKind.ES2015,
@@ -21,7 +27,8 @@ function fixture() {
     const players = [];
     const timers = new Map();
     let nextTimer = 0;
-    function Hls() {
+    function Hls(config) {
+        this.config = config;
         this.events = {};
         this.levels = [];
         players.push(this);
@@ -46,16 +53,17 @@ function fixture() {
     Hls.prototype.recoverMediaError = function () {
         this.recovered = true;
     };
+    Hls.prototype.startLoad = function () {};
     const w = {
         _: (s) => s,
         $: () => ({ hide() {}, html() {} }),
+        applyChannelPreference() {},
         clearInterval() {},
         clearTimeout(id) {
             timers.delete(id);
         },
         console: { error() {}, log() {}, warn() {} },
         document: { body: { style: {} } },
-        execCHarr() {},
         Hls,
         setInterval() {},
         setTimeout(fn) {
@@ -66,6 +74,7 @@ function fixture() {
     };
     w.window = w;
     vm.createContext(w);
+    require("./helpers/shared-core-runtime.cjs")(w);
     vm.runInContext(core, w);
     w.playerMode = 1;
     w.playType = 1700000000;
@@ -98,10 +107,11 @@ function fixture() {
     );
     assert.equal(w.video.playCalls, 0);
     assert.equal(
-        w.video.currentTime,
+        players[0].config.startPosition,
         35,
         "pause must not discard the requested archive seek"
     );
+    assert.equal(w.video.currentTime, 0, "HLS controls its buffered seek");
     w.stbContinue();
     assert.equal(w.video.paused, false, "explicit resume must still work");
     players[0].events.error(null, {

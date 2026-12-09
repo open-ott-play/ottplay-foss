@@ -1,3 +1,7 @@
+const {
+    attachSourceAliases,
+    sourceNames,
+} = require("./helpers/english-source-fixture.cjs");
 /* Exercise the shipped distribution transform and production provider entry points. */
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -10,6 +14,10 @@ const { JSDOM } = require("jsdom");
 const {
     prepareDistributionModules,
 } = require("../scripts/android-distribution.cjs");
+const {
+    languageAssets,
+    readDictionary,
+} = require("../scripts/localization-catalog.cjs");
 const root = path.resolve(__dirname, "..");
 const source = fs.readFileSync(
     path.join(root, "src/provider/index.ts"),
@@ -86,6 +94,23 @@ const diagnosticCompiled = ts.transpileModule(
     }
 ).outputText;
 const diagnosticProfiles = {};
+const privateModules = [
+    "runtime",
+    "driver-profiles",
+    "channel-catalog",
+    "stalker-driver",
+    "catalog-drivers",
+    "catalog-xml",
+    "media-catalog",
+    "playlist-drivers",
+    "edem-driver",
+    "m3u-settings",
+    "m3u-driver",
+    "plex-driver",
+    "vportal-driver",
+    "drivers",
+];
+const privateProfiles = {};
 
 function distribution(flavor) {
     const folder = fs.mkdtempSync(
@@ -95,12 +120,38 @@ function distribution(flavor) {
         const provider = path.join(folder, "build/provider/index.js");
         fs.mkdirSync(path.dirname(provider), { recursive: true });
         fs.writeFileSync(provider, compiled);
+        for (const name of privateModules) {
+            fs.writeFileSync(
+                path.join(folder, "build/provider/" + name + ".js"),
+                ts.transpileModule(
+                    fs.readFileSync(
+                        path.join(root, "src/provider/" + name + ".ts"),
+                        "utf8"
+                    ),
+                    {
+                        compilerOptions: {
+                            module: ts.ModuleKind.ES2015,
+                            removeComments: false,
+                            target: ts.ScriptTarget.ES5,
+                        },
+                    }
+                ).outputText
+            );
+        }
         const startup = path.join(folder, "build/index.js");
         fs.writeFileSync(startup, startupCompiled);
         const diagnostic = path.join(folder, "build/core/index.js");
         fs.mkdirSync(path.dirname(diagnostic), { recursive: true });
         fs.writeFileSync(diagnostic, diagnosticCompiled);
         prepareDistributionModules(folder, flavor);
+        privateProfiles[flavor] = privateModules.map((name) => {
+            const code = fs.readFileSync(
+                path.join(folder, "build/provider/" + name + ".js"),
+                "utf8"
+            );
+            acorn.parse(code, { ecmaVersion: 5 });
+            return { code, name };
+        });
         startupProfiles[flavor] = fs.readFileSync(startup, "utf8");
         diagnosticProfiles[flavor] = fs.readFileSync(diagnostic, "utf8");
         return fs.readFileSync(provider, "utf8");
@@ -109,13 +160,15 @@ function distribution(flavor) {
     }
 }
 const profiles = { full: distribution("full"), play: distribution("play") };
-const names = [
+const names = sourceNames("src/provider/index.ts", [
     "__spreadArray",
     "providerDistribution",
     "isPlayDistribution",
     "isProviderAllowed",
     "arrayProvaiders",
     "provArray",
+    "isOwner",
+    "desktopReady",
     "loadProv",
     "firstRun",
     "selectProvaider",
@@ -123,7 +176,7 @@ const names = [
     "edit_dealer_remote",
     "optionsList",
     "syncFromWindow",
-];
+]);
 function executable(code) {
     const parsed = ts.createSourceFile(
         "provider.js",
@@ -157,6 +210,39 @@ const code = {
     play: executable(profiles.play),
 };
 
+// Policy fixtures stop at loadChannels; catalogue and account transports are
+// exercised by their own tests. Settings mounting still needs the production
+// Plex configuration codec, and the provider error renderer needs its imported
+// metadata escaper. Startup uses the actual recovery UI with a controlled
+// storage-status boundary. Run these source dependencies in the fixture realm.
+const fixtureDependencies = [
+    ["src/utils/helpers.ts", "metadataText"],
+    ["src/plugins/plex.ts", "normalizePlexConfig"],
+    ["src/storage/recovery-ui.ts", "showSettingsRecovery"],
+]
+    .map(([file, name]) => {
+        const source = ts.createSourceFile(
+            file,
+            fs.readFileSync(path.join(root, file), "utf8"),
+            ts.ScriptTarget.Latest,
+            true
+        );
+        const declaration = source.statements.find(
+            (node) => ts.isFunctionDeclaration(node) && node.name?.text === name
+        );
+        assert(declaration, "production fixture dependency: " + name);
+        return ts.transpileModule(
+            declaration.getText(source).replace(/^export\s+/, ""),
+            {
+                compilerOptions: {
+                    module: ts.ModuleKind.None,
+                    target: ts.ScriptTarget.ES5,
+                },
+            }
+        ).outputText;
+    })
+    .join("\n");
+
 function fixture(
     flavor = "play",
     initial = {},
@@ -168,6 +254,8 @@ function fixture(
     const requests = [];
     const timers = [];
     const about = [];
+    const aboutCallbacks = [];
+    const detailText = [];
     const scriptCallbacks = [];
     const images = [];
     const appendedImages = [];
@@ -180,6 +268,7 @@ function fixture(
         __test: "",
         addBtn2menu() {},
         alert() {},
+        browserName: () => "browser",
         btnDiv: () => "",
         cancelMediaLoad() {},
         cancelPortChannelIdMigration() {},
@@ -201,6 +290,7 @@ function fixture(
         enterPinAndSetAccess() {
             pinRequests++;
         },
+        epgCash: 0,
         getScriptDOM: (url, callback) => {
             scripts.push(url);
             scriptCallbacks.push(callback);
@@ -214,10 +304,13 @@ function fixture(
         listCaptionElement: {},
         listDetail: {},
         listPodval: {},
+        loadChannels() {},
         loadOpt() {},
         loadSettings() {},
         location: { search },
         nofun() {},
+        noProvParam() {},
+        optIndexOf: () => -1,
         optionsArr: [],
         parentPIN: "*",
         popupActions: [],
@@ -255,6 +348,8 @@ function fixture(
         if (image) images.push(image);
         const chain = {
             append(item) {
+                if (selector === "#listDetail" && typeof item === "string")
+                    detailText.push(item);
                 if (item && item.image)
                     appendedImages.push({
                         image: item.image,
@@ -278,7 +373,11 @@ function fixture(
             },
             image,
             is: () => launchVisible,
-            load: (url) => about.push(url),
+            load(url, callback) {
+                about.push(url);
+                if (callback) aboutCallbacks.push(callback);
+                return chain;
+            },
             on(name, handler) {
                 if (image) image.events[name] = handler;
                 return chain;
@@ -292,10 +391,24 @@ function fixture(
     w.$.ajax = (request) => requests.push(request);
     w.window = w;
     vm.createContext(w);
+    vm.runInContext(
+        fixtureDependencies +
+            "\nwindow.__ottPlex = { normalize: normalizePlexConfig };",
+        w
+    );
+    require("./helpers/access-runtime.cjs")(w);
+    // No untransformed Full implementation may silently satisfy a Play path.
+    for (const module of privateProfiles[flavor])
+        vm.runInContext("(function(){\n" + module.code + "\n})();", w, {
+            filename: flavor + "/provider/" + module.name + ".js",
+        });
     vm.runInContext(code[flavor], w);
+    attachSourceAliases(w);
     return {
         about,
+        aboutCallbacks,
         appendedImages,
+        detailText,
         errors,
         images,
         get pinRequests() {
@@ -315,9 +428,92 @@ function test(name, run) {
     cases++;
     console.log("PASS Android provider policy: " + name);
 }
-const permitted = ["m3u", "stalker", "xtream", "demo"];
+const permitted = [
+    "m3u",
+    "stalker",
+    "xtream",
+    "plex",
+    "vportal",
+    "demo",
+    "offline",
+];
 const fullIds = Array.from(fixture("full").w.arrayProvaiders).filter(Boolean);
-const excluded = fullIds.filter((id) => !permitted.includes(id));
+const excluded = fullIds.filter(
+    (id) => id !== "torrent" && !permitted.includes(id)
+);
+
+test("transformed Play executes only its permitted driver families without Full implementations", () => {
+    const full = fixture("full").w;
+    const play = fixture().w;
+    for (const [flavor, w] of [
+        ["full", full],
+        ["play", play],
+    ]) {
+        const menuIds = Array.from(w.arrayProvaiders).filter(Boolean);
+        const profileIds = Array.from(
+            w.__ottProviderDriverProfiles,
+            (profile) => profile.id
+        );
+        const driverIds = Array.from(w.__ottProviderDrivers.registry.ids());
+        assert.equal(
+            new Set(menuIds).size,
+            menuIds.length,
+            flavor + ": unique menu IDs"
+        );
+        assert.equal(
+            new Set(profileIds).size,
+            profileIds.length,
+            flavor + ": unique profiles"
+        );
+        assert.deepEqual(
+            menuIds.slice().sort(),
+            profileIds.slice().sort(),
+            flavor + ": selectable IDs match managed profiles"
+        );
+        assert.deepEqual(
+            profileIds.slice().sort(),
+            driverIds.slice().sort(),
+            flavor + ": profiles match executable registry"
+        );
+    }
+    assert.deepEqual(
+        Array.from(full.__ottProviderDrivers.registry.ids()).sort(),
+        fullIds.slice().sort()
+    );
+    assert.deepEqual(
+        Array.from(play.__ottProviderDrivers.registry.ids()).sort(),
+        permitted.concat("torrent").sort()
+    );
+    for (const api of [
+        "__ottCatalogDrivers",
+        "__ottPlaylistDrivers",
+        "__ottEdemDriver",
+    ]) {
+        assert.equal(typeof full[api], "object", api + " retained in Full");
+        assert.equal(play[api], undefined, api + " absent in Play");
+    }
+    const fullOnly = [
+        "createOperatorDriver",
+        "createNamedPlaylistDriver",
+        "namedCredentialMessage",
+        "mountNamedProviderSettings",
+    ];
+    for (const flavor of ["full", "play"]) {
+        const drivers = privateProfiles[flavor].find(
+            (module) => module.name === "drivers"
+        );
+        const ast = acorn.parse(drivers.code, { ecmaVersion: 5 });
+        const functions = ast.body
+            .filter((node) => node.type === "FunctionDeclaration")
+            .map((node) => node.id.name);
+        for (const name of fullOnly)
+            assert.equal(
+                functions.includes(name),
+                flavor === "full",
+                flavor + ": " + name
+            );
+    }
+});
 
 test("actual build transform removes every branded provider ID and label", () => {
     const full = fixture("full");
@@ -328,7 +524,20 @@ test("actual build transform removes every branded provider ID and label", () =>
         Array.from(play.w.arrayProvaiders).filter(Boolean),
         permitted
     );
-    assert.equal(play.w.provArray.length, 5);
+    assert.equal(play.w.provArray.length, permitted.length);
+    for (let index = 0; index < play.w.listArray.length; index++)
+        assert.doesNotMatch(
+            play.w.getListItemFn(play.w.listArray[index], index),
+            /class="btn">[1-9]</,
+            "Play has no TV-service group or numeric service shortcuts"
+        );
+    for (let number = 1; number <= 9; number++) {
+        play.w.keys["N" + number] = 48 + number;
+        play.w.listKeyHandlerFn(48 + number);
+        assert.equal(play.stored.has("ottplayprov"), false);
+        assert.deepEqual(play.scripts, []);
+        assert.deepEqual(play.requests, []);
+    }
     // Parse all literal strings in the transformed module: hidden registry names
     // or unreachable activation implementations must not survive the Play build.
     const parsed = ts.createSourceFile(
@@ -346,7 +555,7 @@ test("actual build transform removes every branded provider ID and label", () =>
     // "top" is also an unrelated CSS property used by the shared menu.
     for (const id of excluded)
         if (id !== "top") assert(!literals.includes(id), "unshipped ID " + id);
-    for (const name of full.w.provArray.slice(5))
+    for (const name of full.w.provArray.slice(permitted.length + 1))
         assert(!literals.includes(name), "unshipped display label " + name);
     assert(
         !literals.some(
@@ -369,9 +578,8 @@ test("Play first-run offers explicit Demo, manual generic setup and privacy", ()
     );
     f.w.listArray[0].action();
     assert.equal(f.stored.get("ottplayprov"), "demo");
-    assert.deepEqual(f.scripts, [
-        "https://player.invalid/prov/demo/prov.js?fixture",
-    ]);
+    assert.deepEqual(f.scripts, []);
+    assert.equal(f.w.__ottActiveProviderDriver.id, "demo");
     f.w.firstRun();
     f.w.listArray[1].action();
     assert.equal(f.w.listCaptionElement.innerHTML, "Choose provider");
@@ -400,6 +608,41 @@ test("first-run Privacy action returns to its actual caller without touching pro
     assert.deepEqual(f.scripts, []);
 });
 
+test("Full first-run has no blank focus stop and retains setup and language routes", () => {
+    for (const storageAvailable of [true, false]) {
+        const initial = { m3uCredentials: "unchanged", ottplayprov: "m3u" };
+        const f = fixture("full", initial);
+        if (!storageAvailable) f.w.loadOpt = undefined;
+        let languageOpens = 0;
+        f.w.selectLang = () => languageOpens++;
+        f.w.firstRun();
+        for (const [index, item] of f.w.listArray.entries()) {
+            f.w.selIndex = index;
+            const rendered = f.w.getListItemFn(item, index);
+            assert.notEqual(
+                rendered.replace(/&nbsp;/g, " ").trim(),
+                "",
+                "Every focusable first-run row must render a visible label"
+            );
+            f.w.detailListAction();
+            assert.equal(f.w.listDetail.innerHTML, item.name);
+            assert.equal(typeof item.action, "function");
+        }
+        assert.equal(languageOpens, 0, "Rendering does not open another page");
+        assert.deepEqual(Object.fromEntries(f.stored), initial);
+        assert.equal(f.w.listKeyHandlerFn(f.w.keys.RETURN), true);
+        assert.equal(languageOpens, 1, "Back still opens the language chooser");
+        f.w.firstRun();
+        f.w.selIndex = f.w.listArray.length - 1;
+        assert.equal(f.w.listArray[f.w.selIndex].name, "Manual setup");
+        assert.equal(f.w.listKeyHandlerFn(f.w.keys.ENTER), true);
+        assert.equal(f.w.listCaptionElement.innerHTML, "Choose provider");
+        assert.deepEqual(Object.fromEntries(f.stored), initial);
+        assert.deepEqual(f.requests, []);
+        assert.deepEqual(f.scripts, []);
+    }
+});
+
 test("Full retains activation and both settings import actions", () => {
     const f = fixture("full");
     f.w.firstRun();
@@ -411,7 +654,6 @@ test("Full retains activation and both settings import actions", () => {
             "Enter Provider Code on PC or Phone",
             "Load settings",
             "Load settings from storage",
-            "",
             "Manual setup",
         ]
     );
@@ -421,11 +663,47 @@ for (const id of permitted) {
     test("Play loads permitted saved provider " + id, () => {
         const f = fixture("play", { ottplayprov: id });
         f.w.loadProv();
-        assert.deepEqual(f.scripts, [
-            "https://player.invalid/prov/" + id + "/prov.js?fixture",
-        ]);
+        assert.deepEqual(f.scripts, []);
+        assert.equal(f.w.__ottActiveProviderDriver.id, id);
     });
 }
+
+test("unknown saved and URL provider IDs reach setup without script or network fallback", () => {
+    for (const flavor of ["full", "play"]) {
+        for (const selection of ["stored", "url"]) {
+            const saved = { secretProfile: "unchanged" };
+            if (selection === "stored") saved.ottplayprov = "unknown/provider";
+            const f = fixture(
+                flavor,
+                saved,
+                selection === "url" ? "?unknown/provider" : ""
+            );
+            f.w.loadProv();
+            assert.equal(f.w.listCaptionElement.innerHTML, "First Run Setup");
+            assert.deepEqual(f.scripts, []);
+            assert.deepEqual(f.requests, []);
+            assert.equal(f.w.__ottActiveProviderDriver, undefined);
+            assert.equal(f.stored.get("secretProfile"), "unchanged");
+        }
+    }
+});
+
+test("missing managed driver cannot fall back to its retired provider script", () => {
+    for (const flavor of ["full", "play"]) {
+        const f = fixture(flavor, { ottplayprov: "m3u" });
+        const alerts = [];
+        f.w.alert = (message) => alerts.push(message);
+        const registry = f.w.__ottProviderDrivers.registry;
+        const has = registry.has;
+        registry.has = (id) => (id === "m3u" ? false : has(id));
+        f.w.loadProv();
+        assert.deepEqual(alerts, ["Failed to load! (m3u)"]);
+        assert.equal(f.w.listCaptionElement.innerHTML, "First Run Setup");
+        assert.deepEqual(f.scripts, []);
+        assert.deepEqual(f.requests, []);
+        assert.equal(f.w.__ottActiveProviderDriver, undefined);
+    }
+});
 
 test("completed provider loads omit unavailable logos but preserve Full logo and visibility rules", () => {
     for (const flavor of ["full", "play"]) {
@@ -455,8 +733,8 @@ test("completed provider loads omit unavailable logos but preserve Full logo and
                         optIndexOf: () => -1,
                     });
                     f.w.loadProv();
-                    assert.equal(f.scriptCallbacks.length, 1);
-                    f.scriptCallbacks[0]();
+                    assert.equal(f.scriptCallbacks.length, 0);
+                    assert.equal(f.w.__ottActiveProviderDriver.id, id);
                     assert.deepEqual(
                         f.errors,
                         [],
@@ -478,9 +756,11 @@ test("completed provider loads omit unavailable logos but preserve Full logo and
                     const image = f.images[0];
                     assert.equal(
                         image.attrs.src,
-                        "https://player.invalid/prov/" +
+                        "https://player.invalid/providers/" +
                             id +
-                            "/logo.png?fixture"
+                            (id === "plex" || id === "vportal"
+                                ? "/logo.svg?fixture"
+                                : "/logo.png?fixture")
                     );
                     assert.equal(
                         f.appendedImages[0].target,
@@ -494,10 +774,14 @@ test("completed provider loads omit unavailable logos but preserve Full logo and
                         image.css.right,
                         launchVisible ? "100px" : "6px"
                     );
-                    assert.equal(
-                        image.attrs[launchVisible ? "width" : "height"],
-                        launchVisible ? "25%" : "40"
-                    );
+                    if (launchVisible) {
+                        assert.equal(image.css["max-width"], "25%");
+                        assert.equal(image.css["max-height"], "25%");
+                        assert.equal(image.attrs.width, undefined);
+                        assert.equal(image.attrs.height, undefined);
+                    } else {
+                        assert.equal(image.attrs.height, "40");
+                    }
                     const failedImage = { width: 25 };
                     image.events.error.call(failedImage);
                     assert.equal(
@@ -547,9 +831,8 @@ test("URL aliases, starred activation pins and injected registry entries cannot 
 test("excluded URL cannot override a saved permitted provider", () => {
     const f = fixture("play", { ottplayprov: "m3u" }, "?edem");
     f.w.loadProv();
-    assert.deepEqual(f.scripts, [
-        "https://player.invalid/prov/m3u/prov.js?fixture",
-    ]);
+    assert.deepEqual(f.scripts, []);
+    assert.equal(f.w.__ottActiveProviderDriver.id, "m3u");
 });
 
 test("settings restored after startup still pass policy at the script boundary", () => {
@@ -567,13 +850,14 @@ test("settings restored after startup still pass policy at the script boundary",
         "m3u",
         "stalker",
         "xtream",
-        "",
+        "plex",
+        "vportal",
         "demo",
+        "offline",
     ]);
     f.w.listKeyHandlerFn(f.w.keys.GREEN);
-    assert.deepEqual(f.scripts, [
-        "https://player.invalid/prov/stalker/prov.js?fixture",
-    ]);
+    assert.deepEqual(f.scripts, []);
+    assert.equal(f.w.__ottActiveProviderDriver.id, "stalker");
     assert.equal(f.stored.get("noSelProv"), "1");
 });
 
@@ -594,15 +878,11 @@ test("explicit exit from Demo accepts permitted choice once, then honors origina
     f.w.ottplayDemoActive = true;
     f.w.selectProvaider();
     f.w.listKeyHandlerFn(f.w.keys.GREEN);
-    assert.equal(
-        f.scripts[0],
-        "https://player.invalid/prov/stalker/prov.js?fixture"
-    );
+    assert.deepEqual(f.scripts, []);
+    assert.equal(f.w.__ottActiveProviderDriver.id, "stalker");
     f.w.loadProv();
-    assert.equal(
-        f.scripts[1],
-        "https://player.invalid/prov/m3u/prov.js?fixture"
-    );
+    assert.deepEqual(f.scripts, []);
+    assert.equal(f.w.__ottActiveProviderDriver.id, "m3u");
     assert.equal(f.stored.get("noSelProv"), "1");
 });
 
@@ -654,6 +934,116 @@ test("Full local and remote activation implementations remain callable", () => {
     assert.equal(f.requests[0].data.c, "get_var");
 });
 
+test("Full dealer extensions retain scoped script startup beyond the built-in registry", () => {
+    const f = fixture("full");
+    let loaded = 0;
+    f.w.loadChannels = () => loaded++;
+    f.w.edit_dealer();
+    f.w.editvar = "custom:opaque-code";
+    f.w.setEdit();
+    // Model the external dealer's public ABI; no downloaded script is evaluated.
+    f.w.doDealer = (value) => {
+        assert.equal(value, "custom:opaque-code");
+        f.w.host = "https://dealer.invalid";
+        f.w.arrayProvaiders.push("custom/dealer");
+        f.stored.set("ottplayprov", "custom/dealer");
+        f.w.loadProv();
+    };
+    f.scriptCallbacks[0]();
+    assert.deepEqual(f.scripts, [
+        "https://player.invalid/d/custom.js?fixture",
+        "https://dealer.invalid/prov/custom/dealer/prov.js?fixture",
+    ]);
+    assert.equal(f.w.__ottProviderDrivers.registry.has("custom/dealer"), false);
+    f.w.duneAddSettings = () => {};
+    f.w.getChannelUrl = () => "https://media.invalid/custom.m3u8";
+    f.scriptCallbacks[1]();
+    assert.equal(loaded, 1);
+    assert.deepEqual(f.errors, []);
+    assert.equal(
+        f.images[0].attrs.src,
+        "https://dealer.invalid/prov/custom/dealer/logo.png?fixture",
+        "The external dealer retains its own logo namespace"
+    );
+    f.w.selectProvaider();
+    f.w.selIndex = f.w.arrayProvaiders.indexOf("custom/dealer");
+    for (const language of ["_eng", "_rus", "_fra", "_deu", ""]) {
+        f.stored.set("ottplaylang", language);
+        f.w.detailListAction();
+        assert.equal(
+            f.about.at(-1),
+            "https://dealer.invalid/prov/custom/dealer/about" +
+                (language === "_eng" ? "" : language) +
+                ".html?fixture",
+            "External descriptions keep the persisted language suffix"
+        );
+    }
+    f.aboutCallbacks.at(-1)("", "error");
+    assert.equal(
+        f.about.at(-1),
+        "https://dealer.invalid/prov/custom/dealer/about.html?fixture",
+        "A missing external translation falls back within the dealer namespace"
+    );
+    const retiredUrl = f.w.getChannelUrl;
+    assert.equal(retiredUrl(), "https://media.invalid/custom.m3u8");
+    f.w.loadProv("demo");
+    assert.equal(f.w.__ottActiveProviderDriver.id, "demo");
+    assert.equal(loaded, 2);
+    assert.equal(
+        retiredUrl(),
+        undefined,
+        "replacement retires the script owner"
+    );
+});
+
+test("Built-in descriptions use renamed assets independently of legacy dealer URLs", () => {
+    for (const flavor of ["full", "play"]) {
+        const f = fixture(flavor);
+        f.w.selectProvaider();
+        f.w.selIndex = f.w.arrayProvaiders.indexOf("demo");
+        for (const language of ["_eng", "_rus", "_fra", ""]) {
+            f.stored.set("ottplaylang", language);
+            f.w.detailListAction();
+            assert.equal(
+                f.about.at(-1),
+                "https://player.invalid/providers/demo/about" +
+                    (language === "_rus" ? "-ru" : "") +
+                    ".html?fixture"
+            );
+        }
+    }
+});
+
+test("Stalker descriptions follow every interface language without loading static copy", () => {
+    const translations = Object.entries(languageAssets).map(
+        ([language, file]) => [language, readDictionary(path.join(root, file))]
+    );
+    for (const flavor of ["full", "play"]) {
+        const f = fixture(flavor);
+        f.w.selectProvaider();
+        for (const id of ["stalker", "bestlist/stalker"]) {
+            const index = f.w.arrayProvaiders.indexOf(id);
+            if (id === "bestlist/stalker" && flavor === "play") continue;
+            assert.notEqual(index, -1, flavor + "/" + id);
+            f.w.selIndex = index;
+            for (const [language, dictionary] of translations) {
+                const expected = dictionary["Stalker Portal Provider"];
+                assert.ok(expected, language);
+                f.stored.set("ottplaylang", language);
+                f.w._ = (key) => dictionary[key] || key;
+                const requestsBefore = f.about.length;
+                f.w.detailListAction();
+                assert.equal(f.detailText.at(-1), expected, language);
+                assert.equal(f.about.length, requestsBefore);
+                assert.equal(
+                    f.appendedImages.at(-1).image.attrs.src,
+                    "https://player.invalid/providers/" + id + "/logo.png"
+                );
+            }
+        }
+    }
+});
+
 test("Play options omit legacy dealer actions in place while retaining generic setup", () => {
     const f = fixture();
     const options = f.w.optionsArr;
@@ -672,22 +1062,19 @@ test("Play options omit legacy dealer actions in place while retaining generic s
 test("Full still loads branded stored and URL-pinned providers", () => {
     const f = fixture("full", { ottplayprov: "ottclub" });
     f.w.loadProv();
-    assert.equal(
-        f.scripts[0],
-        "https://player.invalid/prov/ottclub/prov.js?fixture"
-    );
+    assert.deepEqual(f.scripts, []);
+    assert.equal(f.w.__ottActiveProviderDriver.id, "ottclub");
     f.w.location.search = "?edem";
     f.w.loadProv();
-    assert.equal(
-        f.scripts[1],
-        "https://player.invalid/prov/edem/prov.js?fixture"
-    );
+    assert.deepEqual(f.scripts, []);
+    assert.equal(f.w.__ottActiveProviderDriver.id, "edem");
 });
 
 function startupFixture(
     flavor,
     startup = startupProfiles[flavor],
-    ready = true
+    ready = true,
+    recoveryRequired = false
 ) {
     // No resources are enabled: any img DOM would expose its request URL,
     // but the test never performs a network fetch.
@@ -702,7 +1089,7 @@ function startupFixture(
     const calls = [];
     const errors = [];
     Object.assign(w, {
-        __iid: "private-install-1234567",
+        _: (text) => text,
         console: { error: (error) => errors.push(error), log() {}, warn() {} },
         host: "https://localhost",
         hostUrl: "",
@@ -711,6 +1098,7 @@ function startupFixture(
         onPlayerStart: () => calls.push("start"),
         onStbReady: () => calls.push("ready"),
         PLAYER_VERSION: "42.7.fixture",
+        settingsRecoveryRequired: () => recoveryRequired,
         stbInit: () => {
             calls.push("stb");
             return ready;
@@ -718,12 +1106,56 @@ function startupFixture(
         storage: { reset: () => calls.push("storage") },
         uiInit: () => calls.push("ui"),
     });
-    w.eval(code[flavor] + startup);
+    require("./helpers/private-runtime.cjs")(
+        dom.getInternalVMContext(),
+        "src/device/adapter.ts"
+    );
+    w.stbPlay = function () {};
+    w.__ottCoreTransport = { play: w.stbPlay };
+    w.eval(fixtureDependencies + code[flavor] + startup);
+    attachSourceAliases(w);
     w.startPlayer();
     return { calls, close: () => w.close(), errors, w };
 }
 
 for (const flavor of ["full", "play"]) {
+    test(
+        flavor +
+            " actual startup exposes recovery before provider or device initialization",
+        () => {
+            const f = startupFixture(
+                flavor,
+                startupProfiles[flavor],
+                true,
+                true
+            );
+            try {
+                assert.deepEqual(f.calls, []);
+                assert.deepEqual(f.errors, []);
+                const recovery =
+                    f.w.document.querySelector("[role=alertdialog]");
+                assert.equal(
+                    recovery?.getAttribute("aria-label"),
+                    "Player could not start"
+                );
+                assert.deepEqual(
+                    Array.from(
+                        recovery.querySelectorAll("button"),
+                        (button) => button.textContent
+                    ),
+                    ["Retry", "Clear settings"]
+                );
+                assert.equal(f.w.document.activeElement.textContent, "Retry");
+                assert.equal(
+                    f.w.document.querySelectorAll("#launch img").length,
+                    0
+                );
+                assert.equal(f.w.__ottDevice, undefined);
+            } finally {
+                f.close();
+            }
+        }
+    );
     test(
         flavor +
             " actual startup renders its version and completes initialization with the correct logo policy",
@@ -732,7 +1164,7 @@ for (const flavor of ["full", "play"]) {
             try {
                 const launch = f.w.document.getElementById("launch");
                 assert(launch.textContent.includes("VER: 42.7.fixture"));
-                assert(launch.textContent.includes("IID: ...1234567"));
+                assert.equal(launch.textContent.includes("IID:"), false);
                 assert.equal(f.w.hostUrl, "https://localhost");
                 assert.equal(f.w.listPodval, f.w.listPodvalElement);
                 assert.deepEqual(f.calls, [
@@ -749,7 +1181,7 @@ for (const flavor of ["full", "play"]) {
                 if (flavor === "full")
                     assert.equal(
                         images[0].src,
-                        "https://localhost/stbPlayer/icon.png?42.7.fixture"
+                        "https://localhost/images/player-logo.png?42.7.fixture"
                     );
                 // Inspect actual emitted string literals, alongside live DOM. A
                 // hidden or unreachable request must not remain in Play JavaScript.
@@ -763,7 +1195,7 @@ for (const flavor of ["full", "play"]) {
                 function visit(node) {
                     if (
                         ts.isStringLiteral(node) &&
-                        node.text.includes("icon.png")
+                        node.text.includes("player-logo.png")
                     )
                         iconLiterals.push(node.text);
                     ts.forEachChild(node, visit);
@@ -818,6 +1250,7 @@ for (const flavor of ["full", "play"]) {
                         "utf8"
                     )
                 );
+                attachSourceAliases(w);
                 Object.defineProperty(w.navigator, "userAgent", {
                     value: "Fixture Android Agent",
                 });
@@ -843,8 +1276,10 @@ for (const flavor of ["full", "play"]) {
                         diagnosticProfiles[flavor] +
                         pluginInfoCompiled
                 );
+                attachSourceAliases(w);
                 w.pluginInfo();
                 const panel = w.document.getElementById("listAbout");
+                assert.equal(panel.textContent.includes("Install ID:"), false);
                 assert(
                     panel.textContent.includes(
                         "userAgent: Fixture Android Agent"
@@ -896,7 +1331,7 @@ for (const flavor of ["full", "play"]) {
                 visit(ast);
                 assert.equal(getCalls, flavor === "full" ? 1 : 0);
                 assert.equal(
-                    literals.some((value) => value.includes("api.ipify.org")),
+                    literals.some((value) => value === "http://api.ipify.org"),
                     flavor === "full"
                 );
                 assert.equal(

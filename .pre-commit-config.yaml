@@ -11,18 +11,27 @@ repos:
     hooks:
       - id: end-of-file-fixer
         # vendored / generated trees stay untouched
-        # Preserve these published crate bytes; check-glib-backport verifies them.
-        exclude: '^(js|stb|stbPlayer|prov|fonts)/|^vendor/glib-0\.18\.5/(LICENSE|\.cargo_vcs_info\.json)$'
+        # Preserve published crate bytes; the GLib/macOS backport checks verify them.
+        # MPEG-TS fixtures are binary transport streams despite their .ts suffix.
+        # Fuzz corpus bytes include intentional missing newlines and truncation.
+        exclude: '^(js|devices|providers|styles|images|locales|fonts)/|^fuzz/corpus/|^tests/fixtures/media-runtime/.*\.ts$|^vendor/glib-0\.18\.5/(LICENSE|\.cargo_vcs_info\.json)$|^vendor/(tao-0\.35\.3|wry-0\.55\.1)/'
       - id: trailing-whitespace
         # A unified patch uses a single space for an empty context line.
-        exclude: '^(js|stb|stbPlayer|prov|fonts)/|^vendor/glib-0\.18\.5-RUSTSEC-2024-0429\.patch$'
+        exclude: '^(js|devices|providers|styles|images|locales|fonts)/|^fuzz/corpus/|^tests/fixtures/media-runtime/.*\.ts$|^vendor/(tao-0\.35\.3|wry-0\.55\.1)/|^vendor/(glib-0\.18\.5-RUSTSEC-2024-0429|tao-0\.35\.3-macos-drag-pasteboard|wry-0\.55\.1-macos-drag-pasteboard)\.patch$'
       - id: check-yaml
 
   - repo: https://github.com/jumanjihouse/pre-commit-hooks
     rev: 38980559e3a605691d6579f96222c30778e5a69e # 3.0.0
     hooks:
       - id: shellcheck
-        args: [--exclude=SC2154, --exclude=SC2164, --exclude=SC2181, --exclude=SC2029, --exclude=SC1091]
+        args:
+          [
+            --exclude=SC2154,
+            --exclude=SC2164,
+            --exclude=SC2181,
+            --exclude=SC2029,
+            --exclude=SC1091,
+          ]
 
   # Biome lint + format + organize imports check over the scoped tree.
   # No --write: hook fails on issues but never mutates the working tree,

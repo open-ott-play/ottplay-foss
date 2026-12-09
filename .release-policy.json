@@ -1,6 +1,15 @@
 {
+  "stable_distribution": "rc-payloads-v1",
   "version_file": "package.json",
-  "validation_workflows": ["ci.yml", "native-parity.yml", "codeql.yml"],
+  "validation_workflows": [
+    "windows-validation.yml",
+    "codeql.yml",
+    "dependency-review.yml",
+    "commit-signatures.yml"
+  ],
+  "channel_validation_workflows": {
+    "beta": ["beta-checks.yml"]
+  },
   "artifact_pattern": "release-assets*",
   "local_checks": [
     "npm ci --ignore-scripts",
@@ -13,20 +22,30 @@
     "npx playwright install chromium",
     "npm run test:devices:browser",
     "npm run package:modea",
+    "npm run package:webos -- --local",
+    "npm run verify:webos -- --local",
+    "npm run package:tizen -- --local",
+    "npm run verify:tizen -- --local",
     "cargo test --locked -p ottplay-core -p ottplay-server",
     "cargo test --locked --release --manifest-path tests/glib-variant-regression/Cargo.toml"
   ],
   "notes": [
-    "Retains web/server, desktop and iOS build targets. Native Android APK/AAB builds and publication belong to open-ott-play/ottplay-android.",
+    "Retains web/server, desktop, iOS and Full Capacitor Android APK targets. The independent Kotlin Android app and Play Store publication belong to open-ott-play/ottplay-android.",
     "Classic emitted bundle smoke and ES5 checks are required, in addition to TypeScript checks.",
     "Physical TV/STB firmware, decoders, live IPTV streams and DRM are separate acceptance checks.",
     "OCI container archives are promoted without rebuild; deployment remains explicit.",
-    "Production automatic updating is not configured: updater public key is a placeholder and latest.json is not generated. Manual installers are supported; unsigned iOS packages need operator signing/sideloading."
+    "Tauri bundle metadata keeps the base SemVer because MSI rejects beta and RC labels. Under promote-bytes, RC and stable package/Cargo version fields use the final base version from the version plan; the full candidate tag, source and run identity remain in manifests and receipts.",
+    "Production automatic updating is not configured: updater public key is a placeholder and latest.json is not generated. Manual installers are supported; unsigned iOS packages need operator signing/sideloading.",
+    "Full Capacitor APKs are signed with the established update certificate and preserve the play.ott.foss application ID and localhost settings origin. Android installation may require on-device permission/confirmation.",
+    "The separate Capacitor 6 API 22 APK supports Android 5.1/6 devices with WebView 60+. It shares the Full application ID, profile origin and signing certificate; modern devices keep Capacitor 8. Both APKs are built for beta/RC and promoted unchanged to stable.",
+    "LG webOS delivery includes one unprivileged hosted web-app IPK for Developer Mode and an existing Homebrew Channel. The launcher loads the canonical HTTPS player and requires network access; it is not an LG Content Store package. Numeric installer versions use 1.0.<frozen build number>; RC-to-stable promotion preserves the package and feed bytes.",
+    "Samsung Tizen TV delivery bundles the shared web player in an unsigned WGT. Installation requires an existing Samsung author/distributor profile accepted by the target TV; certificates stay on the operator computer. Family Hub is a separate, unqualified installation target. Frozen build numbers are projected into bounded numeric widget versions; RC-to-stable promotion preserves package bytes."
   ],
   "version_companions": [
     "src-tauri/Cargo.toml",
     "src-tauri/tauri.conf.json",
-    "ios/App/App.xcodeproj/project.pbxproj"
+    "ios/App/App.xcodeproj/project.pbxproj",
+    "android/version.json"
   ],
   "container_assets": {
     "ottplay-foss-container.oci.tar": "docker.io/alvit/ottplay-foss"
@@ -60,7 +79,7 @@
       {
         "path": "src-tauri/tauri.conf.json",
         "format": "json",
-        "value": "package",
+        "value": "base",
         "field": "version"
       },
       {
@@ -96,10 +115,28 @@
         "value": "apple-build",
         "package": "504EC3181FED79650016851F",
         "field": "CURRENT_PROJECT_VERSION"
+      },
+      {
+        "path": "android/version.json",
+        "format": "json",
+        "value": "package",
+        "field": "versionName"
+      },
+      {
+        "path": "android/version.json",
+        "format": "json",
+        "value": "build",
+        "field": "versionCode"
       }
     ],
-    "build_number_floor": 10142,
+    "build_number_floor": 10153,
     "artifacts": [
+      {
+        "path": "ottplay-server_aarch64-apple-darwin.build.json",
+        "format": "json",
+        "value": "package",
+        "field": "packageVersion"
+      },
       {
         "path": "ottplay-foss-modea.tar.gz",
         "format": "tar-json",
@@ -131,14 +168,122 @@
         "format": "oci",
         "field": ["config", "Labels", "org.opencontainers.image.version"],
         "value": "package"
+      },
+      {
+        "path": "ottplay-foss-android-full.apk",
+        "format": "zip-json",
+        "value": "package",
+        "member": "assets/public/android-distribution.json",
+        "field": "version"
+      },
+      {
+        "path": "ottplay-foss-android-full.apk",
+        "format": "zip-json",
+        "value": "build",
+        "member": "assets/public/android-distribution.json",
+        "field": "versionCode"
+      },
+      {
+        "path": "ottplay-foss-android-api22.apk",
+        "format": "zip-json",
+        "value": "package",
+        "member": "assets/public/android-distribution.json",
+        "field": "version"
+      },
+      {
+        "path": "ottplay-foss-android-api22.apk",
+        "format": "zip-json",
+        "value": "build",
+        "member": "assets/public/android-distribution.json",
+        "field": "versionCode"
+      },
+      {
+        "path": "ottplay-foss-webos.json",
+        "format": "json",
+        "value": "package",
+        "field": "packageVersion"
+      },
+      {
+        "path": "ottplay-foss-webos.json",
+        "format": "json",
+        "value": "build",
+        "field": "buildNumber"
+      },
+      {
+        "path": "ottplay-foss-tizen.json",
+        "format": "json",
+        "value": "package",
+        "field": "packageVersion"
+      },
+      {
+        "path": "ottplay-foss-tizen.json",
+        "format": "json",
+        "value": "build",
+        "field": "buildNumber"
+      },
+      {
+        "path": "ottplay-foss-tizen-unsigned.wgt",
+        "format": "zip-json",
+        "value": "package",
+        "member": "tizen-build-info.json",
+        "field": "packageVersion"
+      },
+      {
+        "path": "ottplay-foss-tizen-unsigned.wgt",
+        "format": "zip-json",
+        "value": "build",
+        "member": "tizen-build-info.json",
+        "field": "buildNumber"
       }
     ],
-    "toolkit_revision": "5671b9a05817576a8ae6bd69cacfb3202c60ad0a"
+    "toolkit_revision": "16a1c30ab1b865d5f960cf15d65858987718c1a2"
   },
   "asset_restrictions": [
     {
-      "suffixes": [".apk", ".aab"],
-      "reason": "Android APK/AAB publication moved to open-ott-play/ottplay-android"
+      "suffixes": [".aab"],
+      "reason": "Play Store AAB publication belongs to open-ott-play/ottplay-android"
     }
-  ]
+  ],
+  "build_secrets": [
+    "APPLE_APP_SPECIFIC_PASSWORD",
+    "APPLE_CERTIFICATE",
+    "APPLE_CERTIFICATE_PASSWORD",
+    "APPLE_ID",
+    "APPLE_SIGNING_IDENTITY",
+    "APPLE_TEAM_ID",
+    "KEYCHAIN_PASSWORD",
+    "TAURI_SIGNING_PRIVATE_KEY",
+    "TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
+    "CAPACITOR_KEYSTORE_BASE64",
+    "CAPACITOR_KEY_ALIAS",
+    "CAPACITOR_KEY_PASSWORD"
+  ],
+  "single_entry_ci": true,
+  "change_scope": {
+    "documentation_paths": ["vendor/README.md"],
+    "required_paths": ["docs/privacy-policy.md", "CHANGELOG.md"],
+    "always_validate_workflows": ["codeql.yml", "commit-signatures.yml"],
+    "automatic_release_test_paths": [
+      "tests/helpers/aspect-readiness-diagnostics.cjs",
+      "tests/test_hls_aspect_fixture.cjs",
+      "tests/test_native_local_media_siblings.py"
+    ]
+  },
+  "consumer_checks": {
+    "documentation": {
+      "prepare": "scripts/prepare-docs-validation.cjs",
+      "test": "tests/test_readme_docs.cjs"
+    },
+    "release_cli_retry": {
+      "files": [
+        "scripts/download_release_gh.go",
+        "scripts/download_release_gh_test.go"
+      ]
+    }
+  },
+  "release_notes": "CHANGELOG.md",
+  "fuzzing": {
+    "toolkit_ref": "815827a27674ca813f66757fbdba2ac60e729e26"
+  },
+  "toolkit_revision": "16a1c30ab1b865d5f960cf15d65858987718c1a2"
 }

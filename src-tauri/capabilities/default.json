@@ -7,8 +7,14 @@
   ],
   "remote": {
     "urls": [
-      "http://127.0.0.1:8095/*",
-      "http://localhost:8095/*",
+      "http://127.0.0.1:8443/*",
+      "http://127.0.0.1:8444/*",
+      "http://127.0.0.1:8445/*",
+      "http://127.0.0.1:8446/*",
+      "http://localhost:8443/*",
+      "http://localhost:8444/*",
+      "http://localhost:8445/*",
+      "http://localhost:8446/*",
       "http://tauri.localhost/*",
       "https://tauri.localhost/*",
       "http://asset.localhost/*",
@@ -22,11 +28,14 @@
     "core:window:default",
     "core:window:allow-start-dragging",
     "allow-ping",
+    "allow-offline-media",
+    "allow-media-companion",
     "allow-get-epg",
     "allow-proxy-fetch",
     "allow-proxy-http",
-    "allow-set-fullscreen",
-    "allow-toggle-fullscreen",
+    "allow-open-plex-sign-in",
+    "allow-discover-control-servers",
+    "allow-swop-http",
     "allow-prevent-sleep",
     "allow-allow-sleep",
     "allow-play-pip",
@@ -40,6 +49,7 @@
     "allow-match-channels",
     "allow-match-logos",
     "allow-tmdb-proxy",
+    "allow-artwork-fetch",
     "allow-version",
     "allow-feedback",
     "allow-stalker-portal-fetch",
@@ -49,6 +59,7 @@
     "allow-stop-media-session",
     "allow-update-media-session",
     "updater:default",
-    "window-state:default"
+    "window-state:default",
+    "allow-background-standby"
   ]
 }

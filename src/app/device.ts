@@ -57,12 +57,17 @@ export function detectDevice(): string {
 
 /**
  * Global variables expected by legacy code and provider scripts.
- * These are initialized in index.ts before the bundle loads.
+ * Initialize these during bundle evaluation, before HTML loads the device
+ * adapter and calls startPlayer(). detectDevice() always returns a nonempty route.
  */
 
-export let host = window.location.origin || "http://localhost:8080";
-export let __cv = "local";
-export let __av = "local";
-export let __iid = "";
+// Early HTML boot validates the package marker and native API shape once.
+// Consume its file base without changing HTTP or embedded web-root origins.
+export let host =
+    (window.location.protocol === "file:" && (window as any).__ottPkgBase) ||
+    window.location.origin ||
+    "http://localhost:8080";
+export let __cv = (window as any).__cv || "local";
+export let __av = (window as any).__av || "local";
 export let dnt = false;
 export let ott_device: string = detectDevice();

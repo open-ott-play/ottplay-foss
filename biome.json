@@ -138,7 +138,6 @@
       "body_onUnloadHidden",
       "onPlayerStart",
       "selectLang",
-      "loadProvCallback",
       "startPlayer",
       "optionsArr",
       "indexOfAction",
@@ -162,18 +161,26 @@
     "ignoreUnknown": true,
     "includes": [
       "src/**",
-      "stb/**",
+      "devices/**",
       "biome.json",
       "package.json",
       "tsconfig.json",
       "!index.html",
       "!dist/**",
       "!fonts/**",
+      "!js/**",
+      "!tests/fixtures/**",
       "!node_modules/**",
       "!ios/**",
       "!android/**",
       "!src-tauri/**",
-      "!vendor/glib-0.18.5/.cargo_vcs_info.json"
+      "!vendor/glib-0.18.5/.cargo_vcs_info.json",
+      "!vendor/tao-0.35.3/**",
+      "!vendor/librqbit-9.1.0/**",
+      "!vendor/wry-0.55.1/**",
+      "!vendor/tauri-plugin-updater-2.12.0/**",
+      "!vendor/ottplay-core.js",
+      "!vendor/hosted-epg/**"
     ]
   },
   "formatter": {
@@ -230,6 +237,41 @@
       "source": {
         "organizeImports": "on"
       }
+    }
+  },
+  "overrides": [
+    {
+      "includes": [
+        ".github/workflows/quality-gate.yml",
+        ".github/workflows/release-pipeline.yml",
+        ".github/workflows/release-quality-gate.yml"
+      ],
+      "formatter": {
+        "enabled": false
+      }
+    },
+    {
+      "includes": [
+        "docs/evidence/client-interface-colors-size-20261106/DATA-COMPARISON.json",
+        "docs/evidence/client-interface-colors-size-20261106/DATA-VERIFY.json",
+        "docs/evidence/client-interface-colors-size-20261106/manifest.json",
+        "docs/evidence/client-interface-colors-size-20261106/receipt.json",
+        "docs/evidence/interface-font-csp-budget-20261106/baseline-report.json"
+      ],
+      "formatter": {
+        "enabled": false
+      }
+    },
+    {
+      "includes": ["contracts/ottplay-wire-v1.json"],
+      "formatter": {
+        "enabled": false
+      }
+    }
+  ],
+  "yaml": {
+    "formatter": {
+      "indentWidth": 2
     }
   }
 }

@@ -1,24 +1,27 @@
+import { openGlobalFavorites } from "../commands/global-favorites";
+import { createSettingsEditor } from "../settings/editor";
 import {
+    formatClockTime,
+    formatPlaybackTime,
     hasTmdbService,
     metadataCssUrl,
     metadataHtml,
     metadataText,
+    virtualTimeshiftProg,
 } from "../utils/helpers";
 /**
  * Channel management — data structures, navigation, favorites, parental control.
  */
 
+import { stbIsPlaying } from "../core/index";
 import {
-    clearPlayTimeInterval,
-    videoPip as pipVideoElement,
-    playerMode,
-    stbIsPlaying,
-    stbPause,
-    video as videoElement,
-} from "../core/index";
-import { translate as _ } from "../localization";
+    translate as _,
+    formatLocaleDateTime,
+    formatLocaleNumber,
+} from "../localization";
+import { preferredTrackIndex } from "../localization/media";
 import { settings } from "../settings/index";
-import { providerSetItem, storage } from "../storage/index";
+import { providerSetItem } from "../storage/index";
 import { getThumbnail, time2time } from "../utils/helpers";
 import {
     activeFavoritesList,
@@ -27,22 +30,17 @@ import {
     deleteFavoritesList,
     type FavoritesListsBlob,
     favoritesArray,
+    favoritesListLabel,
     favoritesLists,
     getActiveFavoritesListName,
     listFavoritesLists,
     loadFavoritesLists,
     renameFavoritesList,
+    saveFavoritesLists,
     setActiveFavoritesList,
+    shuffleFavoritesList,
     syncFavoritesArrayFromActive,
 } from "./favorites-lists";
-import {
-    getFilteredChannelList,
-    getFilteredHistory,
-    historySearchText,
-    searchHistoryChannel,
-    searchText,
-    setSearchText,
-} from "./search";
 
 export type { FavoritesListsBlob };
 export {
@@ -51,13 +49,8 @@ export {
     favoritesArray,
     favoritesLists,
     getActiveFavoritesListName,
-    getFilteredChannelList,
-    getFilteredHistory,
-    historySearchText,
     listFavoritesLists,
     renameFavoritesList,
-    searchHistoryChannel,
-    searchText,
     setActiveFavoritesList,
 };
 
@@ -71,6 +64,7 @@ export interface Channel {
     description?: string | (() => string);
     epg?: string | number;
     epg_external?: boolean;
+    epg_manual?: boolean;
     epg_src?: string;
     epg_url?: string | number;
     icon?: string;
@@ -120,6 +114,7 @@ interface PortChannelIdMigration {
 /** Observe only hashes computed while this provider's channel list is loading. */
 export function beginPortChannelIdMigration(): PortChannelIdMigration {
     var w = window as any;
+    delete w.__ottLegacyChannelAliases;
     var state: PortChannelIdMigration = {
         get: w.providerGetItem,
         ids: {},
@@ -140,6 +135,7 @@ export function beginPortChannelIdMigration(): PortChannelIdMigration {
 /** Stop observing a departed provider, leaving its persisted data untouched. */
 export function cancelPortChannelIdMigration(): void {
     delete (window as any).__ottRecordPortHash;
+    delete (window as any).__ottLegacyChannelAliases;
 }
 
 /** Incremental migration: unknown IDs, existing channel IDs and ambiguous mappings stay intact. */
@@ -156,6 +152,28 @@ export function finishPortChannelIdMigration(
         typeof state.set !== "function"
     )
         return;
+    // Versioned importers consume original records and the observed hash chain.
+    // Keep this metadata readable only while the collecting source still owns it.
+    var aliases: Record<string, number | null> = Object.create(null);
+    Object.keys(state.ids).forEach(function (key) {
+        aliases[key] = state.ids[key];
+    });
+    var identity = function () {
+        return w.__ottSourceIdentity
+            ? w.__ottSourceIdentity.current(w)
+            : String(w.p_pref || "");
+    };
+    var aliasSource = identity();
+    Object.defineProperty(w, "__ottLegacyChannelAliases", {
+        configurable: true,
+        get: function () {
+            return w.providerGetItem === state.get &&
+                w.providerSetItem === state.set &&
+                aliasSource === identity()
+                ? aliases
+                : undefined;
+        },
+    });
     function owns(object: object, key: string): boolean {
         return Object.prototype.hasOwnProperty.call(object, key);
     }
@@ -163,10 +181,16 @@ export function finishPortChannelIdMigration(
         if (typeof id !== "number" && typeof id !== "string") return id;
         var key = String(id);
         if (!/^\d+$/.test(key) || owns(channels, key)) return id;
-        var target = state.ids[key];
-        if (typeof target !== "number" || !owns(channels, String(target)))
-            return id;
-        return typeof id === "string" ? String(target) : target;
+        var seen: Record<string, boolean> = {};
+        while (!seen[key]) {
+            seen[key] = true;
+            var target = state.ids[key];
+            if (typeof target !== "number") return id;
+            if (owns(channels, String(target)))
+                return typeof id === "string" ? String(target) : target;
+            key = String(target);
+        }
+        return id;
     }
     function migrateArray(value: unknown): void {
         if (Array.isArray(value))
@@ -181,12 +205,11 @@ export function finishPortChannelIdMigration(
         }
     }
     var keys = [
-        "favoritesArray",
-        "favoritesLists",
         "cats",
         "parentalArray",
         "prevArr",
         "continueWatch",
+        "playbackJournal",
         "epgTimers",
         "aAspects",
         "aZooms",
@@ -199,8 +222,7 @@ export function finishPortChannelIdMigration(
             if (!raw) return;
             var value = JSON.parse(raw);
             var before = JSON.stringify(value);
-            if (key === "favoritesArray" || key === "parentalArray")
-                migrateArray(value);
+            if (key === "parentalArray") migrateArray(value);
             else if (key === "prevArr" || key === "epgTimers") {
                 if (Array.isArray(value))
                     value.forEach(function (entry) {
@@ -208,8 +230,23 @@ export function finishPortChannelIdMigration(
                     });
             } else if (key === "continueWatch")
                 migrateField(value, "channelId");
-            else if (key === "cats" || key === "favoritesLists") {
-                var lists = key === "cats" ? value : value && value.lists;
+            else if (key === "playbackJournal") {
+                if (
+                    value &&
+                    value.version === 2 &&
+                    w.__ottClassicPlayback &&
+                    w.__ottClassicPlayback.canMigrateJournal()
+                ) {
+                    if (value.bookmark && value.bookmark.kind !== "vod")
+                        migrateField(value.bookmark, "channelId");
+                    if (Array.isArray(value.history))
+                        value.history.forEach(function (entry: any) {
+                            if (entry && entry.kind !== "vod")
+                                migrateField(entry, "channelId");
+                        });
+                }
+            } else if (key === "cats") {
+                var lists = value;
                 if (lists && typeof lists === "object" && !Array.isArray(lists))
                     Object.keys(lists).forEach(function (name) {
                         migrateArray(lists[name]);
@@ -266,20 +303,6 @@ export interface MediaPortalTarget {
 /** Public provider ABI: URL, local history/favorites, or a VPortal request. */
 export type MediaTarget = string | -1 | -2 | MediaPortalTarget;
 
-/** Legacy callbacks remain callable with no arguments; built-ins can reject stale work earlier. */
-interface MediaListCompletion {
-    isCurrent?: () => boolean;
-    (): void;
-}
-
-interface MediaLoadState {
-    name: string;
-    pending: boolean;
-    provider: unknown;
-    records: MediaHistoryEntry[];
-    urls: MediaTarget[] | null;
-}
-
 export interface MediaHistoryEntry {
     adult?: number | string;
     ch_id?: number;
@@ -291,10 +314,12 @@ export interface MediaHistoryEntry {
     name?: string;
     playlist_name?: string;
     playlist_url?: MediaTarget;
+    request?: Record<string, unknown>;
     search_on?: boolean | number | string;
     stream_url?: string | (() => string);
     submenu?: MediaHistoryEntry[];
     title?: string;
+    vportalSource?: string;
 }
 
 /* ---------------------------------------------------------------------------
@@ -332,102 +357,85 @@ export let strFF = '<span class="fontello">&#xe802;</span>';
 export let strPREV = '<span class="fontello">&#xe806;</span>';
 export let strNEXT = '<span class="fontello">&#xe805;</span>';
 
-/** List of module state keys that should be persisted via the provider storage API. */
-export const persistedKeys: string[] = [
-    "catsArray",
-    "cats",
-    "favoritesArray",
-    "favoritesLists",
-    "parentalArray",
-    "catIndex",
-    "primaryIndex",
-    "prevArr",
-    "epgTimers",
-    "aAspects",
-    "aZooms",
-    "aAudios",
-    "aSubs",
-    "sSortAbc",
-    "sPlayers",
-    "medHistory",
-    "medFavorites",
-    "continueWatch",
-];
-
-/* ---- All exported settings variables (mapped from stored preferences) ---- */
-export let sNoSmall = 0,
-    sStopPlay = 0,
-    sPipSize = 0,
-    sPipPos = 0,
-    sPageSize = 25;
-export let sFontShift = 4,
-    sFont = 1,
-    sArrowFun = 0,
-    sRewFun = 0,
-    sPNFun = 0;
-export let sRfun = 10,
-    sGfun = 0,
-    sYfun = 1,
-    sBfun = 9;
-export let sALfun = 0,
-    sARfun = 0,
-    sAUfun = 0,
-    sADfun = 0;
-export let sRWfun = 0,
-    sFFfun = 0,
-    sPREVfun = 0,
-    sNEXTfun = 0;
-export let sEfun = 0,
-    sOkfun = 0;
-export let s13dur = 0,
-    s46dur = 0,
-    s79dur = 0;
-export let sNoColorKeys = 0,
-    sNoNumbersKeys = 0;
-export let sTimezone = 0,
-    sSleepTimeout = 0,
-    sVolumeStep = 5;
-export let sInfoTimeout = 5,
-    sInfoSlide = 1,
-    sInfoSwitch = 1,
-    sInfoChange = 1,
-    sInfoRew = 1;
-export let sThumbnail = 1,
-    sOsdOpacity = 7,
-    sListPos = 0;
-export let sSHLcolSel = "240,25",
-    eSHLcolSel = "",
-    sSHLcolor = "50,85",
-    eSHLcolor = "",
-    sSHLcolorB = "255,0",
-    eSHLcolorB = "";
-export let sEditor = 0,
-    sShowNum = 1,
-    sShowPikon = 1,
-    sShowName = 1,
-    sShowProgress = 1;
-export let sShowArchive = 1,
-    sShowScroll = 1,
-    sShowDescr = 1,
-    sShowProgram = 1,
-    sPreview = 0;
-export let sNextCount = 0,
-    sNextCountL = 1,
-    sFavorites = 0,
-    sPermanentTime = 0,
-    s10resum = 1;
-export let sPrevCount = 2,
-    sMedCount = 2;
-export let sPSchannels = 1,
-    sPSoptions = 0,
-    sPSprovs = 0,
-    sHDMIsupport = 0,
-    sAutorun = 0;
-export let sPlayers = 0,
-    sBufSize = 0,
-    sGrapI = 0;
-export let parentPIN = "1234",
-    sHideMenus: string[] = [];
+/* Compatibility names are accessor views owned by SettingsStore. */
+declare var sNoSmall: number;
+declare var sStopPlay: number;
+declare var sPipSize: number;
+declare var sPipPos: number;
+declare var sPageSize: number;
+declare var sFontShift: number;
+declare var sFont: number;
+declare var sArrowFun: number;
+declare var sRewFun: number;
+declare var sPNFun: number;
+declare var sRfun: number;
+declare var sGfun: number;
+declare var sYfun: number;
+declare var sBfun: number;
+declare var sALfun: number;
+declare var sARfun: number;
+declare var sAUfun: number;
+declare var sADfun: number;
+declare var sRWfun: number;
+declare var sFFfun: number;
+declare var sPREVfun: number;
+declare var sNEXTfun: number;
+declare var sEfun: number;
+declare var sOkfun: number;
+declare var s13dur: number;
+declare var s46dur: number;
+declare var s79dur: number;
+declare var sNoColorKeys: number;
+declare var sNoNumbersKeys: number;
+declare var sTimezone: number;
+declare var sSleepTimeout: number;
+declare var sEpgRemindMinutes: number;
+declare var sVolumeStep: number;
+declare var sInfoTimeout: number;
+declare var sInfoSlide: number;
+declare var sInfoSwitch: number;
+declare var sInfoChange: number;
+declare var sInfoRew: number;
+declare var sThumbnail: number;
+declare var sOsdOpacity: number;
+declare var sListPos: number;
+declare var sEditor: number;
+declare var sShowNum: number;
+declare var sShowPikon: number;
+declare var sShowName: number;
+declare var sShowProgress: number;
+declare var sShowArchive: number;
+declare var sShowScroll: number;
+declare var sShowDescr: number;
+declare var sShowProgram: number;
+declare var sPreview: number;
+declare var sNextCountL: number;
+declare var sFavorites: number;
+declare var sPermanentTime: number;
+declare var s10resum: number;
+declare var sPrevCount: number;
+declare var sMedCount: number;
+declare var sPSchannels: number;
+declare var sPSoptions: number;
+declare var sPSprovs: number;
+declare var sHDMIsupport: number;
+declare var sAutorun: number;
+declare var sPlayers: number;
+declare var sBufSize: number;
+declare var sGrapI: number;
+declare var parentPIN: string;
+declare var sHideMenus: string[];
+declare var sSHLcolSel: string;
+declare var sSHLcolor: string;
+declare var sSHLcolorB: string;
+declare var commandServerAddress: string;
+declare var commandServerToken: string;
+declare var sLocalCmdUrl: string;
+declare var sLocalHttpEnabled: number;
+declare var sLocalHttpDeviceCode: string;
+declare var sSwopBaseUrl: string;
+declare var sDeviceUuid: string;
+declare var commandServerEnabled: number;
 
 /* ---- Per-channel aspect/audio/subtitle/zoom records ---- */
 export let aAspects: Record<string, number> = {};
@@ -454,154 +462,23 @@ export let playType = 0,
     playTime = 0;
 export let _prog100: any = null,
     _tmedia: any = null;
-export let epgCash = 0;
-export let epgCashObj: Record<number, EPGEntry[]> = {};
-export let epgCashArr: number[] = [];
-const EPG_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
-let epgCacheFetchedAt: Record<number, number> = {};
-let epgCacheGeneration = 0;
-type EpgCallback = (chId: number, programs: EPGEntry[] | null) => void;
-let epgPending: Record<
-    number,
-    {
-        generation: number;
-        channel: Channel | undefined;
-        callbacks: EpgCallback[];
-    }
-> = {};
+export let epgCacheCapacity = 0;
 
 /** Clear full schedules and reject responses from the previous provider/refresh. */
 export function invalidateEpgCache(refetchPending = false): void {
-    var waiting = epgPending;
     var w = window as any;
-    var refreshView =
-        refetchPending &&
-        w.isListVisible &&
-        (w.listKeyHandlerFn === epgKeyHandler ||
-            w.listKeyHandler === epgKeyHandler);
-    epgCacheGeneration++;
-    epgPending = {};
-    epgCacheFetchedAt = {};
-    for (var key in epg) delete epg[key];
-    for (var key in epgCashObj) delete epgCashObj[key];
-    epgCashArr.length = 0;
-    arrayGetCurProg.length = 0;
-    // Backend warm-up invalidates schedules, not the menu's selected channel.
-    // Its in-flight callback renders rows but does not reassign epg_ch_id.
-    if (!refetchPending) epg_ch_id = null;
+    w.__ottClassicGuide.invalidate(refetchPending);
     curEpgData = null;
-    for (var key in channels) {
-        var ch = channels[key];
-        if (!ch) continue;
-        ch.time_request = 0;
-        ch.time_to = 0;
-        ch.nextpr = null;
-    }
-    // Backend warm-up can race an EPG menu request. Keep its consumer alive
-    // by issuing a fresh request; provider reloads deliberately drop consumers.
-    if (refetchPending) {
-        for (var key in waiting) {
-            var request = waiting[key];
-            if (request.channel !== channels[key]) continue;
-            request.callbacks.forEach(function (notify) {
-                getEPGchanelCached(Number(key), notify);
-            });
-        }
-        // A completed visible menu has no pending consumer to reissue.
-        // Reopen its current view so fresh rows and archive/timer actions agree.
-        if (refreshView) {
-            var channelIndex = w.listChannel & 65535;
-            if (epglisted === 0)
-                recordsList(w.listCatIndex, channelIndex, w.epgreturn);
-            else if (epglisted === 2)
-                epgListAlpha(w.listCatIndex, channelIndex, w.epgreturn);
-            else epgList(w.listCatIndex, channelIndex, w.epgreturn);
-        }
-    }
+    if (!refetchPending) epg_ch_id = null;
+    else if (w.__ottClassicGuideScreen) w.__ottClassicGuideScreen.refresh();
 }
 
-function epgCacheLimit(): number {
-    var configured =
-        typeof window !== "undefined" &&
-        typeof (window as any).epgCash !== "undefined"
-            ? Number((window as any).epgCash)
-            : epgCash;
-    return Number.isFinite(configured) && configured > 0
-        ? Math.floor(configured)
-        : 0;
-}
-
-function readEpgCache(channelId: number): EPGEntry[] | null {
-    if (!epgCacheLimit()) return null;
-    var data = epg[channelId];
-    var fetchedAt = epgCacheFetchedAt[channelId];
-    if (!data || !data.length || fetchedAt === undefined) return null;
-    if (
-        Date.now() - fetchedAt >= EPG_CACHE_TTL_MS ||
-        !data.some(function (entry) {
-            return entry.time_to >= Date.now() / 1000;
-        })
-    ) {
-        delete epg[channelId];
-        delete epgCashObj[channelId];
-        delete epgCacheFetchedAt[channelId];
-        var staleIndex = epgCashArr.indexOf(channelId);
-        if (staleIndex !== -1) epgCashArr.splice(staleIndex, 1);
-        return null;
-    }
-    var index = epgCashArr.indexOf(channelId);
-    if (index !== -1) epgCashArr.splice(index, 1);
-    epgCashArr.unshift(channelId);
-    return data;
-}
-
-/** Only complete provider/native responses belong in the full-schedule cache. */
-function cacheFetchedEpg(channelId: number, data: EPGEntry[] | null): void {
-    var limit = epgCacheLimit();
-    if (!limit || !data || !data.length) return;
-    epg[channelId] = data;
-    epgCashObj[channelId] = data;
-    epgCacheFetchedAt[channelId] = Date.now();
-    var index = epgCashArr.indexOf(channelId);
-    if (index !== -1) epgCashArr.splice(index, 1);
-    epgCashArr.unshift(channelId);
-    epgCashArr.splice(limit).forEach(function (id) {
-        delete epg[id];
-        delete epgCashObj[id];
-        delete epgCacheFetchedAt[id];
-    });
-}
-export let arrayGetCurProg: Array<{
-    ch_id: number;
-    callback: (chId: number) => void;
-}> = [];
-export let epglisted = 0,
+export let epgListMode = 0,
     epgreturn = false,
     listChannel = 0,
     listEpgArray: EPGEntry[] = [],
     epg_ch_id: any = null;
 
-/**
- * Process the EPG request queue. Pops the next entry and fetches EPG data
- * via getEPGchanelCurCached, then recurses until the queue is empty.
- * Matches old stbPlayer.js doGetCurProg() behavior.
- */
-export function doGetCurProg(): void {
-    if (arrayGetCurProg.length === 0) return;
-    var entry = arrayGetCurProg.shift();
-    var chId = entry!.ch_id;
-    // Always use getEPGchanelCached (same path as EPG menu). With epgCash=0,
-    // gold wires getEPGchanelCurCached → getEPGchanel; Mode B must share the
-    // Cached path so list/podval see programmes already loaded for the browser.
-    // (The sync helper getEPGchanelCurCached(id) ignores callbacks — never use it.)
-    getEPGchanelCached(chId, function (id: any, epgData: EPGEntry[] | null) {
-        // Legacy: setCurProg(e, t, r.callback) — callback receives channel id.
-        setCurProg(id, epgData, entry!.callback);
-        // Defer next queue item so a sync getEPGchanel(null) cannot nest forever
-        // before setCurProg has a chance to set time_request.
-        setTimeout(doGetCurProg, 0);
-    });
-}
 export let curEpgData: EPGEntry[] | null = null;
 export let epgArray: EPGEntry[] = [],
     curProg = -1;
@@ -612,7 +489,7 @@ export let mediaNames: string[] = [],
 export let mediaRecords: MediaHistoryEntry[] = [];
 export let mediaRecordsPar: MediaHistoryEntry[] | null = null;
 export let mediaName = "";
-/* searchText + historySearchText: src/channels/search.ts (Phase D filter leaf). */
+
 export let searchInput = "",
     searchTimeout: any = null;
 export let archivePos = 0,
@@ -620,143 +497,70 @@ export let archivePos = 0,
     archiveEnd = 0;
 export let fileArchive = false;
 
-/* ---- Timeshift / catchup state (restored from stbPlayer.js) ---- */
-var _shiftTimer: any = null;
-var _shiftSec = 0;
-
-/**
- * Switch the current category and channel selection.
- * Updates the "previous channel" history (`prevArr`) unless the switch is
- * from a media-item playback (playType === -1e11).
- *
- * @param categoryIndex - Index into `catsArray` for the new category.
- * @param channelIndex  - Index into the category's channel list (`curList`).
- * @param isArchive     - If true, the new selection is an archive (time-shifted) playback.
- *
- * Side effects:
- * - Mutates `prevArr` (push old position, trim to configured max count).
- * - Updates `catIndex`, `curList`, `primaryIndex`.
- * - Syncs values to `window` globals for legacy code compatibility.
- * - When playType is -1e11 (media mode), saves current media position to provider history.
- */
+/** Classic view entrypoint; state/history decisions belong to the playback model. */
 export function setCurrent(
     categoryIndex: number,
     channelIndex: number,
     isArchive?: boolean
 ): void {
-    var wasArchive = playType > 0;
-    if (
-        categoryIndex !== catIndex ||
-        channelIndex !== primaryIndex ||
-        Boolean(isArchive) !== wasArchive ||
-        channelIndex === -1 ||
-        playType === -1e11
-    ) {
-        if (playType === -1e11) {
-            if (medHistory.length) {
-                medHistory[0].current = Math.max(
-                    0,
-                    Math.floor((window as any).stbGetPosTime()) || 0
-                );
-                if (sFavorites !== -1)
-                    providerSetItem("medHistory", JSON.stringify(medHistory));
-            }
-        } else {
-            try {
-                var oldCatId = cats[catsArray[catIndex]]?.[primaryIndex];
-                var newCatId = cats[catsArray[categoryIndex]]?.[channelIndex];
-                prevArr = prevArr.filter(function (prev: PreviousChannel) {
-                    var hasTime = prev.t !== undefined;
-                    return (
-                        (prev.ci !== oldCatId || hasTime !== wasArchive) &&
-                        (prev.ci !== newCatId || hasTime !== isArchive)
-                    );
-                });
-                prevArr.unshift({
-                    c: catIndex,
-                    ci: oldCatId,
-                    e: _prog100?.name,
-                    i: primaryIndex,
-                });
-                if (wasArchive && prevArr[0])
-                    prevArr[0].t = playType + playTime;
-                var prevCount = [1, 5, 10, 15, 20][settings.prevCount] || 10;
-                prevArr.splice(prevCount);
-            } catch (e) {
-                console.error(e);
-            }
-        }
-        if (channelIndex === -1) return;
-    }
-    catIndex = categoryIndex;
-    curList = cats[catsArray[catIndex]] || [];
-    primaryIndex = channelIndex;
-    // Sync to globals for backward compat with old-style code
-    window.catIndex = categoryIndex;
-    window.curList = curList;
-    window.primaryIndex = channelIndex;
-    // Persist current channel position (original stbPlayer.js saves at this point)
-    providerSetItem("primaryIndex", String(primaryIndex));
-    providerSetItem("catIndex", String(catIndex));
-    // Also save prevArr if it was updated
-    if (prevArr.length) providerSetItem("prevArr", JSON.stringify(prevArr));
-    // Continue-watching bookmark: single last-session record, mode-tagged.
-    // Live = catIndex/primaryIndex only. Archive/vod also captures playType (unix
-    // start sentinel) + playTime (offset seconds if used). Channel id is
-    // resolved from the live curList so the bookmark survives primaryIndex churn.
-    try {
-        var mode: string =
-            playType > 0 ? "archive" : playType < 0 ? "vod" : "live";
-        var cw: any = {
-            catIndex: catIndex,
-            channelId: (curList && curList[primaryIndex]) || undefined,
-            channelIndex: primaryIndex,
-            mode: mode,
-            updatedAt: Date.now(),
-            v: 1,
-        };
-        if (mode === "archive" || mode === "vod") {
-            cw.playType = playType;
-            cw.playTime = playTime;
-        }
-        providerSetItem("continueWatch", JSON.stringify(cw));
-    } catch (_e) {
-        // best-effort: never let bookmark persistence break channel switch
-    }
+    (window as any).__ottClassicPlayback.select(
+        categoryIndex,
+        channelIndex,
+        isArchive
+    );
 }
 
 /**
  * Restore continue-watching bookmark on startup.
  *
- * Reads the `continueWatch` provider key. If the saved mode is archive or
- * vod for a channel still present in the current playlist and the bookmark
- * is younger than 7 days, shows a `confirmBox` "Resume from archive?" dialog.
- * On Yes: plays archive at the saved position (reusing `window.playArchive`).
- * On No: returns false so the caller falls back to normal live playback.
+ * Reads the scoped playback journal. The same selected local file resumes
+ * directly. When enabled in settings, TV archive bookmarks younger than seven
+ * days resume at the saved position without confirmation.
  *
- * Returns true if a resume was offered (archive/vod dialog shown), false
- * otherwise (no bookmark / stale / channel missing / live mode) — the caller
+ * Returns true if local or archive resume started (including a required PIN), false
+ * otherwise (resume disabled / no bookmark / stale archive / channel missing / live TV) — the caller
  * should then run the normal `playChannel` path.
  *
  * Must be called after the playlist is populated.
  */
 export function restoreContinueWatch(): boolean {
     try {
-        var cw: any = window.providerGetJson("continueWatch", null);
+        var cw: any = (window as any).__ottClassicPlayback.bookmark();
         if (!cw || !cw.v || !cw.mode || cw.channelId == null) return false;
         var ageMs = Date.now() - (cw.updatedAt || 0);
-        if (ageMs > 7 * 24 * 60 * 60 * 1000) return false; // stale: > 7 days
-        // 1) Resume dialog = archive only (positive playType sentinel required).
+        if (ageMs < -300000) return false;
+        var host = window as any;
+        if (
+            host.__ottActiveProviderDriver?.id === "offline" &&
+            (cw.mode === "live" || cw.mode === "vod") &&
+            String(cw.channelId) === String(curList[primaryIndex]) &&
+            typeof cw.playTime === "number" &&
+            isFinite(cw.playTime) &&
+            cw.playTime > 0
+        ) {
+            // Local files retain channel history, but resume their media clock.
+            // Never use a prior cursor to replace a profile's selected file.
+            return (
+                window.playChannel(catIndex, primaryIndex, false, undefined, {
+                    channelId: String(cw.channelId),
+                    position: cw.playTime,
+                    sourceId: host.__ottClassicPlayback.sourceId(),
+                }) !== false
+            );
+        }
+        if (ageMs > 7 * 24 * 60 * 60 * 1000) return false;
+        // Archive startup is opt-in and requires the positive playType sentinel.
         // VOD / live → return false so caller does live playback.
         if (
             !(
+                settings.resumeArchiveAfterRestart === 1 &&
                 cw.mode === "archive" &&
                 typeof cw.playType === "number" &&
                 cw.playType > 0
             )
         )
             return false;
-        // 3) Category-aware channel lookup — track which list won so Yes callback can use it directly.
+        // Track the bookmarked category so archive resume uses the same list.
         var resumeCatIndex: number = -1;
         var resumeIdx: number = -1;
         if (
@@ -781,7 +585,7 @@ export function restoreContinueWatch(): boolean {
         }
         if (resumeIdx === -1) return false; // channel no longer present
         // A PIN adds another asynchronous step. Keep it tied to the playlist
-        // and provider that offered the bookmark, even when IDs are reused.
+        // and provider that supplied the bookmark, even when IDs are reused.
         var source = {
             categories: catsArray,
             cats: cats,
@@ -808,8 +612,13 @@ export function restoreContinueWatch(): boolean {
                 source.list.indexOf(cw.channelId) !== -1
             );
         };
+        var playback = (window as any).__ottClassicPlayback;
+        var generation = playback.snapshot().generation;
+        var canRestore = function (): boolean {
+            return isCurrent() && playback.snapshot().generation === generation;
+        };
         var playLiveFallback = function (): boolean {
-            if (!isCurrent()) return false;
+            if (!canRestore()) return false;
             try {
                 window.playChannel(
                     resumeCatIndex,
@@ -829,7 +638,7 @@ export function restoreContinueWatch(): boolean {
             }
         };
         var playSavedArchive = function (): void {
-            if (!isCurrent()) return;
+            if (!canRestore()) return;
             if (ifParentalAccessChId(cw.channelId, playSavedArchive)) return;
             // Avoid setCurrent: it would overwrite the archive bookmark with live mode.
             catIndex = resumeCatIndex;
@@ -841,35 +650,25 @@ export function restoreContinueWatch(): boolean {
             if (typeof window.playArchive === "function") {
                 window.playArchive(cw.playType);
                 if (typeof cw.playTime === "number") {
-                    setTimeout(function () {
-                        if (
-                            isCurrent() &&
-                            curList === source.list &&
-                            curList[primaryIndex] === cw.channelId &&
-                            window.playType === Math.floor(cw.playType)
-                        )
-                            window.stbSetPosTime(cw.playTime);
-                    }, 500);
+                    setTimeout(
+                        (window as any).__ottClassicPlayback.guard(function () {
+                            if (
+                                isCurrent() &&
+                                curList === source.list &&
+                                curList[primaryIndex] === cw.channelId &&
+                                window.playType === Math.floor(cw.playType)
+                            )
+                                window.stbSetPosTime(cw.playTime);
+                        }),
+                        500
+                    );
                 }
             } else {
                 playLiveFallback();
             }
         };
 
-        if (typeof window.confirmBox === "function") {
-            window.confirmBox(
-                _("Resume from archive?") +
-                    "<br><br>" +
-                    _("Bookmark age: %1 days", Math.floor(ageMs / 86400000)),
-                playSavedArchive,
-                function () {
-                    playLiveFallback();
-                }
-            );
-        } else {
-            // No confirmBox available — skip archive, let caller play live.
-            return false;
-        }
+        playSavedArchive();
         return true;
     } catch (_e) {
         // never block startup on bookmark restore
@@ -883,8 +682,13 @@ export function restoreContinueWatch(): boolean {
  * Side effects: Calls `window.playChannel` which triggers playback switch.
  */
 export function nextChannel(): void {
-    var nextIndex = primaryIndex + 1;
-    if (nextIndex >= curList.length) nextIndex = 0;
+    if ((window as any).__ottGlobalFavorites?.navigation?.move(1)) return;
+    var nextIndex = (window as any).OttPlayCore.playbackChannelIndex(
+        primaryIndex,
+        curList.length,
+        1,
+        "classic"
+    );
     if (typeof window.playChannel === "function")
         window.playChannel(catIndex, nextIndex);
 }
@@ -895,8 +699,13 @@ export function nextChannel(): void {
  * Side effects: Calls `window.playChannel` which triggers playback switch.
  */
 export function prevChannel(): void {
-    var prevIndex = primaryIndex - 1;
-    if (prevIndex < 0) prevIndex = curList.length - 1;
+    if ((window as any).__ottGlobalFavorites?.navigation?.move(-1)) return;
+    var prevIndex = (window as any).OttPlayCore.playbackChannelIndex(
+        primaryIndex,
+        curList.length,
+        -1,
+        "classic"
+    );
     if (typeof window.playChannel === "function")
         window.playChannel(catIndex, prevIndex);
 }
@@ -937,7 +746,7 @@ export function getChannelUrl(channelOrId: Channel | number): string {
  */
 export function addToFavorites(channelId: number): void {
     var lst = activeFavoritesList();
-    if (lst.indexOf(channelId) === -1) lst.push(channelId);
+    (window as any).OttPlayCore.editFavoriteSelection(lst, channelId, "add");
     syncFavoritesArrayFromActive();
 }
 
@@ -948,8 +757,7 @@ export function addToFavorites(channelId: number): void {
  */
 export function removeFromFavorites(channelId: number): void {
     var lst = activeFavoritesList();
-    var idx = lst.indexOf(channelId);
-    if (idx !== -1) lst.splice(idx, 1);
+    (window as any).OttPlayCore.editFavoriteSelection(lst, channelId, "remove");
     syncFavoritesArrayFromActive();
 }
 
@@ -1004,7 +812,9 @@ export function popFavLists(): void {
         saveChannelsCats();
         refreshFavoritesViewIfActive();
         w.showShift(
-            (w._ ? w._("Active list") : "Active list") + ": " + listName
+            (w._ ? w._("Active list") : "Active list") +
+                ": " +
+                favoritesListLabel(listName)
         );
     }
 
@@ -1052,13 +862,13 @@ export function popFavLists(): void {
                         w.editCaption =
                             (w._ ? w._("Rename to") : "Rename to") +
                             ": " +
-                            listName;
-                        w.editvar = listName;
+                            favoritesListLabel(listName);
+                        w.editvar = favoritesListLabel(listName);
                         w.setEdit = function () {
                             var newName = (w.editvar || "").trim();
                             if (
                                 newName &&
-                                newName !== listName &&
+                                newName !== favoritesListLabel(listName) &&
                                 renameFavoritesList(listName, newName)
                             ) {
                                 switchTo(newName);
@@ -1076,7 +886,7 @@ export function popFavLists(): void {
                         w.confirmBox(
                             (w._ ? w._("Delete list") : "Delete list") +
                                 ": " +
-                                listName +
+                                favoritesListLabel(listName) +
                                 "?",
                             function () {
                                 deleteFavoritesList(listName);
@@ -1101,10 +911,14 @@ export function popFavLists(): void {
             cap.textContent =
                 (w._ ? w._("Favorite lists") : "Favorite lists") +
                 ": " +
-                listName;
-        var pod = document.getElementById("listPodval");
-        if (pod && typeof w.btnDiv === "function") {
-            pod.innerHTML = w.btnDiv(keys.RETURN, w.strRETURN, "Close");
+                favoritesListLabel(listName);
+        var footerElement = document.getElementById("listPodval");
+        if (footerElement && typeof w.renderButtonHint === "function") {
+            footerElement.innerHTML = w.renderButtonHint(
+                keys.RETURN,
+                w.strRETURN,
+                "Close"
+            );
         }
         try {
             if (typeof $ !== "undefined") $("#listPopUp").hide();
@@ -1118,9 +932,9 @@ export function popFavLists(): void {
         var rows = names.map(function (n: string) {
             return n === activeName
                 ? "\u2713 " +
-                      n +
+                      favoritesListLabel(n) +
                       (w._ ? " (" + w._("current") + ")" : " (current)")
-                : n;
+                : favoritesListLabel(n);
         });
         rows.push(w._ ? w._("Add new list") : "Add new list");
 
@@ -1154,9 +968,13 @@ export function popFavLists(): void {
             cap.innerHTML = w._
                 ? w._("Add / rename / delete\u2026")
                 : "Add / rename / delete\u2026";
-        var pod = document.getElementById("listPodval");
-        if (pod && typeof w.btnDiv === "function") {
-            pod.innerHTML = w.btnDiv(keys.RETURN, w.strRETURN, "Close");
+        var footerElement = document.getElementById("listPodval");
+        if (footerElement && typeof w.renderButtonHint === "function") {
+            footerElement.innerHTML = w.renderButtonHint(
+                keys.RETURN,
+                w.strRETURN,
+                "Close"
+            );
         }
         try {
             if (typeof $ !== "undefined") $("#listPopUp").hide();
@@ -1168,7 +986,7 @@ export function popFavLists(): void {
         var names = listFavoritesLists();
         var activeName = getActiveFavoritesListName();
         var rows = names.map(function (n: string) {
-            return n === activeName ? "\u2713 " + n : n;
+            return (n === activeName ? "\u2713 " : "") + favoritesListLabel(n);
         });
         rows.push(
             w._
@@ -1205,11 +1023,15 @@ export function popFavLists(): void {
         };
         var cap = document.getElementById("listCaption");
         if (cap) cap.innerHTML = w._ ? w._("Favorite lists") : "Favorite lists";
-        var pod = document.getElementById("listPodval");
-        if (pod && typeof w.btnDiv === "function") {
-            pod.innerHTML =
-                w.btnDiv(keys.RETURN, w.strRETURN, "Close") +
-                w.btnDiv(keys.ENTER, "Ok", w._ ? w._("Switch") : "Switch");
+        var footerElement = document.getElementById("listPodval");
+        if (footerElement && typeof w.renderButtonHint === "function") {
+            footerElement.innerHTML =
+                w.renderButtonHint(keys.RETURN, w.strRETURN, "Close") +
+                w.renderButtonHint(
+                    keys.ENTER,
+                    "Ok",
+                    w._ ? w._("Switch") : "Switch"
+                );
         }
         try {
             if (typeof $ !== "undefined") $("#listPopUp").hide();
@@ -1221,21 +1043,19 @@ export function popFavLists(): void {
 }
 
 /**
- * Persist the current `catsArray`, `cats`, `favoritesArray`, and `parentalArray`
- * to storage via the provider API.
+ * Persist the active favorites lists and refresh the channel-library projection.
+ * Channel/group/parental edits persist through their own library operations;
+ * this retained compatibility hook does not serialize the projected arrays.
  *
- * Side effects: Writes JSON strings to provider storage (async via providerSetItem).
+ * Side effects: Writes favorites storage and republishes the current library view.
  */
-export function saveChannelsCats(): void {
-    if (typeof providerSetItem === "function") {
-        // `favoritesArray` mirrors the active list (back-compat alias).
-        syncFavoritesArrayFromActive();
-        providerSetItem("catsArray", JSON.stringify(catsArray));
-        providerSetItem("cats", JSON.stringify(cats));
-        providerSetItem("favoritesArray", JSON.stringify(favoritesArray));
-        providerSetItem("favoritesLists", JSON.stringify(favoritesLists));
-        providerSetItem("parentalArray", JSON.stringify(parentalArray));
-    }
+export function saveChannelsCats(): boolean {
+    if (typeof providerSetItem !== "function") return false;
+    // `favoritesArray` mirrors the active list (back-compat alias).
+    syncFavoritesArrayFromActive();
+    if (saveFavoritesLists() !== true) return false;
+    (window as any).__ottChannels.refresh();
+    return true;
 }
 
 /**
@@ -1258,16 +1078,7 @@ export function hasParentalLock(channelId: number): boolean {
  * Side effects: May call `window.enterPinAndSetAccess`, which shows a PIN dialog.
  */
 export function ifParentalAccess(callback: () => void): boolean {
-    if (
-        settings.psChannels &&
-        window.parentPIN !== "*" &&
-        !window.parentAccess
-    ) {
-        if (typeof window.enterPinAndSetAccess === "function")
-            window.enterPinAndSetAccess(callback);
-        return true;
-    }
-    return false;
+    return (window as any).__ottParental.require("channels", callback);
 }
 
 /**
@@ -1282,25 +1093,18 @@ export function ifParentalAccessChId(
     channelId: number,
     callback: () => void
 ): boolean {
-    if (hasParentalLock(channelId)) return ifParentalAccess(callback);
+    if (hasParentalLock(channelId))
+        return ifParentalAccess(
+            (window as any).__ottParental.guard(channelId, callback)
+        );
     return false;
 }
-
-/**
- * Look up EPG data for a channel from the in-memory cache (`epg` map).
- * Calls the callback synchronously with the cached data or `null`.
- *
- * @param channelId - Channel ID to look up.
- * @param callback  - Receives `(chId, programs | null)`.
- *
- * Side effects: None (pure lookup).
- */
 
 /**
  * Timezone hours for Mode B get_epg. NEVER use channel.rec — that is archive
  * depth (M3U rechours / catchup-days), not timezone. Pass 0 so Rust applies
  * time_shift_by_epg from match_channels; tvg-shift (ch.ts, seconds) is applied
- * client-side after fetch like Mode A m3u getEPGchanel.
+ * client-side after fetch like Mode A m3u getChannelEpg.
  */
 export function epgTimezoneHours(_ch: any): number {
     return 0;
@@ -1316,19 +1120,17 @@ export function epgArchiveHours(ch: any): number {
 /** Apply tvg-shift (ch.ts seconds) to EPG entries in-place — Mode A parity. */
 export function applyChannelTvgShift(
     ch: any,
-    epgData: EPGEntry[] | null
+    rows: EPGEntry[] | null
 ): EPGEntry[] | null {
-    if (!epgData || !epgData.length) return epgData;
-    if (!ch || typeof ch.ts !== "number" || !ch.ts) return epgData;
-    var t = ch.ts;
-    for (var i = 0; i < epgData.length; i++) {
-        var e = epgData[i];
-        if (e && e.time > 0 && e.time_to > 0) {
-            e.time += t;
-            e.time_to += t;
-        }
-    }
-    return epgData;
+    var shift = Number(ch && ch.ts) || 0;
+    if (!Array.isArray(rows)) return null;
+    return rows.map(function (row) {
+        return {
+            ...row,
+            time: Number(row.time) + shift,
+            time_to: Number(row.time_to) + shift,
+        };
+    });
 }
 
 /** Only the built-in M3U companion uses native XMLTV. Other providers own EPG. */
@@ -1360,301 +1162,237 @@ export function channelXmltvUrls(ch: Channel | undefined): string[] {
     });
 }
 
-export function getEPGchanelCached(
+/** Provider/native transport port. Ownership and caching live in GuideService. */
+export function fetchChannelGuide(
     channelId: number,
-    callback: (chId: number, programs: EPGEntry[] | null) => void
-): void {
-    var cached = readEpgCache(channelId);
-    if (cached) {
-        callback(channelId, cached);
-        return;
+    callback: (id: number, rows: EPGEntry[] | null) => void
+): () => void {
+    var admission = (window as any).__ottStandby;
+    var generation = admission ? admission.generation() : 0;
+    if (admission && admission.blocked()) {
+        callback(channelId, null);
+        return function () {};
     }
-    var existing = epgPending[channelId];
-    if (existing && existing.channel === channels[channelId]) {
-        existing.callbacks.push(callback);
-        return;
+    var active = true,
+        cancel: any = null;
+    function finish(id: number, rows: EPGEntry[] | null): void {
+        if (!active || (admission && !admission.current(generation))) return;
+        active = false;
+        callback(id, rows);
     }
-    var request = {
-        callbacks: [callback],
-        channel: channels[channelId],
-        generation: epgCacheGeneration,
-    };
-    epgPending[channelId] = request;
-    function finish(_id: number, programs: EPGEntry[] | null): void {
-        // A late response must not populate the new provider or trigger its UI.
-        if (
-            epgPending[channelId] !== request ||
-            request.generation !== epgCacheGeneration ||
-            request.channel !== channels[channelId]
-        )
-            return;
-        delete epgPending[channelId];
-        var data = Array.isArray(programs) && programs.length ? programs : null;
-        cacheFetchedEpg(channelId, data);
-        request.callbacks.forEach(function (notify) {
-            notify(channelId, data);
-        });
-    }
-    try {
-        // Mode B (Capacitor mobile): use native XMLTV EPG plugin.
-        if (
-            typeof (window as any).Capacitor !== "undefined" &&
-            usesNativeXmltv(channels[channelId])
-        ) {
-            var ch = channels[channelId];
-            // Native XMLTV resolves raw tvg-id/name; epg_url is a companion hash.
-            var hash = ch && ch.epg != null ? String(ch.epg) : "";
-            var timeShiftHours = epgTimezoneHours(ch);
-            var archiveHours = epgArchiveHours(ch);
-            var xmltvUrls = channelXmltvUrls(ch);
-            (window as any).Capacitor.Plugins.MobileXmltvEpg.getEpg({
-                archive_hours: archiveHours,
-                ch: ch?.channel_name || ch?.name || "",
-                channel_id: String(channelId),
-                hash: hash,
-                time_shift_hours: timeShiftHours,
-                tvg_name: (ch && ch.tn) || "",
-                xmltv_url: xmltvUrls[0] || "",
-                xmltv_urls: xmltvUrls,
-            })
-                .then(function (result: any) {
-                    // Accept both raw EPG array and {epg_data: [...]} (same as Tauri).
-                    var epgData = Array.isArray(result)
-                        ? result
-                        : result && Array.isArray(result.epg_data)
-                          ? result.epg_data
-                          : null;
-                    epgData = applyChannelTvgShift(ch, epgData);
-                    // Never cache [] — empty is truthy in JS and would permanently
-                    // skip re-fetch after a cold-XMLTV miss (Mode B warm race).
-                    if (epgData && epgData.length > 0) {
-                        finish(channelId, epgData);
-                    } else {
-                        finish(channelId, null);
-                    }
+    function dispatch(): void {
+        try {
+            // Mode B (Capacitor mobile): use native XMLTV EPG plugin.
+            if (
+                typeof (window as any).Capacitor !== "undefined" &&
+                usesNativeXmltv(channels[channelId])
+            ) {
+                var ch = channels[channelId];
+                // Native XMLTV resolves raw tvg-id/name; epg_url is a companion hash.
+                var hash = ch && ch.epg != null ? String(ch.epg) : "";
+                var timeShiftHours = epgTimezoneHours(ch);
+                var archiveHours = epgArchiveHours(ch);
+                var xmltvUrls = channelXmltvUrls(ch);
+                (window as any).Capacitor.Plugins.MobileXmltvEpg.getEpg({
+                    archive_hours: archiveHours,
+                    ch: ch?.epg_manual
+                        ? ""
+                        : ch?.channel_name || ch?.name || "",
+                    channel_id: String(channelId),
+                    hash: hash,
+                    time_shift_hours: timeShiftHours,
+                    tvg_name: (ch && ch.tn) || "",
+                    xmltv_url: xmltvUrls[0] || "",
+                    xmltv_urls: xmltvUrls,
                 })
-                .catch(function (_err: any) {
-                    finish(channelId, null);
-                });
-            return;
-        }
-        // Mode B (Tauri desktop): in-process Rust EPG via invoke() (not HTTP).
-        // Pass playlist channel name + epg_url hash so resolve_xmltv_id can match
-        // (numeric channelId alone almost never equals an XMLTV id).
-        if (
-            typeof (window as any).__TAURI__ !== "undefined" &&
-            usesNativeXmltv(channels[channelId])
-        ) {
-            var ch = channels[channelId];
-            var channelName = (ch && (ch.channel_name || ch.name)) || "";
-            var hash =
-                ch && (ch as any).epg_url != null
-                    ? String((ch as any).epg_url)
-                    : "";
-            var timeShiftHours = epgTimezoneHours(ch);
-            var archiveHours = epgArchiveHours(ch);
-            var coreApi = (window as any).__TAURI__.core;
-            var invokeFn =
-                coreApi && typeof coreApi.invoke === "function"
-                    ? function (cmd: string, args: any) {
-                          return coreApi.invoke(cmd, args);
-                      }
-                    : typeof (window as any).__TAURI__.invoke === "function"
-                      ? function (cmd: string, args: any) {
-                            return (window as any).__TAURI__.invoke(cmd, args);
+                    .then(function (result: any) {
+                        // Accept both raw EPG array and {epg_data: [...]} (same as Tauri).
+                        var epgData = Array.isArray(result)
+                            ? result
+                            : result && Array.isArray(result.epg_data)
+                              ? result.epg_data
+                              : null;
+                        epgData = applyChannelTvgShift(ch, epgData);
+                        // Never cache [] — empty is truthy in JS and would permanently
+                        // skip re-fetch after a cold-XMLTV miss (Mode B warm race).
+                        if (epgData && epgData.length > 0) {
+                            finish(channelId, epgData);
+                        } else {
+                            finish(channelId, null);
                         }
-                      : null;
-            if (!invokeFn) {
-                finish(channelId, null);
+                    })
+                    .catch(function (_err: any) {
+                        finish(channelId, null);
+                    });
                 return;
             }
-            // Tauri 2 command args are camelCase (channel_id → channelId).
-            // timeShiftHours = timezone only (0 → Rust uses time_shift_by_epg).
-            // archiveHours = configured catchup/history depth (channel.rec).
-            invokeFn("get_epg", {
-                archiveHours: archiveHours,
-                ch: channelName,
-                channelId: String(channelId),
-                hash: hash,
-                timeShiftHours: timeShiftHours,
-                tvgId: ch && ch.epg != null ? String(ch.epg) : "",
-                tvgName: (ch && ch.tn) || "",
-                xmltvUrls: channelXmltvUrls(ch),
-            })
-                .then(function (result: any) {
-                    // Accept both raw EPG array and {epg_data: [...]} wrapper.
-                    var epgData = Array.isArray(result)
-                        ? result
-                        : result && Array.isArray(result.epg_data)
-                          ? result.epg_data
+            // Mode B (Tauri desktop): in-process Rust EPG via invoke() (not HTTP).
+            // Pass playlist channel name + epg_url hash so resolve_xmltv_id can match
+            // (numeric channelId alone almost never equals an XMLTV id).
+            if (
+                typeof (window as any).__TAURI__ !== "undefined" &&
+                usesNativeXmltv(channels[channelId])
+            ) {
+                var ch = channels[channelId];
+                var channelName =
+                    ch && ch.epg_manual
+                        ? ""
+                        : (ch && (ch.channel_name || ch.name)) || "";
+                var hash =
+                    ch && (ch as any).epg_url != null
+                        ? String((ch as any).epg_url)
+                        : "";
+                var timeShiftHours = epgTimezoneHours(ch);
+                var archiveHours = epgArchiveHours(ch);
+                var coreApi = (window as any).__TAURI__.core;
+                var invokeFn =
+                    coreApi && typeof coreApi.invoke === "function"
+                        ? function (cmd: string, args: any) {
+                              return coreApi.invoke(cmd, args);
+                          }
+                        : typeof (window as any).__TAURI__.invoke === "function"
+                          ? function (cmd: string, args: any) {
+                                return (window as any).__TAURI__.invoke(
+                                    cmd,
+                                    args
+                                );
+                            }
                           : null;
-                    epgData = applyChannelTvgShift(ch, epgData);
-                    // Never cache [] — see Capacitor branch (cold XMLTV miss).
-                    if (epgData && epgData.length > 0) {
-                        finish(channelId, epgData);
-                    } else {
-                        finish(channelId, null);
-                    }
-                })
-                .catch(function (_err: any) {
+                if (!invokeFn) {
                     finish(channelId, null);
-                });
-            return;
-        }
-        // Fall through to provider fetch (Mode A / browser / STB)
-        var w = window as any;
-        if (typeof w.getEPGchanel === "function") {
-            w.getEPGchanel(channelId, finish);
-        } else {
+                    return;
+                }
+                // Tauri 2 command args are camelCase (channel_id → channelId).
+                // timeShiftHours = timezone only (0 → Rust uses time_shift_by_epg).
+                // archiveHours = configured catchup/history depth (channel.rec).
+                invokeFn("get_epg", {
+                    archiveHours: archiveHours,
+                    ch: channelName,
+                    channelId: String(channelId),
+                    hash: hash,
+                    timeShiftHours: timeShiftHours,
+                    tvgId: ch && ch.epg != null ? String(ch.epg) : "",
+                    tvgName: (ch && ch.tn) || "",
+                    xmltvUrls: channelXmltvUrls(ch),
+                })
+                    .then(function (result: any) {
+                        // Accept both raw EPG array and {epg_data: [...]} wrapper.
+                        var epgData = Array.isArray(result)
+                            ? result
+                            : result && Array.isArray(result.epg_data)
+                              ? result.epg_data
+                              : null;
+                        epgData = applyChannelTvgShift(ch, epgData);
+                        // Never cache [] — see Capacitor branch (cold XMLTV miss).
+                        if (epgData && epgData.length > 0) {
+                            finish(channelId, epgData);
+                        } else {
+                            finish(channelId, null);
+                        }
+                    })
+                    .catch(function (_err: any) {
+                        finish(channelId, null);
+                    });
+                return;
+            }
+            // Fall through to provider fetch (Mode A / browser / STB)
+            var w = window as any;
+            if (typeof w.getChannelEpg === "function") {
+                var result = w.getChannelEpg(channelId, finish);
+                if (typeof result === "function") cancel = result;
+            } else {
+                finish(channelId, null);
+            }
+        } catch (_err) {
             finish(channelId, null);
         }
-    } catch (_err) {
-        finish(channelId, null);
     }
+    dispatch();
+    return function () {
+        active = false;
+        if (cancel) {
+            var stop = cancel;
+            cancel = null;
+            stop();
+        }
+    };
+}
+/**
+ * Request a detached full schedule from the owned guide service.
+ * A cache hit may call back synchronously; a miss joins the serial request queue.
+ * Returns cancellation for this consumer, not a cached schedule. Capacity zero
+ * disables retention but still permits provider/native requests and projections.
+ */
+export function getChannelEpgCached(
+    channelId: number,
+    callback: (id: number, rows: EPGEntry[] | null) => void
+): () => void {
+    return (window as any).__ottClassicGuide.request(channelId, callback);
 }
 
 /**
- * Get the currently cached EPG array for a channel, or null.
- * Convenience wrapper over `epg[channelId]`.
+ * Read a detached schedule after source, row-token, capacity and expiry checks.
+ * This source implementation updates cache recency without fetching. Startup
+ * replaces its public compatibility property with the current-guide transport;
+ * callers needing cache-only access use getEpgFromCache or __ottClassicGuide.peek.
  *
  * @param channelId - Channel ID.
- * @returns The EPGEntry[] or null if not cached.
+ * @returns The EPGEntry[] or null if unavailable.
  */
-export function getEPGchanelCurCached(channelId: number): EPGEntry[] | null {
-    return readEpgCache(channelId);
+export function getCachedChannelEpg(channelId: number): EPGEntry[] | null {
+    return (window as any).__ottClassicGuide.peek(channelId);
 }
 
 /**
- * Retrieve EPG data from the secondary EPG cash (`epgCashObj`).
- * This is a separate cache from `epg` (used for older fetched data).
+ * Read a detached schedule from the shared GuideService cache.
+ * The historical secondary-cache entrypoint uses the same owner.
  *
  * @param channelId - Channel ID.
  * @returns The EPGEntry[] or null.
  */
-export function getEpgFromCash(channelId: number): EPGEntry[] | null {
-    return readEpgCache(channelId);
+export function getEpgFromCache(channelId: number): EPGEntry[] | null {
+    return (window as any).__ottClassicGuide.peek(channelId);
 }
 
 /**
- * Check if cached EPG contains a program currently airing for the given channel.
- * If found, invokes the callback with the channel ID.
+ * Observe now/next updates and report whether a current programme is available.
+ * The guide service owns one consumer per channel in the active source/catalog;
+ * repeated calls retain that consumer until its reference is retired.
  *
- * @param channelId - Channel ID to check.
- * @param callback  - Invoked with `channelId` if current program is found.
- * @returns `true` if a current program was found (and callback was called), `false` otherwise.
+ * @param channelId - Channel ID to observe.
+ * @param callback - Queued after projection changes, with the channel ID.
+ * @returns Whether the current snapshot contains a programme airing now.
+ * The callback is asynchronous and is not implied by a true return value.
  */
-export function getCurProgData(
+export function observeCurrentProgramme(
     channelId: number,
-    callback: (chId: number) => void
+    callback: (id: number) => void
 ): boolean {
-    // Legacy stbPlayer.js getCurProgData — uses chanels[], nextpr advance, then queue.
-    // Do NOT sync-invoke updateChanelInfo from a cache hit: that re-enters this
-    // function on the same stack when setCurProg cannot stick time_to / time_request.
-    var ch = (window as any).chanels
-        ? (window as any).chanels[channelId]
-        : window.channels
-          ? window.channels[channelId]
-          : undefined;
-    if (!ch) return false;
-    var now = Date.now() / 1000;
-    if (ch.time_to && ch.time_to >= now) return true;
-    if (ch.time_request && ch.time_request > now) {
-        // Miss lock: re-evaluate cached programmes against wall clock so a
-        // prior "no current" (wrong timezone / programme gap) does not keep
-        // list/podval blank for an hour while the EPG menu still has data.
-        var cachedLock = readEpgCache(channelId);
-        if (cachedLock && cachedLock.length) {
-            var nofunLock =
-                typeof (window as any).nofun === "function"
-                    ? (window as any).nofun
-                    : function () {};
-            setCurProg(channelId, cachedLock, nofunLock);
-            if (ch.time_to && ch.time_to >= now) return true;
-        }
-        return false;
-    }
-    var found = false;
-    if (ch.nextpr) {
-        var nofun =
-            typeof (window as any).nofun === "function"
-                ? (window as any).nofun
-                : function () {};
-        setCurProg(channelId, ch.nextpr, nofun);
-        ch.time_request = 0;
-    }
-    if (ch.time_to && ch.time_to >= now) found = true;
-    arrayGetCurProg.push({ callback: callback, ch_id: channelId });
-    // Defer queue drain past showPage's innerHTML. Sync cache hits used to
-    // call updateChanelList before #pn* nodes existed, so only the playing
-    // channel (time_to already set → baked into row HTML) showed EPG.
-    if (arrayGetCurProg.length < 2) setTimeout(doGetCurProg, 0);
-    return found;
+    return (window as any).__ottClassicGuide.current(channelId, callback);
 }
 
 /**
  * Update a channel's now/next display from a full schedule or a nextpr slice.
- * Full-schedule caching belongs to getEPGchanelCached, never this UI helper.
+ * Full-schedule caching belongs to getChannelEpgCached, never this UI helper.
  *
  * @param channelId - Channel ID to associate the data with.
- * @param epgData   - Programs used to update the current channel display.
- * @param callback  - Optional function called after storing.
+ * @param rows      - Programmes used to update the current channel display.
+ * @param callback  - Optional function called after publishing.
  *
  * Side effects: Updates channel now/next fields and invokes the callback.
  */
-export function setCurProg(
+export function publishChannelProgrammeRows(
     channelId: number,
-    epgData: EPGEntry[] | null,
-    callback?: ((chId: number) => void) | (() => void)
+    rows: EPGEntry[] | null,
+    callback?: ((id: number) => void) | (() => void)
 ): void {
-    // Legacy always updates chanels[id] even when epgData is null/empty, and sets
-    // time_request=now+3600 on miss so updateChanelInfo → getCurProgData cannot
-    // re-queue forever (sync getEPGchanel(null) path).
-    var safeChannelId = Number(channelId);
-    if (!Number.isFinite(safeChannelId) || !Number.isInteger(safeChannelId))
+    if (
+        !isFinite(Number(channelId)) ||
+        Math.floor(Number(channelId)) !== Number(channelId)
+    )
         return;
-    var sorted: EPGEntry[] = [];
-    var hasData = Array.isArray(epgData) && epgData.length > 0;
-    if (hasData) {
-        sorted = epgData!.slice().sort(function (a: EPGEntry, b: EPGEntry) {
-            return a.time - b.time;
-        });
-    }
-    var now = Date.now() / 1000;
-    var idx = sorted.findIndex(function (entry: EPGEntry) {
-        return entry.time_to >= now && entry.time <= now;
-    });
-    var ch = (window as any).chanels
-        ? (window as any).chanels[safeChannelId]
-        : window.channels
-          ? window.channels[safeChannelId]
-          : undefined;
-    if (ch) {
-        var nextCount =
-            typeof (window as any).sNextCount === "number"
-                ? (window as any).sNextCount
-                : 0;
-        if (idx === -1) {
-            ch.name = "";
-            ch.time = 0;
-            ch.time_to = 0;
-            ch.descr = "";
-            ch.nextpr = null;
-            ch.time_request = now + 3600;
-            if (hasData) ch.outdated = true;
-        } else {
-            var cur = sorted[idx];
-            ch.name = cur.name;
-            ch.time = cur.time;
-            ch.time_to = cur.time_to;
-            ch.descr = cur.descr || "";
-            ch.time_request = 0;
-            if (cur.icon !== undefined) ch.icon = cur.icon;
-            ch.nextpr = sorted.slice(idx + 1, idx + 1 + nextCount + 1);
-            if (ch.nextpr.length === 0) ch.nextpr = null;
-            if (typeof ch.outdated !== "undefined") delete ch.outdated;
-        }
-    }
-    if (callback) (callback as (chId: number) => void)(safeChannelId);
+    (window as any).__ottClassicGuide.publish(Number(channelId), rows);
+    if (callback) callback(Number(channelId));
 }
 
 /**
@@ -1678,178 +1416,212 @@ export function setCurProg(
  * - Calls `window.loadEpgTimers`.
  * - Console log "player ready!".
  */
-export function onChanelsLoaded(): void {
-    console.log("[onChanelsLoaded] cList.length=" + cList.length);
+export function onChannelsLoaded(): void {
+    if ((window as any).__ottStandby?.blocked()) return;
     // Dismiss the old loading dialog before playback can open a PIN or resume
     // prompt. Hiding it afterwards would close the newly created prompt.
     $("#dialogbox").hide();
+    // A global Favorites handoff selects its exact item after this catalog is ready.
+    // Do not start a previous profile's saved cursor while that owner is resolving.
+    var favoriteHandoff = (window as any).__ottGlobalFavoritesHandoff;
+    if (favoriteHandoff?.blocks()) {
+        loadFavoritesLists();
+        if (!favoriteHandoff.blocks()) return;
+        (window as any).__ottChannels.mount(window);
+        if (!favoriteHandoff.blocks()) return;
+        (window as any).__ottClassicPlayback?.hydrate();
+        if (!favoriteHandoff.blocks()) return;
+        (window as any).__ottMedia?.useSource(null);
+        if (
+            favoriteHandoff.cancelled &&
+            (window as any).__ottGlobalFavoritesHandoff === favoriteHandoff
+        )
+            (window as any).__ottGlobalFavoritesHandoff = null;
+        return;
+    }
+    var localRecovery: any = null;
+    var mediaRecovery: any = null;
     try {
-        if (cList.length) {
+        var driver = (window as any).__ottActiveProviderDriver;
+        var libraryOnly = Boolean(
+            driver &&
+                driver.capabilities.libraryOnly &&
+                typeof driver.libraryReady === "function" &&
+                driver.libraryReady() &&
+                (window as any).providerMediaClient &&
+                typeof (window as any).getMediaArray === "function"
+        );
+        if (cList.length || libraryOnly) {
             // Save pending provider to storage on success
             if (
                 window._pendingProvId &&
                 typeof window.stbSetItem === "function"
             ) {
                 window.stbSetItem("ottplayprov", window._pendingProvId);
-                if (typeof window.stbSetItem === "function") {
-                    var id = window._pendingProvId;
-                    var arr = window.arrayProvaiders;
-                    var recentCount = 3;
-                    if (arr && arr.indexOf(id) > recentCount - 1) {
-                        var recentProviders: any[] = [];
-                        try {
-                            recentProviders = JSON.parse(
-                                window.stbGetItem("ottplayprovs") || "[]"
-                            );
-                        } catch (_) {}
-                        var rIdx: number = recentProviders.indexOf(id);
-                        if (rIdx !== -1) recentProviders.splice(rIdx, 1);
-                        recentProviders.push(id);
-                        window.stbSetItem(
-                            "ottplayprovs",
-                            JSON.stringify(recentProviders)
+                var id = window._pendingProvId;
+                var arr = window.providerIds;
+                if (arr && arr.indexOf(id) > arr.indexOf("")) {
+                    var recentProviders: any[] = [];
+                    try {
+                        recentProviders = JSON.parse(
+                            window.stbGetItem("ottplayprovs") || "[]"
                         );
-                    }
+                    } catch (_) {}
+                    var rIdx: number = recentProviders.indexOf(id);
+                    if (rIdx !== -1) recentProviders.splice(rIdx, 1);
+                    recentProviders.push(id);
+                    window.stbSetItem(
+                        "ottplayprovs",
+                        JSON.stringify(recentProviders)
+                    );
                 }
+
                 window._pendingProvId = "";
             }
-            loadFavoritesLists();
-            if (!sFavorites) {
-                catsArray = window.providerGetJson("catsArray", []);
-                cats =
-                    Array.isArray(catsArray) && catsArray.length > 0
-                        ? window.providerGetJson("cats", {})
-                        : {};
-            }
-            // Virtual categories are re-added below. saveChannelsCats persists
-            // them, so reloading without stripping yields duplicate "All"
-            // (and language flips All/Все/Усе can stack).
-            var allLabel = window._("All");
-            var favLabel = window._("Favorites");
-            var virtualNames: Record<string, boolean> = {};
-            virtualNames[allLabel] = true;
-            virtualNames[favLabel] = true;
-            virtualNames["All"] = true;
-            virtualNames["Favorites"] = true;
-            virtualNames["Все"] = true;
-            virtualNames["Усе"] = true;
-            catsArray = (catsArray || []).filter(function (name: string) {
-                if (virtualNames[name]) {
-                    try {
-                        delete cats[name];
-                    } catch (_d) {}
-                    return false;
-                }
-                return true;
-            });
-            if (!catsArray.length && cList.length) {
-                cList.forEach(function (chId: number) {
-                    var ch = window.channels[chId];
-                    if (ch && ch.category) {
-                        if (!cats[ch.category.name]) {
-                            catsArray.push(ch.category.name);
-                            cats[ch.category.name] = [];
-                        }
-                        cats[ch.category.name].push(chId);
-                    }
-                });
-            }
-            // Merge playlist group-titles missing from cached cats (stale
-            // storage / Mode A embed vs companion) so categories like
-            // беларускія / музыка match the live playlist OTT uses.
-            if (cList.length) {
-                cList.forEach(function (chId: number) {
-                    var ch = window.channels[chId];
-                    if (!ch || !ch.category || !ch.category.name) return;
-                    var name = ch.category.name;
-                    if (virtualNames[name]) return;
-                    if (!cats[name]) {
-                        catsArray.push(name);
-                        cats[name] = [];
-                    }
-                    if (cats[name].indexOf(chId) === -1) {
-                        cats[name].push(chId);
-                    }
-                });
-            }
-            parentalArray = window.providerGetJson("parentalArray", []);
-            if (
-                !parentalArray.length &&
-                typeof window.parental !== "undefined"
-            ) {
-                cList.forEach(function (chId: number) {
-                    var ch = window.channels[chId];
+            if (libraryOnly) {
+                // Media-only providers still own shared aspect/zoom preferences.
+                (window as any).__ottChannels.mount(window);
+                window.playType = 0;
+                var host = window as any;
+                var media = host.__ottMedia;
+                var libraryClient = host.providerMediaClient;
+                var libraryLoad = host.__ottCommandChannelLoad;
+                if (media && media.useSource) media.useSource(null);
+                var librarySource = media && media.sourceId();
+                var currentLibrary = function (): boolean {
+                    return (
+                        driver === host.__ottActiveProviderDriver &&
+                        libraryClient === host.providerMediaClient &&
+                        libraryLoad === host.__ottCommandChannelLoad &&
+                        driver.libraryReady() &&
+                        (!media || librarySource === media.sourceId())
+                    );
+                };
+                var openLibrary = function (): void {
+                    if (host.__ottKiosk && host.__ottKiosk.locked()) return;
                     if (
-                        ch &&
-                        ch.category &&
-                        ch.category.name &&
-                        window.parental.test(ch.category.name)
-                    ) {
-                        parentalArray.push(chId);
+                        currentLibrary() &&
+                        !host.__ottChannels.restoreBrowsing?.()
+                    )
+                        host.popMedia();
+                };
+                // Resolve the saved media ID immediately. A delayed startup
+                // timer could otherwise override the user's first selection.
+                if (
+                    currentLibrary() &&
+                    (driver.id !== "plex" ||
+                        !media ||
+                        typeof media.restoreLast !== "function" ||
+                        !media.restoreLast(openLibrary))
+                )
+                    openLibrary();
+            } else {
+                loadFavoritesLists();
+                (window as any).__ottChannels.mount(window);
+                (window as any).__ottClassicPlayback.hydrate();
+                var selectStartupChannel = function (id: number): void {
+                    // Catalog cursors choose the item; the restored category
+                    // remains authoritative whenever it still contains it.
+                    var group = catIndex;
+                    var index = (cats[catsArray[group]] || []).indexOf(id);
+                    if (index < 0) {
+                        group = catsArray.indexOf(_("All"));
+                        index = (cats[catsArray[group]] || []).indexOf(id);
                     }
-                });
-            }
-            catsArray.unshift(allLabel);
-            cats[allLabel] = cList.slice();
-            if (sFavorites) {
-                catsArray.unshift(favLabel);
-                cats[favLabel] = favoritesArray;
-                // First list-name hint is encoded in window so settings UI can
-                // surface it without importing the full lists blob.
-                (window as any).activeFavList = favoritesLists.active;
-            }
-            // Sync module cats/catsArray/curList to globals (used by _channelsList, old code)
-            window.catsArray = catsArray;
-            window.cats = cats;
-            window.curList = curList;
-            window.catIndex = catIndex;
-            window.primaryIndex = primaryIndex;
-            // Clamp catIndex and primaryIndex to valid ranges
-            if (catIndex < 0 || catIndex >= catsArray.length)
-                catIndex = sFavorites ? 1 : 0;
-            curList = cats[catsArray[catIndex]] || [];
-            if (primaryIndex < 0 || primaryIndex >= curList.length)
-                primaryIndex = 0;
-            // Start playback: restore continue-watching bookmark if available.
-            // If no archive/vod bookmark is offered, fall back to the normal
-            // live playChannel path (live bookmarks are already encoded in
-            // catIndex/primaryIndex persisted by setCurrent).
-            var el = document.getElementById("launch");
-            if (el) el.innerHTML += "<br/>Start playback...";
-            if (!restoreContinueWatch()) {
-                try {
-                    window.playChannel(catIndex, primaryIndex);
-                } catch (e) {
-                    console.error(e);
-                    primaryIndex = 0;
-                    catIndex = sFavorites ? 1 : 0;
-                    try {
-                        window.playChannel(catIndex, primaryIndex);
-                    } catch (e2) {
-                        console.error(e2);
+                    if (index < 0) {
+                        for (group = 0; group < catsArray.length; group++) {
+                            index = (cats[catsArray[group]] || []).indexOf(id);
+                            if (index >= 0) break;
+                        }
+                    }
+                    if (index >= 0) window.setCurrent(group, index);
+                };
+                var preferred = (window as any).__ottCatalogSelectedId;
+                var localFallback =
+                    driver?.id === "offline" &&
+                    preferred != null &&
+                    cList.indexOf(preferred) >= 0;
+                if (
+                    driver?.capabilities.mediaPlaylist &&
+                    (window as any).__ottMissingCatalogSelection &&
+                    !localFallback
+                ) {
+                    mediaRecovery = driver;
+                }
+                var localProfiles = (window as any).__ottOfflineProfiles;
+                if (
+                    (driver?.id === "offline" ||
+                        driver?.capabilities.mediaPlaylist) &&
+                    preferred != null
+                ) {
+                    selectStartupChannel(preferred);
+                }
+                if (
+                    driver &&
+                    driver.id === "offline" &&
+                    localProfiles &&
+                    !(window as any).ottpStorage?.localPlayback?.transient?.()
+                ) {
+                    var selectedLocal = localProfiles.selection();
+                    if (selectedLocal !== null) {
+                        var localIndex = cList.indexOf(selectedLocal);
+                        if (localIndex < 0 && !localFallback)
+                            localRecovery = driver;
+                        else if (localIndex >= 0)
+                            selectStartupChannel(selectedLocal);
                     }
                 }
+                if (!localRecovery && !mediaRecovery) {
+                    // Start playback: restore continue-watching bookmark if available.
+                    // If archive resume is disabled or unavailable, use the normal
+                    // live playChannel path (live bookmarks are already encoded in
+                    // catIndex/primaryIndex persisted by setCurrent).
+                    var el = document.getElementById("launch");
+                    if (el) el.innerHTML += "<br/>Start playback...";
+                    if (!restoreContinueWatch()) {
+                        try {
+                            window.playChannel(catIndex, primaryIndex);
+                        } catch (e) {
+                            console.error(e);
+                            primaryIndex = 0;
+                            catIndex = sFavorites ? 1 : 0;
+                            try {
+                                window.playChannel(catIndex, primaryIndex);
+                            } catch (e2) {
+                                console.error(e2);
+                            }
+                        }
+                    }
+                    try {
+                        window.loadEpgTimers();
+                    } catch (e) {
+                        console.error(e);
+                    }
+                }
+                // List must be hidden so main key handler gets events (ENTER, Q, C, etc.)
+                window.isListVisible = false;
             }
-            try {
-                window.loadEpgTimers();
-            } catch (e) {
-                console.error(e);
-            }
-            // List must be hidden so main key handler gets events (ENTER, Q, C, etc.)
-            window.isListVisible = false;
         } else {
             // Empty channel list — show popup so user can configure provider (e.g., enter playlist URL)
             window.playType = 0;
-            setCurrent(sFavorites ? 1 : 0, 0);
+            // A local source may only be waiting for renewed browser permission.
+            // Selecting a nonexistent first channel would overwrite the saved
+            // selection before access is restored and the catalog is reloaded.
+            if (!driver || driver.id !== "offline")
+                setCurrent(sFavorites ? 1 : 0, 0);
             var launchEl = document.getElementById("launch");
-            if (launchEl)
+            if (launchEl && (!driver || driver.id !== "offline"))
                 launchEl.innerHTML += "<br/>Channel list not received !!!";
             // Reset pending provider so user can retry without hitting savedProvId === id
             window._pendingProvId = "";
             window.launch_id = "#launch";
-            // Show popup list so user can select 'Select playlist' to configure provider
+            // The offline driver owns source recovery; only remote providers
+            // need the generic playlist configuration popup here.
             try {
-                if (typeof window.popupList === "function") {
+                if (
+                    (!driver || driver.id !== "offline") &&
+                    typeof window.popupList === "function"
+                ) {
                     var pActions = window.popupActions;
                     if (pActions && pActions.length) {
                         window.popupList();
@@ -1867,7 +1639,20 @@ export function onChanelsLoaded(): void {
     $("#buffering").hide();
     if (typeof (window as any).clearBootHide === "function")
         (window as any).clearBootHide();
-    console.log("player ready!");
+    if (
+        localRecovery &&
+        localRecovery === (window as any).__ottActiveProviderDriver
+    )
+        (window as any).__ottLocalMedia.resume(true);
+    if (
+        mediaRecovery &&
+        mediaRecovery === (window as any).__ottActiveProviderDriver &&
+        !(window as any).__ottKiosk?.locked()
+    ) {
+        if (!(window as any).__ottChannels.browse?.("system:all", false))
+            window.channelsList(sFavorites ? 1 : 0, 0);
+        window.infoBox(window._("Channel is not available!!!"));
+    }
 }
 
 /**
@@ -1891,6 +1676,27 @@ export function formatEpgTime(timestamp: number): string {
     );
 }
 
+/** Local calendar label; use the same accepted units and invalid-input guard as the clock. */
+export function formatEpgDate(timestamp: number): string {
+    if (formatEpgTime(timestamp) === "--:--") return "";
+    return metadataText(
+        formatLocaleDateTime(
+            timestamp > 1e12 ? Math.floor(timestamp / 1000) : timestamp,
+            true
+        )
+    );
+}
+
+/** The marker reflects accepted source-scoped reminder state, never a row position. */
+export function epgReminderMarker(item: EPGEntry, channelId: any): string {
+    var w = window as any;
+    return w.__ottClassicReminders?.hasProgramme(channelId, item)
+        ? '<span class="btn yellow ott-epg-reminder" role="img" aria-label="' +
+              metadataText(w._("Timer")) +
+              '">&nbsp;</span> '
+        : "";
+}
+
 /**
  * Render an EPG list item as an HTML string for display in the channel/EPG list.
  * Highlights the currently-airing program and shows record/archive indicators.
@@ -1910,39 +1716,50 @@ export function itemEPG(item: EPGEntry, index: number): string {
         w.listArray[w.selIndex] == w.curList[w.primaryIndex]
             ? w.playType + w.playTime
             : Math.floor(Date.now() / 1000);
-    var isCurrent = item.time <= now && item.time_to > now;
+    var selected = w.OttPlayCore.guideScheduleSelection(
+        (listEpgArray || []).map(function (row: any) {
+            return { end: row.time_to, row: row, start: row.time };
+        }),
+        now,
+        0
+    ).current;
+    var isCurrent =
+        !!selected && selected.row.programmeId === (item as any).programmeId;
 
     if (isCurrent) {
-        name =
-            '<span style="color:' +
-            (w.curColor || "#fff") +
-            ';">' +
-            name +
-            "</span>";
+        name = '<span class="ott-epg-current-title">' + name + "</span>";
     }
 
     var ch = (channels[epg_ch_id] || {}) as Channel;
-    var prefix = "";
+    var prefix = epgReminderMarker(item, epg_ch_id);
     // Use the same clock as isCurrent (live or archive playhead). time_to
     // marks ended programmes so the current row is not also tagged past —
     // wrong past styling after EPG page-up was easy to miss when rows clipped.
     var isPast = item.time_to <= now;
-    if (ch.rec && isPast)
+    if (ch.rec && isPast) {
+        var archive = metadataText(w._ ? w._("Archive") : "Archive");
         prefix +=
-            '<div class="btn green">&nbsp;</div> ' +
-            '<span class="epg-archive-tag">' +
-            (w._ ? w._("Archive") : "Archive") +
-            "</span> ";
+            '<div class="btn green" role="img" aria-label="' +
+            archive +
+            '">&nbsp;</div> ';
+        if (w.sEpgArchiveLabel !== 0)
+            prefix +=
+                '<span class="epg-archive-tag" aria-hidden="true">' +
+                archive +
+                "</span> ";
+    }
     if (isCurrent) prefix += '<div class="btn red">&nbsp;</div> ';
 
+    var date = formatEpgDate(item.time);
     return (
         "&nbsp;&nbsp;" +
         prefix +
+        '<span dir="auto" class="ott-epg-time">' +
+        (date ? date + " " : "") +
         formatEpgTime(item.time) +
-        " - " +
-        formatEpgTime(item.time_to) +
-        " " +
-        (name || "")
+        '</span><span class="ott-channel-label">&nbsp;' +
+        (name || "") +
+        "</span>"
     );
 }
 
@@ -1957,156 +1774,95 @@ export function itemEPG(item: EPGEntry, index: number): string {
  * @param callback  - Called with `channelId` once EPG data is ready (or fails).
  *
  * Side effects:
- * - Mutates `epglisted` flag (prevents concurrent EPG fetches).
+ * - Mutates `epgListMode` flag (prevents concurrent EPG fetches).
  * - Sets `epg_ch_id`, `curEpgData`.
  * - Shows/hides #listPopUp spinner.
- * - Calls `window.getEPGchanelCached` (provider API) and `window.setCurProg` on success.
+ * - Calls `window.getChannelEpgCached` (provider API) and `window.publishChannelProgrammeRows` on success.
  */
-export function epgShow_miniproc(
+export function loadEpgListData(
     mode: number,
-    catIdx: number,
-    chIdx: number,
-    epgReturn: any,
-    callback: (chId: any) => void
+    category: number,
+    index: number,
+    returnToList: any,
+    callback: (id: any) => void
 ): void {
     var w = window as any;
-    // Legacy stbPlayer.js:6534-6556
-    //   epgShow_miniproc(mode, catIdx, chIdx, epgreturn, cb)
-    //   a = cats[catsArray[listCatIndex]][listChannel]
-    //   getEPGchanelCached(a, ...)  // internal channel id, NOT ch.ch_id
-    epglisted = mode;
-    w.epglisted = mode;
-    epgreturn = epgReturn;
-    w.epgreturn = epgReturn;
-    w.listCatIndex = catIdx;
-    w.listChannel = chIdx;
-
-    var catList =
-        cats[catsArray[catIdx]] || w.cats[w.catsArray[catIdx]] || curList || [];
-    var a = catList[chIdx];
-    if (mode === 0 && !(channels[a] && channels[a].rec)) return;
-    if (epg_ch_id && epg_ch_id == a && curEpgData !== null) {
-        callback(a);
-        return;
-    }
-    epg_ch_id = a;
-    w.epg_ch_id = a;
-
-    if (typeof w.getEPGchanelCached !== "function") {
-        epglisted = 0;
-        return;
-    }
-    if (mode) {
-        $("#listPopUp")
-            .html(
-                '<div class="ott-spinner" aria-hidden="true"><span class="blob"></span><span class="blob"></span><span class="blob"></span><span class="blob"></span></div>'
-            )
-            .show();
-    }
-    w.getEPGchanelCached(a, function (id: any, data: EPGEntry[]) {
-        // Legacy does not clear epglisted here — it is the list mode
-        // (by-time / alpha / records) used by epgPodval + RED / setEpgTimer.
-        if (!data) {
-            epglisted = 0;
-            curEpgData = null;
-            $("#listPopUp").hide();
-            w.listChannel |= 65536;
-            if (typeof w.infoBox === "function")
-                w.infoBox(w._("Channel has no EPG"));
-            return;
+    w.__ottClassicGuideScreen.open(
+        mode,
+        category,
+        index,
+        !!returnToList,
+        undefined,
+        function () {
+            if (callback) callback(w.epg_ch_id);
         }
-        curEpgData = data;
-        if (callback) callback(id);
-        if (typeof (w as any).setCurProg === "function")
-            (w as any).setCurProg(id, data, null);
-    });
+    );
 }
 
-/**
- * Check whether the currently selected channel has no EPG (empty guard).
- * Mirrors stbPlayer.js:6559-6565.
- *
- * @param catIdx - Current category index (`listCatIndex`).
- * @param chIdx  - Current channel index within the category (`listChannel`).
- * @returns `true` if the channel has no EPG (and an infoBox was shown), `false` otherwise.
- */
-export function epgCheckEmpty_miniproc(
-    catIdx: number,
-    chIdx?: number
-): boolean {
-    var w = window as any;
-    if (
-        (w.listChannel & 65536) === 65536 &&
-        (w.listChannel & 65535) === chIdx &&
-        w.listCatIndex === catIdx
-    ) {
-        if (typeof w.infoBox === "function")
-            w.infoBox(w._("Channel has no EPG"));
-        return true;
-    }
-    return false;
+/** Retained renderer: model filtering, selection and lifetimes belong to GuideScreen. */
+export function renderGuideView(
+    mode: number,
+    channelId: number,
+    model: any,
+    returnToList: boolean,
+    position: [number, number]
+): void {
+    var w = window as any,
+        codec = w.__ottClassicGuide,
+        ch = (w.channels || {})[channelId] || {};
+    epgListMode = w.epgListMode = mode;
+    epgreturn = w.epgreturn = returnToList;
+    epg_ch_id = w.epg_ch_id = channelId;
+    w.listCatIndex = position[0];
+    w.listChannel = position[1];
+    curEpgData = w.curEpgData = codec.encodeRows(model.schedule);
+    listEpgArray = w.listEpgArray = curEpgData || [];
+    var rows = codec.encodeRows(model.rows) || [];
+    w.listArray = w.listDataArray = rows;
+    w.selIndex = Math.max(
+        0,
+        rows.findIndex(function (row: any) {
+            return row.programmeId === model.selectedId;
+        })
+    );
+    w.getListItem = w.getListItemFn =
+        mode === 0
+            ? function (row: any) {
+                  return "&nbsp;&nbsp;" + metadataText(row.name);
+              }
+            : itemEPG;
+    w.detailListAction = w.detailListActionFn = function () {
+        detailEPG(channelId);
+    };
+    w.listKeyHandler = w.listKeyHandlerFn = epgKeyHandler;
+    var caption = document.getElementById("listCaption");
+    if (caption)
+        caption.innerHTML = metadataText(
+            w._(
+                mode === 0 ? "Archive. Channel: " : "EPG and archive. Channel: "
+            ) + (ch.channel_name || "")
+        );
+    renderEpgFooter();
+    $("#listPopUp").hide();
+    if (!rows.length && w.infoBox) w.infoBox(w._("Channel has no EPG"));
+    if (w.showPage) w.showPage();
+}
+export function publishGuideReminders(rows: any[]): void {
+    epgTimers = rows;
+    (window as any).epgTimers = rows;
 }
 
-export function epgList(catIdx: number, chIdx: number, force: boolean): void {
-    var w = window as any;
-    epgreturn = force || false;
-    w.epgreturn = epgreturn;
-
-    if (epgCheckEmpty_miniproc(catIdx, chIdx)) return;
-
-    function onDataReady(channelId: any) {
-        var epgData: EPGEntry[] = [];
-        var ch = (channels[channelId] || {}) as Channel;
-        if (curEpgData && curEpgData.length) {
-            var now = Math.floor(Date.now() / 1000);
-            epgData = curEpgData
-                .filter(function (e) {
-                    return ch.rec
-                        ? e.time > now - ch.rec * 3600
-                        : e.time_to > now - 7200;
-                })
-                .sort(function (a, b) {
-                    return a.time - b.time;
-                });
-        }
-
-        var nowTs =
-            w.playType > 0 &&
-            channelId == (w.curList && w.curList[w.primaryIndex])
-                ? w.playType + w.playTime
-                : Math.floor(Date.now() / 1000);
-        w.selIndex = epgData.findIndex(function (e) {
-            return e.time_to >= nowTs && e.time <= nowTs;
-        });
-        if (w.selIndex === -1) w.selIndex = 0;
-
-        // listDataArray must be replaced too — showPage prefers it over
-        // listArray, and popupList leaves Menu rows there.
-        w.listArray = epgData;
-        w.listDataArray = epgData;
-        listEpgArray = epgData;
-        w.getListItem = itemEPG;
-        w.getListItemFn = itemEPG;
-        w.detailListAction = function () {
-            if (typeof window.detailEPG === "function")
-                window.detailEPG(channelId);
-        };
-        w.detailListActionFn = w.detailListAction;
-        w.listKeyHandler = epgKeyHandler;
-        w.listKeyHandlerFn = epgKeyHandler;
-
-        var captionEl = document.getElementById("listCaption");
-        if (captionEl)
-            captionEl.innerHTML = metadataText(
-                w._("EPG and archive. Channel: ") + (ch.channel_name || "")
-            );
-
-        if (typeof epgPodval === "function") epgPodval();
-        $("#listPopUp").hide();
-        if (typeof w.showPage === "function") w.showPage();
-    }
-
-    epgShow_miniproc(1, catIdx, chIdx, force || false, onDataReady);
+export function epgList(
+    category: number,
+    index: number,
+    returnToList: boolean
+): void {
+    (window as any).__ottClassicGuideScreen.open(
+        1,
+        category,
+        index,
+        !!returnToList
+    );
 }
 
 /**
@@ -2116,57 +1872,33 @@ export function epgList(catIdx: number, chIdx: number, force: boolean): void {
  *   after checking parental access.
  *
  * Side effects:
- * - Calls `window.infoProgramm` for future/non-archive entries.
+ * - Calls `window.showProgramInfo` for future/non-archive entries.
  * - Calls `ifParentalAccessChId` for locked channels.
  * - Calls `window.closeList`, `setCurrent`, `playArchive`.
  * - Sets `window.epgArray`.
  */
 export function selectEpg(): void {
-    var w = window as any;
-    var ch: Channel = channels[epg_ch_id] || ({} as Channel);
-    var item = w.listArray[w.selIndex];
-    if (!item) return;
-
-    if (!ch.rec || item.time > Date.now() / 1000) {
-        if (typeof w.infoProgramm === "function") w.infoProgramm(item.name);
-        return;
-    }
-
-    if (
-        typeof ifParentalAccessChId === "function" &&
-        ifParentalAccessChId(epg_ch_id, function () {
-            selectEpg();
-        })
-    )
-        return;
-
-    if (typeof w.closeList === "function") w.closeList();
-    if (typeof setCurrent === "function")
-        setCurrent(w.listCatIndex, w.listChannel, true);
-
-    // Update global epgArray for playback sync
-    window.epgArray = listEpgArray;
-    if (typeof playArchive === "function") playArchive(item.time);
+    (window as any).__ottClassicGuideScreen.select();
 }
 
 /**
- * Render the EPG list footer (podval) with button-hint icons for
+ * Render the EPG list footer with button-hint icons for
  * Return, Enter, Red (Description), Green (Set timer), Yellow (TMDb).
  *
  * Side effects: Injects innerHTML into #listPodval.
  */
-export function epgPodval(): void {
+export function renderEpgFooter(): void {
     var w = window as any;
-    var podvalEl = document.getElementById("listPodval");
-    if (!podvalEl) return;
+    var footerElement = document.getElementById("listPodval");
+    if (!footerElement) return;
     // Legacy stbPlayer.js:6528-6531
     var ch = (channels[epg_ch_id] || {}) as Channel;
     var redLabel =
-        epglisted == 2
+        epgListMode == 2
             ? ch.rec
                 ? "Records"
                 : "By time"
-            : epglisted
+            : epgListMode
               ? "By alphabet"
               : "By time";
     var yellowExtra =
@@ -2185,21 +1917,37 @@ export function epgPodval(): void {
               : w.sPNFun == 1
                 ? w.strNEXT
                 : "";
-    podvalEl.innerHTML =
-        w.btnDiv(w.keys.RED, "", redLabel, w.strSTOP, "0") +
-        w.btnDiv(w.keys.BLUE, "", "Category", w.strPlayPause, "1") +
-        w.btnDiv(w.keys.YELLOW, "", "Channel list", "3", yellowExtra) +
-        w.btnDiv(w.keys.N2, w.strInfo, "Description", "2", descExtra) +
-        '<span id="bTimer" style="display:none;">' +
-        w.btnDiv(w.keys.GREEN, "", "Timer", w.strTools, "8") +
+    footerElement.innerHTML =
+        w.renderButtonHint(w.keys.RED, "", redLabel, w.strSTOP, "0") +
+        w.renderButtonHint(w.keys.BLUE, "", "Category", w.strPlayPause, "1") +
+        w.renderButtonHint(
+            w.keys.YELLOW,
+            "",
+            "Channel list",
+            "3",
+            yellowExtra
+        ) +
+        w.renderButtonHint(
+            w.keys.N2,
+            w.strInfo,
+            "Description",
+            "2",
+            descExtra
+        ) +
+        '<span id="bTimer">' +
+        w.renderButtonHint(w.keys.GREEN, "", "Timer", w.strTools, "8") +
         "</span>" +
-        (ch.rec
-            ? '<span class="epg-podval-archive">' +
+        (ch.rec && w.sEpgArchiveLabel !== 0
+            ? '<span class="epg-footer-archive">' +
               (w._
                   ? w._("Archive: ENTER on past programs")
                   : "Archive: ENTER on past programs") +
               "</span>"
             : "");
+    // Property assignment remains allowed under the native style-src nonce.
+    // Keep jQuery show()/hide() ownership rather than adding a hidden attribute.
+    var timer = document.getElementById("bTimer");
+    if (timer) timer.style.display = "none";
 }
 
 /**
@@ -2210,15 +1958,13 @@ export function epgPodval(): void {
  * @param keyCode - The pressed key code.
  * @returns `true` if the key was handled, `false` to bubble up.
  *
- * Side effects: Delegates to `selectEpg`, `setEpgTimer`, `infoProgramm`,
+ * Side effects: Delegates to `selectEpg`, `setEpgTimer`, `showProgramInfo`,
  * `w.TMDb.search`, or `w.closeList`.
  */
 export function epgKeyHandler(keyCode: number): boolean {
     var w = window as any;
     var keys = w.keys;
-    var item = w.listArray[w.selIndex];
-    if (!item) return false;
-
+    // Navigation remains available when EPG is empty or selection is stale.
     switch (keyCode) {
         case keys.LEFT:
             if (w.sArrowFun !== 2) return false;
@@ -2237,21 +1983,12 @@ export function epgKeyHandler(keyCode: number): boolean {
                 w.channelsList(w.listCatIndex, w.listChannel);
             }
             return true;
-        case keys.ENTER:
-            selectEpg();
-            return true;
         case keys.N1:
         case keys.PLAY:
         case keys.PAUSE:
         case keys.BLUE:
             if (typeof w.bucketsList === "function")
                 w.bucketsList(w.listCatIndex);
-            return true;
-        case keys.RIGHT:
-            if (w.sArrowFun !== 2) return false;
-        // fallthrough
-        case keys.N2:
-            if (typeof w.infoProgramm === "function") w.infoProgramm(item.name);
             return true;
         case keys.RW:
             if (w.sRewFun !== 1) return false;
@@ -2263,19 +2000,11 @@ export function epgKeyHandler(keyCode: number): boolean {
             if (typeof w.channelsList === "function")
                 w.channelsList(w.listCatIndex, w.listChannel);
             return true;
-        case keys.FF:
-            if (w.sRewFun !== 1) return false;
-            if (typeof w.infoProgramm === "function") w.infoProgramm(item.name);
-            return true;
-        case keys.NEXT:
-            if (w.sPNFun !== 1) return false;
-            if (typeof w.infoProgramm === "function") w.infoProgramm(item.name);
-            return true;
         case keys.N0:
         case keys.EPG:
         case keys.STOP:
         case keys.RED:
-            switch (epglisted) {
+            switch (epgListMode) {
                 case 0:
                     if (typeof w.epgList === "function")
                         w.epgList(
@@ -2312,13 +2041,39 @@ export function epgKeyHandler(keyCode: number): boolean {
                     return true;
             }
             return true;
+    }
+    var item = w.listArray[w.selIndex];
+    if (!item) return false;
+
+    switch (keyCode) {
+        case keys.ENTER:
+            selectEpg();
+            return true;
+        case keys.RIGHT:
+            if (w.sArrowFun !== 2) return false;
+        // fallthrough
+        case keys.N2:
+            if (typeof w.showProgramInfo === "function")
+                w.showProgramInfo(item.name);
+            return true;
+        case keys.FF:
+            if (w.sRewFun !== 1) return false;
+            if (typeof w.showProgramInfo === "function")
+                w.showProgramInfo(item.name);
+            return true;
+        case keys.NEXT:
+            if (w.sPNFun !== 1) return false;
+            if (typeof w.showProgramInfo === "function")
+                w.showProgramInfo(item.name);
+            return true;
         case keys.N8:
         case keys.TOOLS:
         case keys.GREEN:
             if (typeof setEpgTimer === "function") setEpgTimer();
             return true;
         case keys.INFO:
-            if (typeof w.infoProgramm === "function") w.infoProgramm(item.name);
+            if (typeof w.showProgramInfo === "function")
+                w.showProgramInfo(item.name);
             return true;
         case keys.N5:
             searchEpgByTitle();
@@ -2343,13 +2098,12 @@ export function detailEPG(channelId: number): void {
 
     // Legacy stbPlayer.js:6507-6516
     detailEl.innerHTML =
-        '<div id="_name"><div style="color:' +
-        (w.curColor || "") +
-        ';">' +
+        '<div id="_name"><div class="ott-epg-detail-title">' +
         metadataText(item.name) +
-        '</div><div style="font-size:smaller;">' +
-        (typeof w.time2str === "function"
-            ? w.time2str(item.time)
+        '</div><div class="ott-epg-detail-time">' +
+        epgReminderMarker(item, channelId) +
+        (typeof w.formatProgramDateTime === "function"
+            ? w.formatProgramDateTime(item.time)
             : formatEpgTime(item.time)) +
         " - " +
         (typeof w.time2time === "function"
@@ -2360,12 +2114,16 @@ export function detailEPG(channelId: number): void {
         " " +
         w._("min") +
         ")</div></div>" +
-        '<div id="_descr" style="font-size:smaller;overflow:hidden;"><div id="_prd">' +
+        '<div id="_descr" class="ott-epg-description"><div id="_prd">' +
         (typeof w.getThumbnail === "function"
             ? w.getThumbnail(item.icon)
             : "") +
         metadataHtml(item.descr) +
         "</div></div>";
+    var title = detailEl.querySelector(
+        ".ott-epg-detail-title"
+    ) as HTMLElement | null;
+    if (title) title.style.color = w.curColor || "";
 
     var t = ($("#listDetail").height() || 0) - ($("#_name").height() || 0);
     $("#_descr").height(t);
@@ -2376,135 +2134,18 @@ export function detailEPG(channelId: number): void {
 }
 
 /**
- * Render an array of EPG entries into a complete HTML string for use in
- * legacy view containers. Shows time range and optional description for each entry.
- *
- * @param epgData - Array of EPG entries to render.
- * @returns Concatenated HTML string (empty if input is null/empty).
- */
-export function renderEpgHTML(epgData: EPGEntry[]): string {
-    var html = "";
-    if (!(epgData && epgData.length)) return html;
-    epgData.forEach(function (entry: EPGEntry) {
-        html +=
-            '<div class="epg-entry"><span class="epg-time">' +
-            formatEpgTime(entry.time) +
-            '</span> <span class="epg-name">' +
-            entry.name +
-            "</span>";
-        if (entry.descr)
-            html += '<div class="epg-descr">' + entry.descr + "</div>";
-        html += "</div>";
-    });
-    return html;
-}
-
-/**
- * Start a one-shot timer that will prompt the user to switch to a channel
- * when a future program begins.
+ * Import a legacy programme reminder into the source-scoped reminder owner.
  *
  * @param timer - Timer object with properties:
  *   `t` (start Unix seconds), `te` (end), `ci` (channel ID),
  *   `c` (category index), `i` (channel index), `n` (program name).
  *
- * Side effects: Calls `setTimeout`. When the timer fires, shows a confirm box
- * and on confirmation calls `window.closeList` and `window.playChannel`.
- * Stores the timeout ID on `timer.ti`.
+ * The owner resolves stable channel/programme identities, persists accepted
+ * records and schedules their prompts. It does not reuse or store a timer
+ * handle on the supplied legacy record.
  */
-export function startEpgTimer(timer: any): void {
-    var w = window as any;
-    if (!timer || typeof timer !== "object") return;
-    clearTimeout(timer.ti);
-    clearTimeout(timer.ri);
-    delete timer.ti;
-    delete timer.ri;
-    var channel = Object.prototype.hasOwnProperty.call(channels, timer.ci)
-        ? channels[timer.ci]
-        : null;
-    if (!channel || !isFinite(+timer.t)) return;
-    var delay = timer.t * 1000 - Date.now();
-    if (delay < 0) delay = 0;
-
-    // A provider reload replaces channel objects. A timer reload/removal clears
-    // its handle, also invalidating an already open confirmation dialog.
-    var timerId: ReturnType<typeof setTimeout>;
-    function isCurrent(): boolean {
-        return timer.ti === timerId && channels[timer.ci] === channel;
-    }
-    function currentPosition(): [number, number] | null {
-        var category = cats[catsArray[timer.c]];
-        if (category && category[timer.i] == timer.ci)
-            return [timer.c, timer.i];
-        for (var c = 0; c < catsArray.length; c++) {
-            category = cats[catsArray[c]];
-            if (!category) continue;
-            for (var i = 0; i < category.length; i++)
-                if (category[i] == timer.ci) return [c, i];
-        }
-        return null;
-    }
-
-    var leadMs = (settings.epgRemindMinutes || 0) * 60 * 1000;
-    if (leadMs > 0) {
-        var remindAt = timer.t * 1000 - leadMs;
-        var delayRemind = remindAt - Date.now();
-        if (delayRemind < 0 && timer.t * 1000 - Date.now() > 0) delayRemind = 0;
-        timer.ri = setTimeout(
-            function () {
-                if (!isCurrent()) return;
-                if (typeof w.showShift === "function") {
-                    var minutesLeft = Math.max(
-                        0,
-                        Math.ceil((timer.t * 1000 - Date.now()) / 60000)
-                    );
-                    var ch = channels[timer.ci]
-                        ? channels[timer.ci].channel_name
-                        : "";
-                    w.showShift(
-                        w._(
-                            "Reminder: %1 — %2 in %3 min",
-                            ch,
-                            timer.n || "",
-                            minutesLeft
-                        )
-                    );
-                }
-            },
-            delayRemind > 0 ? delayRemind : 0
-        );
-    }
-
-    timerId = timer.ti = setTimeout(function () {
-        if (!isCurrent() || !currentPosition()) return;
-        var msg =
-            w._("Timer: switch to channel?") +
-            "<br/><br/>" +
-            (channels[timer.ci] ? channels[timer.ci].channel_name : "") +
-            '<div style="color:' +
-            (w.curColor || "#fff") +
-            ';">' +
-            timer.n +
-            "</div>" +
-            formatEpgTime(timer.t) +
-            " - " +
-            formatEpgTime(timer.te) +
-            " (" +
-            Math.round((timer.te - timer.t) / 60) +
-            " " +
-            w._("min") +
-            ")";
-
-        if (typeof w.confirmBox === "function") {
-            w.confirmBox(msg, function () {
-                if (!isCurrent()) return;
-                var position = currentPosition();
-                if (!position) return;
-                if (typeof w.closeList === "function") w.closeList();
-                if (typeof w.playChannel === "function")
-                    w.playChannel(position[0], position[1]);
-            });
-        }
-    }, delay);
+export function importGuideReminder(timer: any): void {
+    (window as any).__ottClassicReminders.importRecord(timer);
 }
 
 /**
@@ -2513,48 +2154,7 @@ export function startEpgTimer(timer: any): void {
  * Saved data is not rewritten: missing channels may return on a later load.
  */
 export function loadEpgTimers(): void {
-    var w = window as any;
-    var previousTimers = Array.isArray(epgTimers) ? epgTimers : [];
-    epgTimers = [];
-    previousTimers.forEach(function (timer) {
-        if (!timer || typeof timer !== "object") return;
-        clearTimeout(timer.ti);
-        clearTimeout(timer.ri);
-        delete timer.ti;
-        delete timer.ri;
-    });
-    try {
-        var data =
-            typeof w.providerGetItem === "function"
-                ? w.providerGetItem("epgTimers")
-                : null;
-        if (data == null && typeof w.stbGetItem === "function")
-            data = w.stbGetItem("epgTimers");
-        if (data) {
-            var parsed = JSON.parse(data);
-            if (!Array.isArray(parsed)) return;
-            var now = Date.now() / 1000;
-            epgTimers = parsed.filter(function (t) {
-                return (
-                    t &&
-                    typeof t === "object" &&
-                    (typeof t.ci === "number" || typeof t.ci === "string") &&
-                    (typeof t.t === "number" || typeof t.t === "string") &&
-                    isFinite(+t.t) &&
-                    +t.t > now
-                );
-            });
-            epgTimers.forEach(function (timer) {
-                // Legacy saves included runtime handles. They belong to the
-                // previous page instance and must never cancel current work.
-                delete timer.ti;
-                delete timer.ri;
-                startEpgTimer(timer);
-            });
-        }
-    } catch (e) {
-        console.error("loadEpgTimers error:", e);
-    }
+    (window as any).__ottClassicReminders.load();
 }
 
 /**
@@ -2571,133 +2171,31 @@ export function loadEpgTimers(): void {
  * - Persists updated timers to STB storage (`stbSetItem`).
  */
 export function setEpgTimer(_channelId?: any, _time?: number): void {
-    var w = window as any;
-    // Legacy stbPlayer.js:3735-3760 — uses list selection + epglisted mode
-    var item = w.listArray[w.selIndex];
-    if (!w.epglisted || !item || item.time < Date.now() / 1000) return;
-
-    var idx = epgTimers.findIndex(function (t) {
-        return t.ci == w.epg_ch_id && t.t == item.time;
-    });
-    var msg = idx === -1 ? "Set timer?" : "Remove timer?";
-
-    if (typeof w.confirmBox !== "function") return;
-    w.confirmBox(w._(msg), function () {
-        if (idx === -1) {
-            var timer = {
-                c: w.listCatIndex,
-                ci: w.epg_ch_id,
-                i: w.listChannel,
-                n: item.name,
-                t: item.time,
-                te: item.time_to,
-            };
-            startEpgTimer(timer);
-            epgTimers.push(timer);
-        } else {
-            clearTimeout(epgTimers[idx].ti);
-            clearTimeout(epgTimers[idx].ri);
-            delete epgTimers[idx].ti;
-            delete epgTimers[idx].ri;
-            epgTimers.splice(idx, 1);
-        }
-        if (typeof w.showPage === "function") w.showPage();
-        var cleanTimers = epgTimers.map(function (t) {
-            return {
-                c: t.c,
-                ci: t.ci,
-                i: t.i,
-                n: t.n,
-                t: t.t,
-                te: t.te,
-            };
-        });
-        if (typeof w.providerSetItem === "function")
-            w.providerSetItem("epgTimers", JSON.stringify(cleanTimers));
-        else if (typeof w.stbSetItem === "function")
-            w.stbSetItem("epgTimers", JSON.stringify(cleanTimers));
-    });
+    (window as any).__ottClassicReminders.toggle();
 }
 
 /**
- * Alphabetical EPG list (mode=2). vs gold stbPlayer.js:6602.
- * Not an alias — delegates to epgShow_miniproc(2, ...) then sorts by name.
+ * Alphabetical EPG list (mode=2). vs gold player.js:6602.
+ * Not an alias — delegates to loadEpgListData(2, ...) then sorts by name.
  *
  * @param catIdx - Category index.
  * @param chIdx  - Channel index within the category.
  * @param force  - If true, forces EPG refresh.
  *
- * Side effects: Same as epgShow_miniproc + sets listArray/listDataArray/listKeyHandler.
+ * Side effects: Same as loadEpgListData + sets listArray/listDataArray/listKeyHandler.
  */
 export function epgListAlpha(
-    catIdx: number | EPGEntry[],
-    chIdx?: number,
-    force?: boolean
+    category: number | EPGEntry[],
+    index?: number,
+    returnToList?: boolean
 ): void {
-    // Legacy stbPlayer.js:6602-6638 — alphabetical EPG list
-    if (typeof catIdx !== "number") return;
-    var w = window as any;
-    if (epgCheckEmpty_miniproc(catIdx, chIdx)) return;
-
-    function onDataReady(channelId: any): void {
-        var byTime: EPGEntry[] = [];
-        var byName: EPGEntry[] = [];
-        var ch = (channels[channelId] || {}) as Channel;
-        if (curEpgData !== null && curEpgData.length) {
-            byTime = curEpgData
-                .filter(function (e) {
-                    return ch.rec
-                        ? e.time > Date.now() / 1000 - ch.rec * 3600
-                        : e.time_to > Date.now() / 1000 - 7200;
-                })
-                .sort(function (a, b) {
-                    return a.time - b.time;
-                });
-            byName = curEpgData
-                .filter(function (e) {
-                    return ch.rec
-                        ? e.time > Date.now() / 1000 - ch.rec * 3600
-                        : e.time_to > Date.now() / 1000;
-                })
-                .sort(function (a, b) {
-                    return a.name < b.name
-                        ? -1
-                        : a.name > b.name
-                          ? 1
-                          : a.time - b.time;
-                });
-        }
-        var nowTs =
-            w.playType > 0 &&
-            channelId == (w.curList && w.curList[w.primaryIndex])
-                ? w.playType + w.playTime
-                : Math.floor(Date.now() / 1000);
-        w.selIndex = byName.findIndex(function (e) {
-            return e.time_to >= nowTs && e.time <= nowTs;
-        });
-        if (w.selIndex === -1) w.selIndex = 0;
-        w.listArray = byName;
-        w.listDataArray = byName;
-        listEpgArray = byTime;
-        w.getListItem = itemEPG;
-        w.getListItemFn = itemEPG;
-        w.detailListAction = function () {
-            if (typeof window.detailEPG === "function")
-                window.detailEPG(channelId);
-        };
-        w.detailListActionFn = w.detailListAction;
-        w.listKeyHandler = epgKeyHandler;
-        w.listKeyHandlerFn = epgKeyHandler;
-        var captionEl = document.getElementById("listCaption");
-        if (captionEl)
-            captionEl.innerHTML = metadataText(
-                w._("EPG and archive. Channel: ") + (ch.channel_name || "")
-            );
-        if (typeof epgPodval === "function") epgPodval();
-        $("#listPopUp").hide();
-        if (typeof w.showPage === "function") w.showPage();
-    }
-    epgShow_miniproc(2, catIdx, chIdx as number, force || false, onDataReady);
+    if (typeof category === "number")
+        (window as any).__ottClassicGuideScreen.open(
+            2,
+            category,
+            index,
+            !!returnToList
+        );
 }
 
 /**
@@ -2707,77 +2205,16 @@ export function epgListAlpha(
  * @returns Concatenated HTML string, or empty string if records is empty/null.
  */
 export function recordsList(
-    catIdx: number,
-    chIdx: number,
-    epgReturn: boolean
+    category: number,
+    index: number,
+    returnToList: boolean
 ): void {
-    var w = window as any;
-    // Legacy stbPlayer.js:6641-6656 recordsList(e, t, r)
-    if (epgCheckEmpty_miniproc(catIdx, chIdx)) return;
-
-    function onDataReady(channelId: any): void {
-        var e: EPGEntry[] = [];
-        var r: EPGEntry[] = [];
-        var ch = (channels[channelId] || {}) as Channel;
-        if (curEpgData !== null && curEpgData.length) {
-            var recHours = ch.rec || 0;
-            e = curEpgData
-                .filter(function (entry) {
-                    return entry.time > Date.now() / 1000 - recHours * 3600;
-                })
-                .sort(function (a, b) {
-                    return a.time - b.time;
-                });
-            var seen: string[] = [];
-            var sorted = curEpgData.slice().sort(function (a, b) {
-                return b.time - a.time;
-            });
-            r = sorted
-                .filter(function (entry) {
-                    if (entry.time < Date.now() / 1000 - recHours * 3600)
-                        return false;
-                    if (entry.time_to * 1000 > Date.now()) return false;
-                    if (seen.indexOf(entry.name) !== -1) return false;
-                    seen.push(entry.name);
-                    return true;
-                })
-                .sort(function (a, b) {
-                    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-                });
-        }
-        w.selIndex = 0;
-        w.listArray = r;
-        w.listDataArray = r;
-        listEpgArray = e;
-        var itemRec = function (item: any, _idx: number) {
-            return "&nbsp;&nbsp;" + metadataText(item && item.name);
-        };
-        w.getListItem = itemRec;
-        w.getListItemFn = itemRec;
-        w.detailListAction = function () {
-            if (typeof w.detailEPG === "function") w.detailEPG(channelId);
-        };
-        w.detailListActionFn = w.detailListAction;
-        w.listKeyHandler = epgKeyHandler;
-        w.listKeyHandlerFn = epgKeyHandler;
-        var captionEl = document.getElementById("listCaption");
-        if (captionEl)
-            captionEl.innerHTML = metadataText(
-                w._("Archive. Channel: ") + (ch.channel_name || "")
-            );
-        if (typeof epgPodval === "function") epgPodval();
-        $("#listPopUp").hide();
-        if (typeof w.showPage === "function") w.showPage();
-    }
-    epgShow_miniproc(0, catIdx, chIdx, epgReturn, onDataReady);
-}
-
-export function selectREC(index: number): void {
-    var w = window as any;
-    var item = w.listArray[index];
-    if (!item) return;
-    if (typeof w.closeList === "function") w.closeList();
-    if (typeof (w as any).playMedia === "function") (w as any).playMedia(item);
+    (window as any).__ottClassicGuideScreen.open(
+        0,
+        category,
+        index,
+        !!returnToList
+    );
 }
 
 /**
@@ -2792,156 +2229,101 @@ export function detailREC(): void {
     if (detailEl) detailEl.innerHTML = getMediaDescr(w.listArray[w.selIndex]);
 }
 
-/**
- * Open the records (archive) list for a specific category/channel.
- * Fetches media array from the provider and renders it as a selectable list.
- *
- * @param catIdx - Index of the category (or channel) within `curList`.
- *
- * Side effects:
- * - Calls `window.getMediaArray` (provider API).
- * - Sets `window.listArray`, `window.getListItemFn`, etc.
- * - Shows/hides #listPopUp, updates #listCaption / #listPodval.
- * - Calls `window.showPage`.
- */
-export function catRecordsList(catIdx: number): void {
-    var w = window as any;
-    if (typeof w.closeList === "function") w.closeList();
+/** Open the selected category's EPG recordings through the owned guide screen. */
+export function openSelectedChannelRecordings(categoryIndex: number): void {
+    (window as any).__ottClassicGuideScreen.openCategory(categoryIndex);
+}
 
-    if (typeof w.getMediaArray !== "function") {
-        if (typeof w.infoBox === "function")
-            w.infoBox(w._("Records not supported by provider"));
-        return;
-    }
-
-    var chId = curList[catIdx];
-    var ch = channels[chId] || ({} as Channel);
-    var providerChId = ch.ch_id;
-
-    w.getMediaArray(function (data: any[]) {
-        if (!data || data.length === 0) {
-            if (typeof w.infoBox === "function")
-                w.infoBox(w._("Records library is empty"));
-            return;
+/** Render category recordings; selection remains owned by the common guide screen. */
+export function renderCategoryRecordings(
+    categoryIndex: number,
+    model: any
+): void {
+    var w = window as any,
+        group = (w.catsArray || [])[categoryIndex],
+        rows = w.__ottClassicGuide.encodeRows(model.rows) || [];
+    rows.forEach(function (row: any) {
+        row.ch_id = model.channelIds[row.programmeId];
+    });
+    epgListMode = w.epgListMode = 3;
+    epg_ch_id = w.epg_ch_id = null;
+    curEpgData = w.curEpgData = null;
+    listEpgArray = w.listEpgArray = [];
+    w.listCatIndex = categoryIndex;
+    w.listArray = w.listDataArray = rows;
+    w.selIndex = Math.max(
+        0,
+        rows.findIndex(function (row: any) {
+            return row.programmeId === model.selectedId;
+        })
+    );
+    w.getListItem = w.getListItemFn = function (row: any): string {
+        var channel = (w.channels || {})[row.ch_id] || {};
+        return (
+            "&nbsp;&nbsp;" +
+            metadataText(row.name) +
+            " [" +
+            metadataText(channel.channel_name || "") +
+            "] " +
+            formatEpgTime(row.time)
+        );
+    };
+    w.detailListAction = w.detailListActionFn = function () {
+        var row = (w.listArray || [])[w.selIndex];
+        if (row) detailEPG(row.ch_id);
+    };
+    w.listKeyHandler = w.listKeyHandlerFn = function (key: number): boolean {
+        if (key === w.keys.RETURN || key === w.keys.EXIT) {
+            var category = (w.catsArray || []).indexOf(group);
+            if (category >= 0) bucketsList(category);
+            else if (w.closeList) w.closeList();
+            return true;
         }
-
-        w.listArray = data;
-        w.listDataArray = data;
-        mediaRecords = data;
-        var itemFn = function (item: any, _idx: number) {
-            return "&nbsp;&nbsp;" + metadataText(item.name || item.title);
-        };
-        w.getListItem = itemFn;
-        w.getListItemFn = itemFn;
-        w.detailListAction = detailREC;
-        w.detailListActionFn = detailREC;
-        w.listKeyHandler = mediaKeyHandler;
-        w.listKeyHandlerFn = mediaKeyHandler;
-
-        var captionEl = document.getElementById("listCaption");
-        if (captionEl)
-            captionEl.innerHTML = metadataText(
-                w._("Records for channel: ") + (ch.channel_name || "")
-            );
-
-        var podvalEl = document.getElementById("listPodval");
-        if (podvalEl) {
-            podvalEl.innerHTML = w.btnDiv(w.keys.RETURN, w.strRETURN, "Close");
+        if (key === w.keys.ENTER) {
+            selectEpg();
+            return true;
         }
-
-        if (typeof w.showPage === "function") w.showPage();
-    }, providerChId);
+        if (key === w.keys.INFO || key === w.keys.N2) {
+            var row = (w.listArray || [])[w.selIndex];
+            if (row && w.showProgramInfo) w.showProgramInfo(row.name);
+            return true;
+        }
+        return false;
+    };
+    var caption = document.getElementById("listCaption");
+    if (caption) caption.textContent = w._("Records") + ": " + group;
+    var footer = document.getElementById("listPodval");
+    if (footer)
+        footer.innerHTML =
+            w.renderButtonHint(w.keys.RETURN, w.strRETURN, "Close") +
+            w.renderButtonHint(w.keys.ENTER, w.strENTER, "Play") +
+            w.renderButtonHint(w.keys.INFO, w.strInfo, "Description");
+    $("#listPopUp").hide();
+    if (w.showPage) w.showPage();
+    if (!rows.length && w.infoBox) w.infoBox(w._("Records library is empty"));
 }
 
 // The legacy bundle links this renderer from ui/index.ts.
 declare function showMediaList1(): void;
 
 /** Keep the last accepted view separate from globals mutated by provider callbacks. */
-export function rememberMediaView(pending = false): void {
-    var w = window as any;
-    var state: MediaLoadState = {
-        name: w.mediaName || "",
-        pending: pending,
-        provider: w.getMediaArray,
-        records: w.mediaRecords || [],
-        urls: w.mediaUrls,
-    };
-    w._mediaLoadState = state;
-}
+export function rememberMediaView(_pending = false): void {}
 
 /** Closing/reloading while fetching must not reopen a departed VOD view. */
 export function cancelMediaLoad(): void {
     var w = window as any;
-    var state: MediaLoadState | undefined = w._mediaLoadState;
-    if (state && state.pending) {
-        w.mediaUrls = null;
-        w.mediaNames = [];
-        w.mediaSelects = [];
-        w.mediaRecords = [];
-        w.mediaRecordsPar = null;
-        w.mediaName = "";
-    }
-    rememberMediaView();
+    if (w.__ottMedia) w.__ottMedia.cancel();
+    else if (w.providerMediaClient) w.providerMediaClient.cancel();
 }
 
 /** Providers write mediaRecords/mediaName before their no-argument completion callback. */
 export function requestMediaList(target: MediaTarget): void {
-    var w = window as any;
-    var provider = w.getMediaArray;
-    if (typeof provider !== "function") return;
-    rememberMediaView(true);
-    var request: MediaLoadState = w._mediaLoadState;
-    var complete: MediaListCompletion = function () {
-        var current: MediaLoadState | undefined = w._mediaLoadState;
-        if (
-            current !== request ||
-            request.urls !== w.mediaUrls ||
-            request.provider !== w.getMediaArray
-        ) {
-            // A late response has already overwritten these legacy globals.
-            // Restore the current accepted/loading view without rendering it again.
-            if (
-                current &&
-                current.urls === w.mediaUrls &&
-                current.provider === w.getMediaArray
-            ) {
-                w.mediaRecords = current.records;
-                w.mediaName = current.name;
-            } else w.mediaRecords = [];
-            return;
-        }
-        request.pending = false;
-        showMediaList();
-    };
-    complete.isCurrent = function () {
-        return (
-            w._mediaLoadState === request &&
-            request.urls === w.mediaUrls &&
-            request.provider === w.getMediaArray
-        );
-    };
-    provider(target, complete);
+    (window as any).__ottMedia.open(target);
 }
 
 /** Return to the parent VOD folder, retaining its selected row. */
 function mediaBack(): void {
-    var w = window as any;
-    var urls: MediaTarget[] = w.mediaUrls || [];
-    if (w.mediaRecordsPar !== null) {
-        w.mediaRecords = w.mediaRecordsPar;
-        w.mediaRecordsPar = null;
-        showMediaList1();
-        return;
-    }
-    if (urls.length <= 1) {
-        if (typeof w.popupList === "function") w.popupList(w.popMedia);
-        return;
-    }
-    w.mediaSelects.shift();
-    urls.pop();
-    w.mediaNames.pop();
-    w.mediaName = w.mediaNames.pop() || "";
-    w.mediaList(urls.pop());
+    (window as any).__ottMedia.back();
 }
 
 /** Route remote buttons within VOD, including parent-folder navigation. */
@@ -2949,6 +2331,12 @@ export function mediaKeyHandler(keyCode: number): boolean {
     var w = window as any;
     var keys = w.keys;
     var item: MediaHistoryEntry | undefined = w.listArray[w.selIndex];
+    function mediaTools(): boolean {
+        return (
+            typeof w.__ottMedia.hasLegacyListTools !== "function" ||
+            w.__ottMedia.hasLegacyListTools()
+        );
+    }
     function forward(): void {
         if (item && item.playlist_url) selectMedia(w.selIndex);
         else if (typeof w.infoMedia === "function") w.infoMedia();
@@ -2979,6 +2367,22 @@ export function mediaKeyHandler(keyCode: number): boolean {
         case keys.ENTER:
             selectMedia(w.selIndex);
             return true;
+        case keys.BLUE:
+            if (!mediaTools()) return false;
+            w.__ottMedia.filter();
+            return true;
+        case keys.N5:
+            if (!mediaTools()) return false;
+            w.__ottMedia.toggleShuffle();
+            return true;
+        case keys.PLAY:
+            if (!mediaTools()) return false;
+            w.__ottMedia.shufflePlay();
+            return true;
+        case keys.N9:
+            if (!mediaTools()) return false;
+            w.__ottMedia.cycleRepeat();
+            return true;
         case keys.N2:
         case keys.INFO:
             if (typeof w.infoMedia === "function") w.infoMedia();
@@ -3002,12 +2406,17 @@ export function mediaKeyHandler(keyCode: number): boolean {
         case keys.N8:
         case keys.TOOLS:
         case keys.GREEN:
-            if (w.sFavorites !== -1 && (w.mediaUrls || []).length > 1 && item)
+            if (
+                w.sFavorites !== -1 &&
+                w.__ottMedia.snapshot().frames.length > 1 &&
+                item
+            )
                 addToMedFavorites(item);
             return true;
         case keys.YELLOW:
             if (
                 item &&
+                !(item as any).__ottMediaFilter &&
                 hasTmdbService() &&
                 w.TMDb &&
                 typeof w.TMDb.search === "function"
@@ -3020,156 +2429,32 @@ export function mediaKeyHandler(keyCode: number): boolean {
 
 /** Add the selected movie/folder, or delete it while viewing favorites. */
 export function addToMedFavorites(item: MediaHistoryEntry): void {
-    var w = window as any;
-    if (w.sFavorites === -1) return;
-    var urls: MediaTarget[] = w.mediaUrls || [];
-    if (urls[urls.length - 1] === -2) {
-        medFavorites.splice(w.selIndex, 1);
-        w.selIndex = Math.max(0, Math.min(w.selIndex, medFavorites.length - 1));
-        w.mediaSelects[0] = w.selIndex;
-        showMediaList1();
-    } else {
-        medFavorites.push(item);
-        if (typeof w.showShift === "function")
-            w.showShift(
-                (item.title || item.name || "") + w._(" added to favorites")
-            );
-    }
-    providerSetItem("medFavorites", JSON.stringify(medFavorites));
+    (window as any).__ottMedia.favorite(item);
 }
 
 /** Select a media entry using the provider's VOD hierarchy and PIN contract. */
 export function selectMedia(index?: number): void {
     var w = window as any;
-    var selected = index === undefined ? w.selIndex : index;
-    var selectedList: MediaHistoryEntry[] = w.listArray;
-    var item: MediaHistoryEntry | undefined = selectedList[selected];
-    if (!item) return;
-    if (
-        Number(item.adult) === 1 &&
-        w.sPSchannels &&
-        w.parentPIN !== "*" &&
-        !w.parentAccess
-    ) {
-        w.enterPinAndSetAccess(function () {
-            if (w.listArray !== selectedList || selectedList[selected] !== item)
-                return;
-            selectMedia(selected);
-        });
-        return;
-    }
-    if (w.mediaRecordsPar === null) w.mediaSelects[0] = selected;
-    if (item.playlist_url) {
-        if (item.search_on) searchMedia(item);
-        else {
-            w.mediaName = item.title || item.name || "";
-            w.mediaSelects.unshift(0);
-            w.mediaList(item.playlist_url);
-        }
-    } else if (item.stream_url) {
-        w.closeList();
-        w.playMedia(item);
-    } else if (typeof w.infoMedia === "function") w.infoMedia();
+    w.__ottMedia.select(index === undefined ? w.selIndex : index);
 }
 
 /** Provider completion callback: render populated mediaRecords without refetching. */
 export function showMediaList(): void {
-    var w = window as any;
-    var records: MediaHistoryEntry[] = w.mediaRecords || [];
-    if ((w.mediaSelects || []).length === 1 && w.sFavorites !== -1) {
-        records.push({ playlist_url: "", title: "" });
-        if (w.sMedCount)
-            records.push({
-                playlist_url: -1,
-                title: w._("History of watched movies"),
-            });
-        records.push({ playlist_url: -2, title: w._("Favorites") });
-    }
-    w.mediaRecords = records;
-    w.mediaNames.push(w.mediaName || "");
-    showMediaList1();
+    (window as any).__ottMedia.show();
 }
 
 /** Descriptions may be lazy functions in legacy provider records. */
 export function getMediaDescr(item?: MediaHistoryEntry): string {
     var text = (item && (item.description || item.descr)) || "";
     if (typeof text === "function") text = text();
+    var media = (window as any).__ottMedia;
+    if (media && media.description) text = media.description(item, text);
     return metadataHtml(text);
 }
 
-/**
- * Start archive playback at a given Unix timestamp.
- *
- * Mirrors the monolith's playArchive() in stbPlayer.js: updates OSD,
- * computes the current program (or a synthetic hour block when EPG is
- * missing), then either opens a fresh stbPlay() with the provider's
- * archive URL or seeks within the existing stream when the program
- * has not changed.
- *
- * @param e - Archive start time in seconds (Unix).
- * Side effects: Sets playTime, playType, fileArchive, archivePos;
- *               calls stbStop/stbPlay/stbSetPosTime via window globals.
- */
-export function playArchive(e: number): void {
-    var w = window as any;
-    var t = curProg;
-    // Defensive: clear any stale ticker before stbPlay stbStop path runs.
-    // stbPlay clears it too, but only on the happy path; if stbPlay throws
-    // before ticker init, this would leak.
-    clearPlayTimeInterval();
-    // Set archive playType before updateArchiveInfo so nested updateChanelInfo
-    // sees archive mode (not live virtual timeshift) when EPG is missing.
-    playTime = 0;
-    playType = Math.floor(e);
-    w.playType = playType;
-    w.playTime = playTime;
-    updateArchiveInfo(e);
-    if (w.sInfoRew) w.showChanelInfo(1);
-    var r = curList[primaryIndex];
-    // Prefer EPG program; else synthetic window from updateArchiveInfo (_prog100
-    // rolling 1h/80% when no EPG); else legacy clock-hour like stbPlayer.js.
-    var s = epgArray[curProg];
-    if (!s) {
-        if (
-            _prog100 &&
-            typeof _prog100.time === "number" &&
-            typeof _prog100.time_to === "number" &&
-            isFinite(_prog100.time) &&
-            isFinite(_prog100.time_to)
-        ) {
-            s = _prog100;
-        } else {
-            s = {
-                descr: "",
-                name: "",
-                time: Math.floor(e / 3600) * 3600,
-                time_to: (Math.floor(e / 3600) + 1) * 3600,
-            };
-        }
-    }
-    // Catchup URL templates / flussonic archive-{start}-{duration} need end > start.
-    // Clock-hour near the boundary can yield duration 0 → proxy HTML → levelParsingError.
-    if (!isFinite(e) || e <= 0) {
-        console.error("[playArchive] invalid archive start", e);
-        return;
-    }
-    if (!(s.time_to > e)) {
-        s = {
-            descr: s.descr || "",
-            name: s.name || "",
-            time: typeof s.time === "number" && isFinite(s.time) ? s.time : e,
-            time_to: e + 3600,
-        };
-    }
-    if (!fileArchive || t != curProg) {
-        if (w.sStopPlay) w.stbStop();
-        w.stbPlay(
-            w.getArchiveUrl(r, e, s.time_to, s),
-            fileArchive ? e - s.time : 0
-        );
-    } else {
-        w.stbSetPosTime(e - s.time);
-    }
+/** Decode the classic entrypoint; archive decisions belong to its controller. */
+export function playArchive(epoch: number): void {
+    (window as any).__ottClassicArchive.open(epoch);
 }
 
 /**
@@ -3185,14 +2470,32 @@ export function playArchive(e: number): void {
  * - Populates DOM: #programm_name, #programm_name2, #programm_duration,
  *   #begin_time, #end_time, #nprogramm_name, #nbegin_time, #nend_time,
  *   #programm_descr, #progress, #progress_r, #progress_div background.
- * - Calls `window.updateChanelInfo` to refresh the OSD.
- * - Calls `getEPGchanelCached` if seek crossed the EPG program window.
+ * - Calls `window.updateChannelInfo` to refresh the OSD.
+ * - Calls `getChannelEpgCached` if seek crossed the EPG program window.
  */
 export function updateArchiveInfo(position: number): void {
+    (window as any).__ottClassicArchive.update(position);
+}
+
+/** Render the coordinator's immutable selection; rendering never requests media or EPG. */
+function renderArchiveInfo(model: ArchiveView): void {
+    var position = model.position;
     archivePos = position;
     var w = window as any;
-    var channelId = curList[primaryIndex];
-    var prog: EPGEntry | null = null;
+    var channelId = model.context.host.id;
+    // The archive adapter already projected this schedule and selection.
+    epgArray = w.epgArray;
+    curProg = w.curProg;
+    var prog: EPGEntry = model.current
+        ? model.current.payload
+        : {
+              descr: "",
+              name: "",
+              time: model.window.start,
+              time_to: model.window.end,
+          };
+    playType = w.playType;
+    playTime = w.playTime;
 
     // Update channel header info
     var chEl = document.getElementById("channel_name");
@@ -3206,29 +2509,6 @@ export function updateArchiveInfo(position: number): void {
     }
     var chNumEl = document.getElementById("channel_number");
     if (chNumEl) chNumEl.innerHTML = "" + (primaryIndex + 1);
-
-    // Find current program in epgArray
-    var prevProg = curProg;
-    var idx = epgArray.findIndex(function (e) {
-        return e.time_to > position && e.time <= position;
-    });
-
-    if (idx !== -1) {
-        curProg = idx;
-        prog = epgArray[idx];
-    } else {
-        // No EPG: rolling 1h lookback window with playhead at ~80%
-        // (same as live virtualTimeshiftProg — avoids clock-hour "17:00" bars).
-        curProg = idx;
-        var lookback = 3600;
-        var total = lookback / 0.8;
-        prog = {
-            descr: "",
-            name: "",
-            time: position - lookback,
-            time_to: position - lookback + total,
-        };
-    }
 
     _prog100 = prog;
     w._prog100 = prog;
@@ -3247,7 +2527,6 @@ export function updateArchiveInfo(position: number): void {
     var elapsed = position - (prog ? prog.time : position);
     var pct = Math.min(100, Math.max(0, (elapsed / duration) * 100));
     if (progressEl) progressEl.style.width = pct + "%";
-    var nowSec = Date.now() / 1000;
     // remainingPct: use archive position (not clock time) since prog.time may be synthetic
     var remainingPct =
         prog && prog.time_to > position
@@ -3269,26 +2548,9 @@ export function updateArchiveInfo(position: number): void {
     else if (endTimeEl) endTimeEl.textContent = "";
 
     // Duration / current time
-    // Inline time2str — not re-exported from utils/helpers
-    var progStartStr = (function () {
-        var d = new Date((prog ? prog.time : position) * 1000);
-        var days = (
-            typeof _ === "function"
-                ? _("Su Mo Tu We Th Fr Sa")
-                : "Su Mo Tu We Th Fr Sa"
-        ).split(" ");
-        return (
-            days[d.getDay()] +
-            "&nbsp;" +
-            ("0" + d.getDate()).slice(-2) +
-            "." +
-            ("0" + (d.getMonth() + 1)).slice(-2) +
-            "&nbsp;" +
-            ("0" + d.getHours()).slice(-2) +
-            ":" +
-            ("0" + d.getMinutes()).slice(-2)
-        );
-    })();
+    var progStartStr = metadataText(
+        formatLocaleDateTime(prog ? prog.time : position)
+    );
     var durationEl = document.getElementById("programm_duration");
     if (durationEl && prog) {
         var arcTime = time2time(position);
@@ -3324,245 +2586,59 @@ export function updateArchiveInfo(position: number): void {
         descrEl.innerHTML = "";
     }
 
-    // Next program
-    var nextProgIdx = idx + 1;
-    if (nextProgIdx <= 0) {
-        nextProgIdx = epgArray.findIndex(function (e) {
-            return e.time > position;
-        });
-    }
-    var nprogramNameEl = document.getElementById("nprogramm_name");
+    // The controller supplies the next programme independently of array indices.
+    var nextProg = model.next ? model.next.payload : null;
+    var nextProgramNameElement = document.getElementById("nprogramm_name");
     var nbeginTimeEl = document.getElementById("nbegin_time");
     var nendTimeEl = document.getElementById("nend_time");
-    if (
-        nextProgIdx > -1 &&
-        nextProgIdx < epgArray.length - 1 &&
-        epgArray[nextProgIdx]
-    ) {
-        var nextProg = epgArray[nextProgIdx];
-        if (nprogramNameEl) nprogramNameEl.textContent = nextProg.name;
+    if (nextProg) {
+        if (nextProgramNameElement)
+            nextProgramNameElement.textContent = nextProg.name;
         if (nbeginTimeEl) nbeginTimeEl.textContent = time2time(nextProg.time);
         if (nendTimeEl)
             nendTimeEl.textContent =
                 "" + Math.round((nextProg.time_to - nextProg.time) / 60);
     } else {
-        if (nprogramNameEl) nprogramNameEl.innerHTML = "  ";
+        if (nextProgramNameElement) nextProgramNameElement.innerHTML = "  ";
         if (nbeginTimeEl) nbeginTimeEl.textContent = "";
         if (nendTimeEl) nendTimeEl.textContent = "";
     }
 
-    // Trigger channel info refresh
-    if (typeof w.updateChanelInfo === "function") {
-        w.updateChanelInfo(listChannel);
-    }
-
-    // EPG re-fetch on seek-cross-boundary (stbPlayer.js:1744-1746)
-    // If curProg changed and bar is not visible, auto-show
-    if (w.sInfoChange && prevProg !== curProg && !$("#info1").is(":visible")) {
-        w.showChanelInfo(1);
-    }
-    // Re-fetch EPG if seek crossed program window boundary and we don't have
-    // enough future programs
-    if (prevProg !== curProg && typeof w.getEPGchanelCached === "function") {
-        // Check if next program is missing from epgArray
-        var needFetch = false;
-        if (nextProgIdx >= epgArray.length || !epgArray[nextProgIdx]) {
-            needFetch = true;
-        } else if (
-            nextProgIdx + 1 >= epgArray.length ||
-            !epgArray[nextProgIdx + 1]
-        ) {
-            needFetch = true;
-        }
-        if (needFetch) {
-            w.getEPGchanelCached(
-                channelId,
-                function (_chId: number, data: EPGEntry[] | null) {
-                    if (data && data.length) {
-                        epgArray = data;
-                        setCurProg(_chId, data, undefined as any);
-                    }
-                }
-            );
-        }
+    if (w.sInfoChange && model.changed && !$("#info1").is(":visible")) {
+        w.showChannelInfo(1, null);
     }
 }
+if (typeof window !== "undefined")
+    (window as any).__ottRenderArchive = renderArchiveInfo;
 
 /**
- * Stop archive playback and return to live TV for the current channel.
- * No-op if playback has not started, or if the current channel is not
- * an archive-capable (`rec`) channel.
+ * Pause live playback at the current broadcast time for archive resume.
+ * Requires a playing decoder and archive retention on the selected channel.
+ * Guide completion and parental access are checked before entering a paused
+ * archive target; this does not open a new stream or return archive playback live.
  *
- * Side effects: refreshes the EPG window, resets playType/playTime, and
- * pauses the underlying video element.
+ * Side effects: Requests guide data, updates playback state/UI and pauses decoder.
  */
-export function liveStop(): void {
+export function pauseLivePlayback(): void {
     if (!stbIsPlaying()) return;
-    var e = curList[primaryIndex];
-    if (!channels[e].rec) return;
-    getEPGchanelCached(e, function (t: number, e: any) {
-        var r: any[] = [];
-        if (e !== null && e.length) {
-            r = e
-                .filter(function (e: any) {
-                    var ch = channels[t];
-                    return ch
-                        ? e.time > Date.now() / 1e3 - (ch.rec ?? 0) * 60 * 60
-                        : false;
-                })
-                .sort(function (e: any, t: any) {
-                    return e.time - t.time;
-                });
-        }
-        epgArray = r;
-        setCurProg(t, e, undefined as any);
-        playType = Math.round(Date.now() / 1e3);
-        playTime = 0;
-        if (typeof window.showChanelInfo === "function")
-            window.showChanelInfo(2);
-        if (typeof window.showShift === "function")
-            window.showShift(window._("Pause"));
-        stbPause();
-    });
+    (window as any).__ottClassicArchive.pauseLive();
+}
+
+/** Decode the existing remote action at the compatibility boundary. */
+export function shiftArchive(delta: number): void {
+    (window as any).__ottClassicPlayback.shift(delta);
 }
 
 /**
- * Apply a seek inside the current archive stream, clamped to [0, len-15].
- * No-op when the platform cannot set the playback position.
- * Handles live TV (playType === 0) as a clock-skip by calling timeShift.
+ * Interactive OSD for a manual playback offset.
+ * Opens a live/archive/VOD offset dialog; number/direction keys accumulate seconds.
+ * Enter or three seconds of inactivity submits to the mode-aware seek controller.
+ * Return/Exit cancels. Session replacement rejects even an already queued timer.
  *
- * @param offset - Target offset in seconds from the start of the stream.
+ * @param initialDelta - Initial signed offset in seconds.
+ * Side effects: Owns a dialog handler/timer and submits through shiftArchive().
  */
-function seekArchive(offset: number): void {
-    var w = window as any;
-    if (typeof w.stbSetPosTime !== "function" || !videoElement) return;
-    // Guard for media sentinel (playType < 0) only — live (playType === 0) is allowed
-    if (playType < 0 && playType !== -99999999999) return;
-    if (playType === 0) {
-        // Clock skip on live: offset is relative seconds from now
-        var delta = offset;
-        if (typeof window.timeShift === "function") window.timeShift(-delta);
-        return;
-    }
-    var len: number =
-        typeof (w.stbGetLen as any) === "function" ? w.stbGetLen() : 0;
-    if (offset < 0) offset = 0;
-    if (len && offset > len - 15) offset = len - 15;
-    w.stbSetPosTime(offset);
-}
-
-/**
- * Shift the archive playback position by a delta (positive = forward, negative = backward).
- * Accumulates the delta and debounces the actual seek to ~500 ms, matching the
- * monolith's behaviour so a stream of key presses becomes one seek.
- *
- * @param e - Delta in seconds (negative = rewind, positive = forward, -6e6 = to beginning).
- * Side effects: Mutates `_shiftSec`, `archivePos`; shows a shift OSD; debounces
- *               a call to `_shiftArchive` via a setTimeout.
- */
-export function shiftArchive(e: number): void {
-    var w = window as any;
-    if (e === -6e6) {
-        _shiftSec += e;
-        _shiftArchive();
-        return;
-    }
-    _shiftSec += e;
-    clearTimeout(_shiftTimer);
-    if (w.sInfoRew && typeof w.showChanelInfo === "function")
-        w.showChanelInfo(1);
-    if (typeof w.showShift === "function") w.showShift(step2text(_shiftSec));
-    _shiftTimer = setTimeout(_shiftArchive, 500);
-}
-
-/**
- * Apply the accumulated shift delta. Dispatches by current playType:
- *  - live (playType === 0): negative → timeShift(-delta), positive → restart live
- *  - media (playType < 0): relative stbSetPosTime, clamped
- *  - archive (playType > 0): shift playType by delta+playTime, re-playArchive
- *    if the result is still in the past, else drop to live.
- */
-function _shiftArchive(): void {
-    var w = window as any;
-    var e = _shiftSec;
-    _shiftSec = 0;
-    clearTimeout(_shiftTimer);
-    if (!e) return;
-    if (!playType) {
-        if (e < 0) {
-            if (typeof w.timeShift === "function") w.timeShift(-e);
-        } else {
-            if (typeof w.showShift === "function")
-                w.showShift((w._ && w._("Restart stream")) || "Restart stream");
-            if (typeof w.playChannel === "function")
-                w.playChannel(catIndex, primaryIndex);
-        }
-        return;
-    }
-    function announce(): void {
-        if (e === -6e6) {
-            if (typeof w.showShift === "function")
-                w.showShift((w._ && w._("To begining")) || "To beginning");
-        } else {
-            if (typeof w.showShift === "function") w.showShift(step2text(e));
-        }
-    }
-    if (playType < 0) {
-        var newPos = Math.max(
-            (typeof w.stbGetPosTime === "function" ? w.stbGetPosTime() : 0) + e,
-            0
-        );
-        var len = typeof w.stbGetLen === "function" ? w.stbGetLen() : 0;
-        if (len && newPos > len) return;
-        if (typeof w.stbSetPosTime === "function") w.stbSetPosTime(newPos);
-        announce();
-        if (w.sInfoRew && typeof w.showChanelInfo === "function")
-            w.showChanelInfo(1);
-        return;
-    }
-    playType = playType + e + playTime;
-    (w as any).playType = playType;
-    if (playType < Date.now() / 1e3) {
-        announce();
-        playArchive(playType);
-    } else {
-        if (typeof w.showShift === "function")
-            w.showShift((w._ && w._("Live")) || "Live");
-        if (typeof w.playChannel === "function")
-            w.playChannel(catIndex, primaryIndex);
-    }
-}
-
-/**
- * Format a shift delta (seconds) as a localized ">> mm:ss / << mm:ss" string.
- *
- * @param e - Delta in seconds.
- * Side effects: Reads global window._ for localization.
- */
-function step2text(e: number): string {
-    if (!e) return "&nbsp;";
-    var abs = Math.abs(e);
-    var m = Math.floor(abs / 60);
-    var s = abs % 60;
-    var w = window as any;
-    var _ =
-        (w._ && w._.bind(w)) ||
-        function (s: string) {
-            return s;
-        };
-    var prefix = e > 0 ? ">> " : "<< ";
-    return prefix + (m ? m + _(" m ") : "") + (s ? s + _(" s") : "");
-}
-
-/**
- * Interactive OSD for manual archive position selection.
- * Opens a dialog that accumulates a delta via number keys, then calls
- * shiftArchive(delta) after a 3-second idle timeout.
- *
- * @param initialDelta - Initial delta offset (seconds).
- * Side effects: Shows/hides a dialog box; calls shiftArchive().
- */
-export function shiftArchiveSelect(initialDelta: number): void {
+export function showPlaybackSeekDialog(initialDelta: number): void {
     var w = window as any;
     // Legacy stbPlayer.js:6205-6304
     var chId = curList[primaryIndex];
@@ -3571,19 +2647,147 @@ export function shiftArchiveSelect(initialDelta: number): void {
     var i = 0;
     var t: any = null;
     var keys = w.keys || {};
+    var context = w.__ottClassicPlayback.context();
+    var finished = false;
+    var revision = 0;
+    var previewNode: any = null;
+    var previewOwner = { refresh: renderPreview, suspended: false };
+    function clearPreview(): void {
+        if (previewNode && previewNode.__ottSeekPreviewOwner === previewOwner) {
+            delete previewNode.__ottSeekPreviewOwner;
+            previewNode.style.display = "";
+            var label = previewNode.querySelector("span");
+            if (label) label.style.left = "";
+        }
+        previewNode = null;
+    }
+    function current(): boolean {
+        // Host callbacks may synchronously replace or finish this dialog.
+        return (
+            !finished &&
+            context.isCurrent() &&
+            submit.current() &&
+            !finished &&
+            w.dialogBoxKeyHandler === handler
+        );
+    }
+    function renderPreview(): void {
+        if (!current()) {
+            finish(false);
+            return;
+        }
+        if (previewOwner.suspended) return;
+        var bar = document.getElementById("progress_div");
+        var marker = document.getElementById("progress_span");
+        if (!bar || !marker || typeof bar.getBoundingClientRect !== "function")
+            return;
+        var rect = bar.getBoundingClientRect();
+        // Modern moves this shared bar out of #info1. Its actual geometry and
+        // visibility, rather than the Classic footer, determine admission.
+        if (
+            !(rect.width > 0 && rect.height > 0) ||
+            (w.getComputedStyle &&
+                w.getComputedStyle(bar).visibility === "hidden")
+        ) {
+            clearPreview();
+            return;
+        }
+        var preview = context.previewOffset(i);
+        if (!current()) {
+            finish(false);
+            return;
+        }
+        var plan = preview && preview.plan;
+        var finite = plan && plan.action === "seek";
+        var target = finite
+            ? plan.position
+            : plan && plan.action === "open-archive"
+              ? plan.archiveStart
+              : plan && plan.action === "go-live"
+                ? preview.now
+                : NaN;
+        var programme = w._prog100;
+        if (!finite && !(programme && programme.time_to > programme.time))
+            programme = virtualTimeshiftProg(preview && preview.now);
+        var start = finite ? 0 : programme.time;
+        var end = finite ? preview.duration : programme.time_to;
+        if (
+            !isFinite(target) ||
+            !isFinite(start) ||
+            !isFinite(end) ||
+            end <= start
+        ) {
+            clearPreview();
+            return;
+        }
+        if (previewNode !== marker) clearPreview();
+        previewNode = marker;
+        previewNode.__ottSeekPreviewOwner = previewOwner;
+        var span = marker.querySelector("span");
+        if (!span) return;
+        span.textContent = finite
+            ? formatPlaybackTime(target)
+            : formatClockTime(target);
+        span.style.left = "";
+        marker.style.display = "block";
+        var fraction = Math.max(
+            0,
+            Math.min(1, (target - start) / (end - start))
+        );
+        marker.style.top = rect.top - rect.height + "px";
+        marker.style.left =
+            Math.max(
+                rect.left,
+                Math.min(
+                    rect.right - marker.offsetWidth,
+                    rect.left + fraction * rect.width - marker.offsetWidth / 2
+                )
+            ) + "px";
+        // Both skins keep the label intrinsically sized, including its glyphs.
+        var labelRect = span.getBoundingClientRect();
+        span.style.left =
+            Math.max(0, -labelRect.left) -
+            Math.max(0, labelRect.right - w.innerWidth) +
+            "px";
+    }
+    var submit = w.__ottClassicPlayback.guard(function (): void {
+        shiftArchive(i);
+    });
+    function finish(apply: boolean): void {
+        if (finished) return;
+        finished = true;
+        if (w.__ottSeekPreview === previewOwner) delete w.__ottSeekPreview;
+        revision++;
+        clearTimeout(t);
+        if (w.removeEventListener)
+            w.removeEventListener("resize", renderPreview);
+        clearPreview();
+        // A retired dialog cannot seek or hide a replacement dialog.
+        if (w.dialogBoxKeyHandler !== handler || !context.isCurrent()) return;
+        $("#dialogbox").hide();
+        if (apply) submit();
+        else if (typeof w.infoBarHide === "function") w.infoBarHide();
+        if (w.dialogBoxKeyHandler === handler) w.dialogBoxKeyHandler = null;
+    }
     function r(delta: number): void {
+        if (!current()) {
+            finish(false);
+            return;
+        }
         clearTimeout(t);
         i += delta;
+        previewOwner.suspended = false;
+        renderPreview();
+        if (finished) return;
         var stepEl = document.getElementById("step");
-        if (stepEl && typeof w.step2text === "function")
-            stepEl.innerHTML = w.step2text(i);
+        if (stepEl && typeof w.formatSeekOffset === "function")
+            stepEl.innerHTML = w.formatSeekOffset(i);
+        var expected = ++revision;
         t = setTimeout(function () {
-            $("#dialogbox").hide();
-            if (w.tooltip) w.tooltip.style.display = "";
-            shiftArchive(i);
+            if (expected === revision) finish(true);
         }, 3000);
     }
-    var btnDiv = w.btnDiv;
+    var renderButtonHint = w.renderButtonHint;
     $("#dialogbox")
         .html(
             w._("Rewind") +
@@ -3602,16 +2806,16 @@ export function shiftArchiveSelect(initialDelta: number): void {
                 "</div>&nbsp;+/- " +
                 w._("10 Seconds") +
                 "<br/>" +
-                (typeof btnDiv === "function"
-                    ? btnDiv(keys.ENTER, w.strENTER, "Go to") +
-                      btnDiv(keys.RETURN, w.strRETURN, "Close")
+                (typeof renderButtonHint === "function"
+                    ? renderButtonHint(keys.ENTER, w.strENTER, "Go to") +
+                      renderButtonHint(keys.RETURN, w.strRETURN, "Close")
                     : "")
         )
         .show();
-    if (w.sInfoRew && typeof w.showChanelInfo === "function")
-        w.showChanelInfo(1);
-    r(initialDelta);
-    w.dialogBoxKeyHandler = function (e: number): void {
+    if (w.sInfoRew && typeof w.showChannelInfo === "function")
+        w.showChannelInfo(1, null);
+    var handler = function (e: number): void {
+        if (finished || w.dialogBoxKeyHandler !== handler) return;
         switch (e) {
             case keys.N1:
                 r(-(w.s13dur || 0));
@@ -3647,69 +2851,37 @@ export function shiftArchiveSelect(initialDelta: number): void {
                 return;
             case keys.EXIT:
             case keys.RETURN:
-                $("#dialogbox").hide();
-                if (typeof w.infoBarHide === "function") w.infoBarHide();
-                if (w.tooltip) w.tooltip.style.display = "";
-                clearTimeout(t);
+                finish(false);
                 return;
             case keys.ENTER:
-                $("#dialogbox").hide();
-                clearTimeout(t);
-                shiftArchive(i);
-                if (w.tooltip) w.tooltip.style.display = "";
+                finish(true);
                 return;
             default:
                 return;
         }
     };
+    w.dialogBoxKeyHandler = handler;
+    w.__ottSeekPreview = previewOwner;
+    if (w.addEventListener) w.addEventListener("resize", renderPreview);
+    var screen =
+        w.__ottClassicScreenPort && w.__ottClassicScreenPort.screens.current();
+    if (screen && screen.kind === "dialog")
+        screen.own(function () {
+            finish(false);
+        });
+    r(initialDelta);
 }
 
-export function timeShift(n: number): void {
-    var w = window as any;
-    var chId = curList[primaryIndex];
-    var ch = channels[chId];
-    if (!ch || !ch.rec) return;
-    if (typeof w.getEPGchanelCached !== "function") {
-        // No EPG helper — seek by delta using archivePos as the base time
-        if (n > 0) playArchive(Date.now() / 1000 - n);
-        return;
-    }
-    w.getEPGchanelCached(chId, function (_t: any, epgData: EPGEntry[] | null) {
-        var r: EPGEntry[] = [];
-        if (
-            epgData !== null &&
-            epgData !== undefined &&
-            (epgData as any).length
-        ) {
-            r = (epgData as EPGEntry[])
-                .filter(function (e) {
-                    return e.time > Date.now() / 1000 - ch!.rec! * 60 * 60;
-                })
-                .sort(function (a, b) {
-                    return a.time - b.time;
-                });
-        }
-        epgArray = r;
-        window.epgArray = r;
-        setCurProg(chId, epgData, undefined);
-        window.curProg = curProg;
-        setCurrent(catIndex, primaryIndex, true);
-        if (n) {
-            var delta = Math.round(Date.now() / 1000) - n;
-            if (typeof w.showShift === "function") w.showShift(step2text(-n));
-            playArchive(delta);
-        } else {
-            if (typeof w.showShift === "function")
-                w.showShift(
-                    (w._ && w._("Archive - begin")) || "Archive - begin"
-                );
-            var now = Date.now() / 1000;
-            var s = r.findIndex(function (e) {
-                return e.time_to >= now && e.time <= now;
-            });
-            if (s >= 0 && r[s]) playArchive(r[s].time);
-        }
-    });
+/**
+ * Replay archive content relative to the current live broadcast time.
+ * Positive seconds select now minus offset; zero selects the airing programme's
+ * start, not the live edge. Negative/nonfinite values are rejected by the owner.
+ * Guide, access and retention checks may complete after this function returns.
+ */
+export function replayFromLiveOffset(offset: number): void {
+    // Keep timeShift's one-argument ABI after ES5 lowering. The internal caller
+    // may suppress already-previewed feedback; undefined retains normal feedback.
+    (window as any).__ottClassicArchive.rewind(offset, arguments[1]);
 }
 
 /**
@@ -3764,16 +2936,93 @@ function playingChannelIdxInCategory(catIdx: number): number {
     return 0;
 }
 
-export function bucketsList(catIdx: number, _channelIdx?: number): void {
-    var w = window as any;
-    var catsList = catsArray || [];
+// Keep virtual-category visibility in the selector only. The catalog, playback
+// category indices, Favorites contents and remote APIs retain their full view.
+var categoryRowsProjection: {
+    labels: string[];
+    indices: number[];
+    ids: (string | null)[];
+    source: string[];
+} | null = null;
 
-    w.selIndex =
-        typeof catIdx === "number" && catIdx >= 0 && catIdx < catsList.length
-            ? catIdx
-            : 0;
-    w.listArray = catsList;
-    w.listDataArray = catsList;
+function isCategorySelectionList(): boolean {
+    var w = window as any;
+    return (
+        w.listArray === catsArray ||
+        !!(
+            categoryRowsProjection &&
+            w.listArray === categoryRowsProjection.labels
+        )
+    );
+}
+
+function categoryRowIndex(row: number): number {
+    var w = window as any;
+    var projection = categoryRowsProjection;
+    if (typeof row !== "number" || !(row >= 0) || row % 1) return -1;
+    if (!projection || w.listArray !== projection.labels)
+        return row < catsArray.length ? row : -1;
+    if (projection.source !== catsArray || row >= projection.indices.length)
+        return -1;
+    var index = projection.indices[row];
+    var id = w.__ottChannels?.group?.(index) ?? null;
+    return id === projection.ids[row] ? index : -1;
+}
+
+function setCategoryRows(selected: number): void {
+    var w = window as any;
+    var source = catsArray || [];
+    var indices: number[] = [];
+    var ids: (string | null)[] = [];
+    source.forEach(function (_label: string, index: number) {
+        var id = w.__ottChannels?.group?.(index) ?? null;
+        if (
+            (id === "system:all" && w.sShowAllCategory === 0) ||
+            (id === "system:favorites" && w.sShowFavoritesCategory === 0)
+        )
+            return;
+        indices.push(index);
+        ids.push(id);
+    });
+    if (indices.length === source.length) {
+        categoryRowsProjection = null;
+        w.listArray = source;
+    } else {
+        var labels = indices.map(function (index) {
+            return source[index];
+        });
+        categoryRowsProjection = {
+            ids: ids,
+            indices: indices,
+            labels: labels,
+            source: source,
+        };
+        w.listArray = labels;
+    }
+    w.listDataArray = w.listArray;
+    w.selIndex = Math.max(0, indices.indexOf(selected));
+}
+
+export function bucketsList(
+    catIdx: number,
+    _channelIdx?: number,
+    view?: any
+): void {
+    var w = window as any;
+    if (!view && w.__ottActiveProviderDriver?.catalogBrowser?.categories())
+        return;
+    if (!view && w.__ottChannels) w.__ottChannels.refresh();
+    if (view) {
+        categoryRowsProjection = null;
+        w.listArray = view.labels;
+        w.listDataArray = view.labels;
+        w.selIndex =
+            typeof catIdx === "number" &&
+            catIdx >= 0 &&
+            catIdx < view.labels.length
+                ? catIdx
+                : 0;
+    } else setCategoryRows(catIdx);
     w.getListItemFn = function (item: string, idx: number): string {
         return (
             "&nbsp;&nbsp;" +
@@ -3787,39 +3036,39 @@ export function bucketsList(catIdx: number, _channelIdx?: number): void {
     var detailEl = document.getElementById("listDetail");
     if (detailEl) detailEl.innerHTML = "";
 
-    w.detailListActionFn = function () {};
-    w.listKeyHandlerFn = bucketsKeyHandler;
+    w.detailListActionFn = view && view.detail ? view.detail : function () {};
+    w.listKeyHandlerFn = view ? view.key : bucketsKeyHandler;
 
     var captionEl = document.getElementById("listCaption");
     if (captionEl) captionEl.innerHTML = w._("Category selection");
 
-    var podvalEl = document.getElementById("listPodval");
-    if (podvalEl) {
-        var html = w.btnDiv(
+    var footerElement = document.getElementById("listPodval");
+    if (footerElement) {
+        var html = w.renderButtonHint(
             w.keys.RED,
             "",
             w._(w.strPlayPause || strPlayPause),
             w.strPRECH
         );
-        if (!sFavorites) {
-            html += w.btnDiv(w.keys.YELLOW, "", w._(w.strTools), "0");
+        if (!view && !sFavorites) {
+            html += w.renderButtonHint(w.keys.YELLOW, "", w._(w.strTools), "0");
         }
-        podvalEl.innerHTML = html;
+        footerElement.innerHTML = html;
     }
 
-    if (!sFavorites) {
+    if (!view && !sFavorites) {
         var popupHtml =
-            w.btnDiv(w.keys.N1, "1", w._("Move category up")) +
+            w.renderButtonHint(w.keys.N1, "1", w._("Move category up")) +
             "<br/>" +
-            w.btnDiv(w.keys.N7, "7", w._("Move category down")) +
+            w.renderButtonHint(w.keys.N7, "7", w._("Move category down")) +
             "<br/>" +
-            w.btnDiv(w.keys.N3, "3", w._("Create category")) +
+            w.renderButtonHint(w.keys.N3, "3", w._("Create category")) +
             "<br/>" +
-            w.btnDiv(w.keys.N6, "6", w._("Rename category")) +
+            w.renderButtonHint(w.keys.N6, "6", w._("Rename category")) +
             "<br/>" +
-            w.btnDiv(w.keys.N9, "9", w._("Copy category")) +
+            w.renderButtonHint(w.keys.N9, "9", w._("Copy category")) +
             "<br/>" +
-            w.btnDiv(w.keys.N8, "8", w._("Delete category"));
+            w.renderButtonHint(w.keys.N8, "8", w._("Delete category"));
         $("#listPopUp").html(popupHtml);
     }
     $("#listPopUp").hide();
@@ -3827,12 +3076,19 @@ export function bucketsList(catIdx: number, _channelIdx?: number): void {
     if (typeof w.showPage === "function") w.showPage();
 }
 
+(window as any).__ottCategoryListView = {
+    show: function (view: any): void {
+        bucketsList(view.selected || 0, undefined, view);
+    },
+};
+
 /**
  * Key handler for the category list (buckets) view.
  * Supports:
  * - Number keys 1-9 for direct category jump.
- * - LEFT/RW/PREV → popup list or close.
- * - RIGHT/ENTER → open channels list for selected category.
+ * - LEFT/RIGHT → configured Dune navigation or shared list paging.
+ * - LEFT in Dune mode, RW/PREV → popup list or close.
+ * - RIGHT in Dune mode, ENTER → open channels list for selected category.
  * - FF/NEXT → next category.
  * - RED/PLAY/PAUSE/PRECH → records list for category.
  * - RETURN → close.
@@ -3841,55 +3097,62 @@ export function bucketsList(catIdx: number, _channelIdx?: number): void {
  * @param keyCode - The pressed key code.
  * @returns `true` if handled, `false` to bubble up.
  *
- * Side effects: Delegates to moveChannel, saveChannelsCats, showPage, etc.
+ * Side effects: Delegates to moveSelectedChannelOrCategory, saveChannelsCats, showPage, etc.
  */
 export function bucketsKeyHandler(keyCode: number): boolean {
     var w = window as any;
     var keys = w.keys;
     if (!keys) return false;
+    var selectedCategory = categoryRowIndex(w.selIndex);
 
     // Popup actions for category management
     if ($("#listPopUp").is(":visible")) {
         switch (keyCode) {
+            case keys.RETURN:
+            case keys.EXIT:
+            case keys.N0:
+            case keys.YELLOW:
+            case keys.TOOLS:
+                $("#listPopUp").hide();
+                return true;
             case keys.N1:
-                moveChannel(-1);
+                moveSelectedChannelOrCategory(-1);
                 return true;
             case keys.N7:
-                moveChannel(1);
+                moveSelectedChannelOrCategory(1);
                 return true;
             case keys.N3: {
                 var name = prompt(w._("Enter category name"));
                 if (name && name.trim()) {
                     name = name.trim();
-                    catsArray.push(name);
-                    cats[name] = [];
-                    saveChannelsCats();
-                    w.listArray = catsArray;
-                    w.listDataArray = catsArray;
-                    w.selIndex = catsArray.length - 1;
+                    var created = w.__ottChannels.change("create", name);
+                    if (!created) return true;
+                    setCategoryRows(w.__ottChannels.index(created));
                     if (typeof w.showPage === "function") w.showPage();
                 }
                 return true;
             }
             case keys.N6: {
-                var oldName = catsArray[w.selIndex];
+                var oldName = catsArray[selectedCategory];
                 if (!oldName) return true;
                 var newName = prompt(w._("Enter new category name"), oldName);
                 if (newName && newName.trim() && newName.trim() !== oldName) {
                     newName = newName.trim();
-                    cats[newName] = cats[oldName];
-                    delete cats[oldName];
-                    catsArray[w.selIndex] = newName;
-                    if (w.catIndex === oldName) w.catIndex = newName;
-                    saveChannelsCats();
-                    w.listArray = catsArray;
-                    w.listDataArray = catsArray;
+                    if (
+                        !w.__ottChannels.change(
+                            "rename",
+                            w.__ottChannels.group(selectedCategory),
+                            newName
+                        )
+                    )
+                        return true;
+                    setCategoryRows(selectedCategory);
                     if (typeof w.showPage === "function") w.showPage();
                 }
                 return true;
             }
             case keys.N9: {
-                var srcName = catsArray[w.selIndex];
+                var srcName = catsArray[selectedCategory];
                 if (!srcName) return true;
                 var copyName = prompt(
                     w._("Enter new category name"),
@@ -3897,34 +3160,44 @@ export function bucketsKeyHandler(keyCode: number): boolean {
                 );
                 if (copyName && copyName.trim()) {
                     copyName = copyName.trim();
-                    catsArray.push(copyName);
-                    cats[copyName] = (cats[srcName] || []).slice();
-                    saveChannelsCats();
-                    w.listArray = catsArray;
-                    w.listDataArray = catsArray;
-                    w.selIndex = catsArray.length - 1;
+                    var copied = w.__ottChannels.change(
+                        "create",
+                        copyName,
+                        w.__ottChannels.group(selectedCategory)
+                    );
+                    if (!copied) return true;
+                    setCategoryRows(w.__ottChannels.index(copied));
                     if (typeof w.showPage === "function") w.showPage();
                 }
                 return true;
             }
             case keys.N8: {
+                var visibleRow = w.selIndex;
                 if (catsArray.length <= 1) {
                     if (typeof w.showShift === "function")
                         w.showShift(w._("Cannot delete the last category"));
                     return true;
                 }
-                var delName = catsArray[w.selIndex];
+                var delName = catsArray[selectedCategory];
                 if (
                     delName &&
                     confirm(w._("Delete category") + ' "' + delName + '"?')
                 ) {
-                    delete cats[delName];
-                    catsArray.splice(w.selIndex, 1);
-                    if (w.selIndex >= catsArray.length)
-                        w.selIndex = catsArray.length - 1;
+                    if (
+                        !w.__ottChannels.change(
+                            "remove",
+                            w.__ottChannels.group(selectedCategory)
+                        )
+                    )
+                        return true;
                     saveChannelsCats();
-                    w.listArray = catsArray;
-                    w.listDataArray = catsArray;
+                    setCategoryRows(
+                        Math.min(selectedCategory, catsArray.length - 1)
+                    );
+                    w.selIndex = Math.max(
+                        0,
+                        Math.min(visibleRow, w.listArray.length - 1)
+                    );
                     if (typeof w.showPage === "function") w.showPage();
                 }
                 return true;
@@ -3949,18 +3222,25 @@ export function bucketsKeyHandler(keyCode: number): boolean {
         case keys.N7:
         case keys.N8:
         case keys.N9: {
-            var idx = keyCode - keys.N1;
+            var idx = categoryRowIndex(keyCode - keys.N1);
             if (
                 idx >= 0 &&
                 idx < catsArray.length &&
                 typeof w.channelsList === "function"
             ) {
+                if (
+                    w.__ottChannels.group(idx) === "system:favorites" &&
+                    openGlobalFavorites()
+                )
+                    return true;
                 w.channelsList(idx, playingChannelIdxInCategory(idx));
             }
             return true;
         }
 
         case keys.LEFT:
+            if (w.sArrowFun !== 2) return false;
+        // fallthrough
         case keys.RW:
         case keys.PREV:
             if (typeof w.popupList === "function") {
@@ -3971,19 +3251,35 @@ export function bucketsKeyHandler(keyCode: number): boolean {
             return true;
 
         case keys.RIGHT:
+            if (w.sArrowFun !== 2) return false;
+        // fallthrough
         case keys.ENTER:
+            if (selectedCategory < 0) return true;
+            if (
+                w.__ottChannels.group(selectedCategory) ===
+                    "system:favorites" &&
+                openGlobalFavorites()
+            )
+                return true;
             if (typeof w.channelsList === "function") {
                 w.channelsList(
-                    w.selIndex,
-                    playingChannelIdxInCategory(w.selIndex)
+                    selectedCategory,
+                    playingChannelIdxInCategory(selectedCategory)
                 );
             }
             return true;
 
         case keys.FF:
         case keys.NEXT: {
-            var nextCat =
-                w.selIndex < catsArray.length - 1 ? w.selIndex + 1 : 0;
+            var nextRow =
+                w.selIndex < w.listArray.length - 1 ? w.selIndex + 1 : 0;
+            var nextCat = categoryRowIndex(nextRow);
+            if (nextCat < 0) return true;
+            if (
+                w.__ottChannels.group(nextCat) === "system:favorites" &&
+                openGlobalFavorites()
+            )
+                return true;
             if (typeof w.channelsList === "function") {
                 w.channelsList(nextCat, playingChannelIdxInCategory(nextCat));
             }
@@ -3994,8 +3290,11 @@ export function bucketsKeyHandler(keyCode: number): boolean {
         case keys.PLAY:
         case keys.PAUSE:
         case keys.PRECH:
-            if (typeof w.catRecordsList === "function") {
-                w.catRecordsList(w.selIndex);
+            if (
+                selectedCategory >= 0 &&
+                typeof w.openSelectedChannelRecordings === "function"
+            ) {
+                w.openSelectedChannelRecordings(selectedCategory);
             }
             return true;
 
@@ -4008,30 +3307,8 @@ export function bucketsKeyHandler(keyCode: number): boolean {
     }
 }
 /**
- * Open the channel search prompt, then re-render the current category
- * filtered by the entered query.
- *
- * Hides the Actions popup, opens
- * the inline editor with caption "String for search" seeded from
- * stbGetItem("chSearch") (empty default), and on submit persists the new
- * query, filters the current category by channel_name, installs a fresh
- * listKeyHandler for the search view, updates listCaption/listPodval and
- * re-renders via showPage().
- *
- * Side effects:
- *  - Writes "chSearch" to stb storage on submit.
- *  - Mutates global listArray, listKeyHandler, listCaption, listPodval.
- *  - Hides #listPopUp.
- *
- * The installed listKeyHandler mirrors the original: YELLOW/TOOLS/N0
- * retrigger this function; ENTER plays the selected channel via
- * playChannel; GREEN/PLAY/PAUSE/N3 calls addChannel2bucket; RETURN/RW/PREV
- * (and LEFT when sArrowFun===2) returns to the unfiltered channelsList
- * preserving the prior position (listChannel).
- */
-/**
  * Search EPG programmes by title across the in-memory `epg` cache
- * (per-channel programmes already fetched by getEPGchanelCached).
+ * (per-channel programmes already fetched by getChannelEpgCached).
  * No network fetch — only the loaded window is searched.
  *
  * Flow:
@@ -4050,38 +3327,24 @@ export function bucketsKeyHandler(keyCode: number): boolean {
  */
 export function searchEpgByTitle(): void {
     var w = window as any;
+    var source = w.__ottClassicGuide.source();
     $("#listPopUp").hide();
 
     function runSearch(query: string): void {
-        var q = (query || "").toLowerCase();
+        if (source !== w.__ottClassicGuide.source()) return;
+        var q = query || "";
         if (!q) {
             if (typeof w.showShift === "function")
                 w.showShift(w._("Not found"));
             return;
         }
-        var results: any[] = [];
-        var chIds = Object.keys(epg);
-        for (var i = 0; i < chIds.length; i++) {
-            var chId = Number(chIds[i]);
-            var progs = epg[chId];
-            if (!progs || !progs.length) continue;
-            for (var j = 0; j < progs.length; j++) {
-                var p = progs[j];
-                if (p && p.name && p.name.toLowerCase().indexOf(q) !== -1) {
-                    var ch = channels[chId] || ({} as Channel);
-                    results.push({
-                        ch_id: chId,
-                        ch_name: ch.channel_name || ch.name || "",
-                        name: p.name,
-                        rec: ch.rec || 0,
-                        time: p.time,
-                        time_to: p.time_to,
-                    });
-                }
-            }
-        }
-        results.sort(function (a, b) {
-            return a.time - b.time;
+        var results: any[] = w.__ottClassicGuide.search(q).map(function (
+            item: any
+        ) {
+            var ch = channels[item.ch_id] || {};
+            item.ch_name = ch.channel_name || "";
+            item.rec = ch.rec || 0;
+            return item;
         });
 
         if (!results.length) {
@@ -4116,44 +3379,20 @@ export function searchEpgByTitle(): void {
         }
 
         function openForChannel(item: any): void {
-            // Find the (catIndex, primaryIndex) of item.ch_id across catsArray
-            var catIdx = -1;
-            var primaryIndex = -1;
-            for (var ci = 0; ci < catsArray.length; ci++) {
-                var list = cats[catsArray[ci]] || [];
-                var pi = list.indexOf(item.ch_id);
-                if (pi !== -1) {
-                    catIdx = ci;
-                    primaryIndex = pi;
-                    break;
+            if (item.sourceId !== w.__ottClassicGuide.source()) return;
+            var ref = w.__ottClassicGuide.reference(item.ch_id),
+                position = w.__ottClassicGuideScreen.position(item.ch_id);
+            if (!ref || ref.channelId !== item.channelId || !position) return;
+            w.__ottClassicGuideScreen.open(
+                1,
+                position[0],
+                position[1],
+                false,
+                item.programmeId,
+                function () {
+                    selectEpg();
                 }
-            }
-            if (catIdx === -1) return;
-            if (typeof setCurrent === "function")
-                setCurrent(catIdx, primaryIndex, true);
-            epg_ch_id = item.ch_id;
-            w.epg_ch_id = item.ch_id;
-            if (typeof epgList === "function")
-                epgList(catIdx, primaryIndex, false);
-            setTimeout(function () {
-                var idx = -1;
-                var arr = (w.listArray as any[]) || [];
-                for (var k = 0; k < arr.length; k++) {
-                    if (
-                        arr[k] &&
-                        arr[k].time === item.time &&
-                        arr[k].name === item.name
-                    ) {
-                        idx = k;
-                        break;
-                    }
-                }
-                if (idx !== -1) {
-                    w.selIndex = idx;
-                    if (typeof w.showPage === "function") w.showPage();
-                    if (typeof selectEpg === "function") selectEpg();
-                }
-            }, 50);
+            );
         }
 
         w.listArray = results;
@@ -4180,14 +3419,19 @@ export function searchEpgByTitle(): void {
         var captionEl = document.getElementById("listCaption");
         if (captionEl) captionEl.textContent = caption;
 
-        var podvalEl = document.getElementById("listPodval");
-        if (podvalEl) {
-            podvalEl.innerHTML =
-                (typeof w.btnDiv === "function"
-                    ? w.btnDiv(w.keys.RETURN, w.strRETURN, "Close", "")
+        var footerElement = document.getElementById("listPodval");
+        if (footerElement) {
+            footerElement.innerHTML =
+                (typeof w.renderButtonHint === "function"
+                    ? w.renderButtonHint(
+                          w.keys.RETURN,
+                          w.strRETURN,
+                          "Close",
+                          ""
+                      )
                     : "") +
-                (typeof w.btnDiv === "function"
-                    ? w.btnDiv(w.keys.ENTER, "", "Open", "")
+                (typeof w.renderButtonHint === "function"
+                    ? w.renderButtonHint(w.keys.ENTER, "", "Open", "")
                     : "");
         }
 
@@ -4217,217 +3461,9 @@ export function searchEpgByTitle(): void {
     if (typeof w.showEditKey === "function") w.showEditKey();
 }
 
+/** Keep the public device entry point; the search owner resolves stable targets. */
 export function searchChannel(): void {
-    var w = window as any;
-    $("#listPopUp").hide();
-    var editCaption = w._("String for search");
-    var saved =
-        typeof w.stbGetItem === "function"
-            ? w.stbGetItem("chSearch") || ""
-            : "";
-    var editvar = saved;
-    var setEdit = function (): void {
-        // Read window.editvar and #editvar input (user may have typed in the HTML input)
-        var inputEl = document.getElementById("editvar");
-        var inputVal = (inputEl && (inputEl as HTMLInputElement).value) || "";
-        var submitted = window.editvar || "";
-        if (!inputVal && !submitted) return;
-        saved = inputVal || submitted;
-        window.editvar = saved;
-        if (typeof w.stbSetItem === "function") w.stbSetItem("chSearch", saved);
-        setTimeout(function () {
-            if (w.listCatIndex === undefined) return;
-            var q = saved.toLowerCase();
-            var catList = cats[catsArray[w.listCatIndex]] || [];
-            w.listArray = catList.filter(function (id: number): boolean {
-                var ch = channels[id];
-                return !!(
-                    ch &&
-                    ch.channel_name &&
-                    ch.channel_name.toLowerCase().indexOf(q) !== -1
-                );
-            });
-            w.listDataArray = w.listArray;
-            w.selIndex = 0;
-            w.listKeyHandler = function (e: number): boolean {
-                function play(): void {
-                    var idx = (cats[catsArray[w.listCatIndex]] || []).indexOf(
-                        w.listArray[w.selIndex]
-                    );
-                    if (sPreview == 2) {
-                        if (
-                            w.previewChan &&
-                            w.previewChan.ch_id == w.listArray[w.selIndex]
-                        ) {
-                            setCurrent(w.listCatIndex, idx);
-                        } else {
-                            if (typeof w.previewChId === "function")
-                                w.previewChId(w.listArray[w.selIndex]);
-                            return;
-                        }
-                    }
-                    w.previewChan = null;
-                    if (typeof w.closeList === "function") w.closeList();
-                    if (
-                        (w.catIndex == w.listCatIndex &&
-                            w.primaryIndex == idx &&
-                            !w.playType) ||
-                        sPreview == 1
-                    ) {
-                        setCurrent(w.listCatIndex, idx);
-                        var t = (w.curList || [])[w.primaryIndex];
-                        if (typeof w.updateChanelInfo === "function")
-                            w.updateChanelInfo(t);
-                        if (
-                            w.sInfoSwitch &&
-                            typeof w.showChanelInfo === "function"
-                        )
-                            w.showChanelInfo(1);
-                        w.playType = 0;
-                        return;
-                    }
-                    setTimeout(function () {
-                        if (typeof w.playChannel === "function")
-                            w.playChannel(w.listCatIndex, idx);
-                    }, 10);
-                }
-                var r: any;
-                switch (e) {
-                    case w.keys.EXIT:
-                        if (typeof w.closeList === "function") w.closeList();
-                        return true;
-                    case w.keys.LEFT:
-                        if (w.sArrowFun != 2) return false;
-                    // fall through
-                    case w.keys.RETURN:
-                        if (typeof w.channelsList === "function")
-                            w.channelsList(w.listCatIndex, w.listChannel);
-                        return true;
-                    case w.keys.RIGHT:
-                        if (w.sArrowFun != 2) return false;
-                        return true;
-                    case w.keys.N2:
-                    case w.keys.INFO:
-                        r = channels[w.listArray[w.selIndex]];
-                        if (
-                            r !== undefined &&
-                            typeof w.infoProgramm === "function"
-                        )
-                            w.infoProgramm(r.name);
-                        return true;
-                    case w.keys.RW:
-                        if (w.sRewFun != 1) return false;
-                        if (typeof w.channelsList === "function")
-                            w.channelsList(w.listCatIndex, w.listChannel);
-                        return true;
-                    case w.keys.PREV:
-                        if (w.sPNFun != 1) return false;
-                        if (typeof w.channelsList === "function")
-                            w.channelsList(w.listCatIndex, w.listChannel);
-                        return true;
-                    case w.keys.FF:
-                        if (w.sRewFun != 1) return false;
-                        r = channels[w.listArray[w.selIndex]];
-                        if (
-                            r !== undefined &&
-                            typeof w.infoProgramm === "function"
-                        )
-                            w.infoProgramm(r.name);
-                        return true;
-                    case w.keys.NEXT:
-                        if (w.sPNFun != 1) return false;
-                        r = channels[w.listArray[w.selIndex]];
-                        if (
-                            r !== undefined &&
-                            typeof w.infoProgramm === "function"
-                        )
-                            w.infoProgramm(r.name);
-                        return true;
-                    case w.keys.N0:
-                    case w.keys.YELLOW:
-                    case w.keys.TOOLS:
-                        searchChannel();
-                        return true;
-                    case w.keys.ENTER:
-                        play();
-                        return true;
-                    case w.keys.GREEN:
-                    case w.keys.PLAY:
-                    case w.keys.PAUSE:
-                    case w.keys.N3:
-                        if (typeof w.addChannel2bucket === "function")
-                            w.addChannel2bucket();
-                        return true;
-                }
-                return false;
-            };
-            (function () {
-                var captionEl = document.getElementById("listCaption");
-                if (captionEl) {
-                    captionEl.textContent =
-                        w._("Search") +
-                        ':"' +
-                        saved +
-                        '" (' +
-                        w.listArray.length +
-                        ")";
-                }
-            })();
-            var podvalEl = document.getElementById("listPodval");
-            if (podvalEl) {
-                podvalEl.innerHTML =
-                    (typeof w.btnDiv === "function"
-                        ? w.btnDiv(
-                              w.keys.RETURN,
-                              w.strRETURN,
-                              "Close",
-                              w.sArrowFun == 2
-                                  ? w.strLEFT
-                                  : w.sRewFun == 1
-                                    ? w.strRW
-                                    : w.sPNFun == 1
-                                      ? w.strPREV
-                                      : ""
-                          )
-                        : "") +
-                    (typeof w.btnDiv === "function"
-                        ? w.btnDiv(
-                              w.keys.N2,
-                              w.strInfo,
-                              "Description",
-                              "2",
-                              w.sArrowFun == 2
-                                  ? w.strRIGHT
-                                  : w.sRewFun == 1
-                                    ? w.strFF
-                                    : w.sPNFun == 1
-                                      ? w.strNEXT
-                                      : ""
-                          )
-                        : "") +
-                    (typeof w.btnDiv === "function"
-                        ? w.btnDiv(w.keys.YELLOW, "", "Search", w.strTools, "0")
-                        : "") +
-                    (typeof w.btnDiv === "function"
-                        ? w.btnDiv(
-                              w.keys.GREEN,
-                              "",
-                              "Add channel to " +
-                                  (sFavorites ? "favorites" : "category"),
-                              w.strPlayPause,
-                              "3"
-                          )
-                        : "");
-            }
-            $("#listPopUp").hide();
-            $("#listEdit").hide();
-            if (typeof w.showPage === "function") w.showPage();
-        });
-    };
-    w.editCaption = editCaption;
-    w.editvar = editvar;
-    w.setEdit = setEdit;
-    if (typeof w.showEditKey === "function") w.showEditKey();
+    (window as any).__ottChannelSearch.open();
 }
 
 /**
@@ -4445,8 +3481,44 @@ export function searchChannel(): void {
  * Side effects: writes innerHTML to #dialogbox, shows it, installs
  * window.dialogBoxKeyHandler, hides it on RETURN.
  */
+export function shuffleChannelList(reset = false): void {
+    var w = window as any;
+    if (
+        isCategorySelectionList() ||
+        !w.listArray ||
+        w.listArray.length < 2 ||
+        (w.__ottKiosk && w.__ottKiosk.locked())
+    )
+        return;
+    var selected = w.listArray[w.selIndex];
+    var playing = w.curList && w.curList[w.primaryIndex];
+    var group = w.__ottChannels.group(w.listCatIndex);
+    if (group === "system:favorites") {
+        if (!shuffleFavoritesList(reset)) return;
+        w.__ottChannels.refresh();
+    } else if (
+        !group ||
+        !w.__ottChannels.change(reset ? "resetShuffle" : "shuffle", group)
+    )
+        return;
+    w.sSortAbc = 0;
+    if (typeof w.sortChannels === "function") w.sortChannels(0);
+    if (typeof w.providerSetItem === "function")
+        w.providerSetItem("sSortAbc", 0);
+    w.listArray = w.cats[w.catsArray[w.listCatIndex]] || [];
+    w.listDataArray = w.listArray;
+    w.selIndex = Math.max(0, w.listArray.indexOf(selected));
+    var at = w.curList ? w.curList.indexOf(playing) : -1;
+    if (at >= 0) w.primaryIndex = at;
+    if (typeof w.showPage === "function") w.showPage();
+}
+
 export function showActionsDialog(): void {
     var w = window as any;
+    var mediaPlaylist =
+        w.__ottActiveProviderDriver?.capabilities?.mediaPlaylist &&
+        !(w.__ottKiosk && w.__ottKiosk.locked()) &&
+        w.__ottMedia;
     var t =
         !w.sFavorites && w.listCatIndex
             ? true
@@ -4458,14 +3530,18 @@ export function showActionsDialog(): void {
         '<table style="font-size:inherit" width="100%">' +
         "<tr><td></td>" +
         e +
-        (typeof w.btnDiv === "function"
-            ? w.btnDiv(w.keys.UP, w.strUP, t ? "<br>Up<br>" : "<br><br>")
+        (typeof w.renderButtonHint === "function"
+            ? w.renderButtonHint(
+                  w.keys.UP,
+                  w.strUP,
+                  t ? "<br>Up<br>" : "<br><br>"
+              )
             : "") +
         "</td><td></td></tr>" +
         "<tr>" +
         e +
-        (typeof w.btnDiv === "function"
-            ? w.btnDiv(
+        (typeof w.renderButtonHint === "function"
+            ? w.renderButtonHint(
                   w.keys.LEFT,
                   w.strLEFT,
                   t
@@ -4478,8 +3554,8 @@ export function showActionsDialog(): void {
             : "") +
         "</td>" +
         e +
-        (typeof w.btnDiv === "function"
-            ? w.btnDiv(
+        (typeof w.renderButtonHint === "function"
+            ? w.renderButtonHint(
                   w.keys.ENTER,
                   w.strENTER,
                   !w.sFavorites || w.listCatIndex
@@ -4490,8 +3566,8 @@ export function showActionsDialog(): void {
             : "") +
         "</td>" +
         e +
-        (typeof w.btnDiv === "function"
-            ? w.btnDiv(
+        (typeof w.renderButtonHint === "function"
+            ? w.renderButtonHint(
                   w.keys.RIGHT,
                   w.strRIGHT,
                   w.sPSchannels && w.parentPIN != "*"
@@ -4502,35 +3578,74 @@ export function showActionsDialog(): void {
         "</td></tr>" +
         "<tr><td></td>" +
         e +
-        (typeof w.btnDiv === "function"
-            ? w.btnDiv(w.keys.DOWN, w.strDOWN, t ? "<br>Down<br>" : "<br><br>")
+        (typeof w.renderButtonHint === "function"
+            ? w.renderButtonHint(
+                  w.keys.DOWN,
+                  w.strDOWN,
+                  t ? "<br>Down<br>" : "<br><br>"
+              )
             : "") +
         "</td><td></td></tr>" +
         "</table>" +
-        (typeof w.btnDiv === "function"
-            ? w.btnDiv(w.keys.RETURN, w.strRETURN, "Close")
+        (typeof w.renderButtonHint === "function"
+            ? w.renderButtonHint(w.keys.RETURN, w.strRETURN, "Close")
             : "") +
-        (typeof w.btnDiv === "function"
-            ? w.btnDiv(w.keys.YELLOW, "", "Search", w.strTools)
+        (typeof w.renderButtonHint === "function"
+            ? w.renderButtonHint(w.keys.YELLOW, "", "Search", w.strTools)
+            : "") +
+        (!isCategorySelectionList() &&
+        w.listArray &&
+        w.listArray.length > 1 &&
+        !(w.__ottKiosk && w.__ottKiosk.locked()) &&
+        typeof w.renderButtonHint === "function"
+            ? w.renderButtonHint(w.keys.N2, "2", "Shuffle") +
+              w.renderButtonHint(w.keys.N5, "5", "Reset order")
+            : "") +
+        (mediaPlaylist && typeof w.renderButtonHint === "function"
+            ? w.renderButtonHint(
+                  w.keys.PLAY,
+                  "▶",
+                  mediaPlaylist.repeatMode() === "one"
+                      ? "Repeat: One"
+                      : mediaPlaylist.repeatMode() === "off"
+                        ? "Repeat: Off"
+                        : "Repeat: All"
+              )
             : "");
     $(dialog!).show();
     w.dialogBoxKeyHandler = function (ev: number): boolean {
         switch (ev) {
+            case w.keys.PLAY:
+                if (!mediaPlaylist) return false;
+                mediaPlaylist.cycleRepeat();
+                showActionsDialog();
+                return true;
+            case w.keys.N2:
+            case w.keys.N5:
+                $(dialog!).hide();
+                w.__ottClassicScreenPort.close("dialog");
+                shuffleChannelList(ev === w.keys.N5);
+                return true;
             case w.keys.ENTER:
                 $(dialog!).hide();
                 if (typeof w.addChannel2bucket === "function")
                     w.addChannel2bucket();
                 return true;
             case w.keys.UP:
-                if (typeof w.moveChannel === "function") w.moveChannel(-1);
+                if (typeof w.moveSelectedChannelOrCategory === "function")
+                    w.moveSelectedChannelOrCategory(-1);
                 return true;
             case w.keys.DOWN:
-                if (typeof w.moveChannel === "function") w.moveChannel(1);
+                if (typeof w.moveSelectedChannelOrCategory === "function")
+                    w.moveSelectedChannelOrCategory(1);
                 return true;
             case w.keys.LEFT:
                 if (t) {
-                    if (typeof w.deleteChannel === "function")
-                        w.deleteChannel();
+                    if (
+                        typeof w.removeSelectedChannelFromCategory ===
+                        "function"
+                    )
+                        w.removeSelectedChannelFromCategory();
                 } else {
                     $(dialog!).hide();
                     if (typeof w.sortChannelsAction === "function")
@@ -4546,6 +3661,8 @@ export function showActionsDialog(): void {
             case w.keys.YELLOW:
             case w.keys.TOOLS:
                 $(dialog!).hide();
+                // Search must belong to the list, not the hidden Actions modal.
+                w.__ottClassicScreenPort.close("dialog");
                 w.listChannel = w.selIndex;
                 searchChannel();
                 return true;
@@ -4565,194 +3682,39 @@ export function showActionsDialog(): void {
  *  - Mutates window.mediaName and window.mediaSelects.
  *  - Calls window.mediaList with the search-suffixed playlist URL.
  *
- * Caller: selectMedia() in stbPlayer.js — invoked only when
+ * Caller: selectMedia() in player.js — invoked only when
  * `e.search_on` is truthy.
  */
-/* searchHistoryChannel / getFilteredHistory / getFilteredChannelList: ./search.ts */
 
 export function searchMedia(e: MediaHistoryEntry): void {
     var w = window as any;
     if (typeof e.playlist_url !== "string") return;
     var target = e.playlist_url;
     var sourceList = w.listArray;
-    var sourceUrls = w.mediaUrls;
-    var sourceProvider = w.getMediaArray;
+    var admitted = w.__ottMedia.capture();
     w.editCaption = w._("String for search");
     var t =
         (typeof w.stbGetItem === "function" ? w.stbGetItem("medSearch") : "") ||
         "";
     w.editvar = t;
     w.setEdit = function (): void {
-        if (
-            w.listArray !== sourceList ||
-            w.mediaUrls !== sourceUrls ||
-            w.getMediaArray !== sourceProvider
-        )
-            return;
+        if (w.listArray !== sourceList || !admitted()) return;
         var inputEl = document.getElementById("editvar");
         var inputVal = (inputEl && (inputEl as HTMLInputElement).value) || "";
         var submitted = window.editvar || "";
         if (!inputVal && !submitted) return;
         t = inputVal || submitted;
         if (typeof w.stbSetItem === "function") w.stbSetItem("medSearch", t);
-        w.mediaName = e.title;
-        w.mediaSelects.unshift(0);
+
         if (typeof w.mediaList === "function") {
-            w.mediaList(
+            w.__ottMedia.open(
                 target +
                     (target.indexOf("?") === -1 ? "?" : "&") +
                     "search=" +
-                    encodeURIComponent(t)
+                    encodeURIComponent(t),
+                e.title
             );
         }
-    };
-    if (typeof w.showEditKey === "function") w.showEditKey();
-}
-
-/**
- * Open the records search dialog.
- * Sets `window.editCaption` and `window.editvar` from persisted `medSearch`,
- * assigns a new `window.setEdit` that filters `_crData.data` by name/descr
- * and wires a dedicated listKeyHandler for the filtered result list.
- * Finally invokes `window.showEditKey` to display the input UI.
- *
- * Side effects:
- * - Mutates `window.editCaption`, `window.editvar`, `window.setEdit`,
- *   `window.listArray`, `window.getListItemFn`, `window.detailListActionFn`,
- *   `window.listKeyHandlerFn`, `_crData.selIndex`, `window.selIndex`.
- * - Reads/writes `medSearch` via stbGetItem/stbSetItem.
- * - Updates #listCaption and #listPodval innerHTML; hides #listPopUp.
- * - Calls `window.showPage`.
- */
-export function searchRec(): void {
-    var w = window as any;
-    w.editCaption = w._("String for search");
-    var e =
-        (typeof w.stbGetItem === "function" ? w.stbGetItem("medSearch") : "") ||
-        "";
-    w.editvar = e;
-    w.setEdit = function (): void {
-        if (!(w.editvar as string).length) return;
-        e = w.editvar;
-        if (typeof w.stbSetItem === "function") w.stbSetItem("medSearch", e);
-        setTimeout(function () {
-            w.selIndex = 0;
-            var t = e.toLowerCase();
-            w.listArray = w._crData.data.filter(function (e: any) {
-                return (
-                    e.name.toLowerCase().indexOf(t) !== -1 ||
-                    e.descr.toLowerCase().indexOf(t) !== -1
-                );
-            });
-            w.getListItemFn = function (e: any, _t: number): string {
-                return "&nbsp;&nbsp;" + metadataText(e.name);
-            };
-            w.detailListActionFn = detailREC;
-            w.listKeyHandlerFn = function (key: number): boolean {
-                switch (key) {
-                    case w.keys.EXIT:
-                        if (typeof w.closeList === "function") w.closeList();
-                        return true;
-                    case w.keys.LEFT:
-                        if (w.sArrowFun != 2) return false;
-                    // falls through
-                    case w.keys.RETURN:
-                        if (typeof w.catRecordsList === "function")
-                            w.catRecordsList(w.listCatIndex);
-                        return true;
-                    case w.keys.RIGHT:
-                        if (w.sArrowFun != 2) return false;
-                    // falls through
-                    case w.keys.N2:
-                    case w.keys.INFO:
-                        if (typeof w.infoProgramm === "function")
-                            w.infoProgramm(w.listArray[w.selIndex].name);
-                        return true;
-                    case w.keys.RW:
-                        if (w.sRewFun != 1) return false;
-                        if (typeof w.catRecordsList === "function")
-                            w.catRecordsList(w.listCatIndex);
-                        return true;
-                    case w.keys.PREV:
-                        if (w.sPNFun != 1) return false;
-                        if (typeof w.catRecordsList === "function")
-                            w.catRecordsList(w.listCatIndex);
-                        return true;
-                    case w.keys.FF:
-                        if (w.sRewFun != 1) return false;
-                        if (typeof w.infoProgramm === "function")
-                            w.infoProgramm(w.listArray[w.selIndex].name);
-                        return true;
-                    case w.keys.NEXT:
-                        if (w.sPNFun != 1) return false;
-                        if (typeof w.infoProgramm === "function")
-                            w.infoProgramm(w.listArray[w.selIndex].name);
-                        return true;
-                    case w.keys.N0:
-                    case w.keys.YELLOW:
-                    case w.keys.TOOLS:
-                        w._crData.selIndex = w.selIndex;
-                        if (typeof w.searchRec === "function") w.searchRec();
-                        return true;
-                    case w.keys.ENTER: {
-                        var tCh = w.listArray[w.selIndex].ch_id;
-                        var r = w.listArray[w.selIndex].time;
-                        w._crData.selIndex = w._crData.data.findIndex(function (
-                            e: any
-                        ) {
-                            return e.ch_id == tCh && e.time == r;
-                        });
-                        if (typeof w.selectREC === "function") w.selectREC();
-                        return true;
-                    }
-                }
-                return false;
-            };
-            var captionEl = document.getElementById("listCaption");
-            if (captionEl)
-                captionEl.textContent =
-                    w._("Archive. Category: ") +
-                    w.catsArray[w.listCatIndex] +
-                    ". " +
-                    w._("Search") +
-                    ':"' +
-                    e +
-                    '" (' +
-                    w.listArray.length +
-                    ")";
-            var podvalEl = document.getElementById("listPodval");
-            if (podvalEl) {
-                podvalEl.innerHTML =
-                    w.btnDiv(
-                        w.keys.RETURN,
-                        w.strRETURN,
-                        "Records",
-                        w.sArrowFun == 2
-                            ? w.strLEFT
-                            : w.sRewFun == 1
-                              ? w.strRW
-                              : w.sPNFun == 1
-                                ? w.strPREV
-                                : ""
-                    ) +
-                    w.btnDiv(
-                        w.keys.N2,
-                        w.strInfo,
-                        "Description",
-                        "2",
-                        w.sArrowFun == 2
-                            ? w.strRIGHT
-                            : w.sRewFun == 1
-                              ? w.strFF
-                              : w.sPNFun == 1
-                                ? w.strNEXT
-                                : ""
-                    ) +
-                    w.btnDiv(w.keys.YELLOW, "", "Search", w.strTools, "0");
-            }
-            $("#listPopUp").hide();
-            if (typeof w.showPage === "function") w.showPage();
-        });
     };
     if (typeof w.showEditKey === "function") w.showEditKey();
 }
@@ -4764,6 +3726,8 @@ export function searchRec(): void {
  */
 export function sortChannels(mode: number): void {
     sSortAbc = mode;
+    if ((window as any).__ottExtraSettings)
+        (window as any).__ottExtraSettings.changed("sortAlphabetically");
 }
 
 /* ---------------------------------------------------------------------------
@@ -4778,93 +3742,100 @@ export function sortChannels(mode: number): void {
  * @param arrayName - The name of the array being accessed (used for media-mode logic).
  * @returns String key for the current channel, or null if unavailable.
  */
-function _ch_id(arrayName: string): string | null {
+function channelPreferenceTarget(arrayName: string): number | null | undefined {
     if (playType < 0)
         return arrayName === "aAspects" || arrayName === "aZooms"
-            ? "-1media"
+            ? null
+            : undefined;
+    return curList[primaryIndex];
+}
+
+export function getChannelPreference(arrayName: string): number {
+    var target = channelPreferenceTarget(arrayName);
+    if (target === undefined) return 0;
+    var value = (window as any).__ottChannels.preference(arrayName, target);
+    return value === undefined ? 0 : value;
+}
+
+/** Capture a preference owner without creating a catalog or writing storage. */
+export function captureChannelPreference(arrayName: string): any {
+    var target = channelPreferenceTarget(arrayName);
+    var adapter = (window as any).__ottChannels;
+    var capture =
+        target !== undefined && adapter && adapter.capturePreference
+            ? adapter.capturePreference(arrayName, target)
             : null;
-    return String(curList[primaryIndex]);
+    if (!capture) return null;
+    var active = capture.active;
+    capture.active = function () {
+        return (
+            adapter === (window as any).__ottChannels &&
+            target === channelPreferenceTarget(arrayName) &&
+            active()
+        );
+    };
+    return capture;
 }
 
-/**
- * Get a saved per-channel value from a named global array (e.g. `aAspects`, `aAudios`).
- *
- * @param arrayName - The name of the global array variable (e.g. `"aAspects"`).
- * @returns The stored numeric value, or 0 when unset (contain for aAspects,
- *   matching OTT companion — never invent cover).
- */
-export function getCHarr(arrayName: string): number {
-    if (typeof arrayName !== "string") return 0;
-    var chId = _ch_id(arrayName);
-    if (chId == null) return 0;
-    var arr = (window as any)[arrayName];
-    if (arr && typeof arr[chId] !== "undefined") return arr[chId];
-    return 0;
-}
-
-/**
- * Look up the current channel's saved value in a named array and pass it
- * to the callback. For `aAspects` / `aZooms`, defaults to 0 (contain / 100%)
- * when missing — same as OTT companion. Explicit saved cover (1) is kept.
- *
- * @param arrayName - Name of the global array (e.g. `"aAspects"`).
- * @param callback  - Receives the numeric value found (or default).
- *
- * Side effects: None (the callback may have side effects).
- */
-export function execCHarr(
+export function applyChannelPreference(
     arrayName: string,
-    callback: (val: number) => void
+    callback: (value: number) => void
 ): void {
-    if (typeof arrayName !== "string" || typeof callback !== "function") return;
-    var chId = _ch_id(arrayName);
-    if (chId == null) return;
-    var arr = (window as any)[arrayName];
-    var val =
-        typeof arr !== "undefined" && arr !== null ? arr[chId] : undefined;
-    if (typeof val === "undefined") {
-        if (arrayName === "aAspects" || arrayName === "aZooms") val = 0;
-        else return;
+    if (typeof callback !== "function") return;
+    var w = window as any;
+    var target = channelPreferenceTarget(arrayName);
+    var value =
+        target === undefined
+            ? undefined
+            : w.__ottChannels.preference(arrayName, target);
+    if (
+        value === undefined &&
+        (arrayName === "aAudios" || arrayName === "aSubs")
+    ) {
+        var kind = arrayName === "aAudios" ? "audio" : "subtitle";
+        var backend =
+            typeof w.__ottCoreBackend === "function" && w.__ottCoreBackend();
+        var owner = backend && backend.current();
+        if (
+            owner &&
+            owner.active() &&
+            !(owner.__ottExplicitTracks && owner.__ottExplicitTracks[kind])
+        ) {
+            value = preferredTrackIndex(
+                kind,
+                kind === "audio"
+                    ? settings.preferredAudioLanguage
+                    : settings.preferredSubtitleLanguage,
+                owner.tracks(kind)
+            );
+        }
     }
+    if (
+        value === undefined &&
+        (target === undefined ||
+            (arrayName !== "aAspects" && arrayName !== "aZooms"))
+    )
+        return;
     try {
-        callback(val);
-    } catch (e) {
-        console.error(e);
+        callback(value === undefined ? 0 : value);
+    } catch (error) {
+        console.error(error);
     }
 }
 
-/**
- * Save a per-channel value into a named global array and persist to provider storage.
- * If value is `undefined` or `null`, removes the entry.
- * Persists asynchronously via `providerSetItem` after a `setTimeout(0)`.
- *
- * @param arrayName - Name of the global array (e.g. `"aAspects"`).
- * @param val       - The value to store, or null/undefined to delete.
- *
- * Side effects: Writes to provider storage; mutates the global array object.
- */
-export function saveCHarr(
+export function saveChannelPreference(
     arrayName: string,
-    val: number | undefined | null
-): void {
-    if (typeof arrayName !== "string") return;
-    var obj = (window as any)[arrayName];
-    if (typeof obj !== "object" || obj === null) {
-        obj = {};
-        (window as any)[arrayName] = obj;
-    }
-    var chId = _ch_id(arrayName);
-    if (chId == null) return;
-    if (val === undefined || val === null) {
-        if (typeof obj[chId] === "undefined") return;
-        delete obj[chId];
-    } else {
-        if (val === obj[chId]) return;
-        obj[chId] = val;
-    }
-    setTimeout(function () {
-        providerSetItem(arrayName, JSON.stringify(obj));
-    });
+    value: number | undefined | null
+): boolean {
+    var target = channelPreferenceTarget(arrayName);
+    return (
+        target !== undefined &&
+        (window as any).__ottChannels.setPreference(
+            arrayName,
+            target,
+            value
+        ) === true
+    );
 }
 
 /* ---------------------------------------------------------------------------
@@ -4882,11 +3853,32 @@ export function saveCHarr(
  * @returns `true` if handled, `false` to bubble up.
  *
  * Side effects: Delegates to playChannel, stbPlayPip, epgList, bucketsList,
- * showActionsDialog, infoProgramm, moveChannel, deleteChannel, etc.
+ * showActionsDialog, showProgramInfo, moveSelectedChannelOrCategory, removeSelectedChannelFromCategory, etc.
  */
 export function channelsKeyHandler(keyCode: number): boolean {
-    var keys = window.keys;
+    var host = window as any;
+    var keys = host.keys;
     if (!keys) return false;
+    var selectedChannel = host.channels[host.listArray[host.selIndex]];
+    if (
+        keyCode === keys.PLAY &&
+        $("#listPopUp").is(":visible") &&
+        host.__ottActiveProviderDriver?.capabilities?.mediaPlaylist &&
+        !(host.__ottKiosk && host.__ottKiosk.locked()) &&
+        host.__ottMedia
+    ) {
+        host.__ottMedia.cycleRepeat();
+        $("#listPopUp").hide();
+        showActionsDialog();
+        return true;
+    }
+    if (
+        (keyCode === keys.N2 || keyCode === keys.N5) &&
+        $("#listPopUp").is(":visible")
+    ) {
+        shuffleChannelList(keyCode === keys.N5);
+        return true;
+    }
 
     switch (keyCode) {
         case keys.RETURN:
@@ -4904,7 +3896,32 @@ export function channelsKeyHandler(keyCode: number): boolean {
                 ? window.curList[window.primaryIndex]
                 : undefined;
             if (selChId) {
-                if (selChId !== curChId) {
+                // The list selection is committed before media resolution.
+                // After Cancel/error it may still point at an unplayed file.
+                var retryMedia = false;
+                if (
+                    host.__ottActiveProviderDriver?.capabilities?.mediaPlaylist
+                ) {
+                    var media = host.__ottMedia?.current();
+                    var state = host.__ottClassicPlayback?.snapshot();
+                    var channel = media?.sequence?.channel;
+                    retryMedia = !(
+                        media &&
+                        channel?.list.active() &&
+                        String(channel.id) === String(selChId) &&
+                        state &&
+                        state.phase !== "idle" &&
+                        state.phase !== "stopped" &&
+                        state.target?.kind === "vod" &&
+                        state.target.sourceId === media.ref.sourceId &&
+                        state.target.channelId === media.ref.itemId &&
+                        state.historyTarget?.kind === "live" &&
+                        String(state.historyTarget.channelId) ===
+                            String(selChId)
+                    );
+                }
+                // Channel selection leaves archive through normal live admission.
+                if (selChId !== curChId || window.playType > 0 || retryMedia) {
                     if (typeof window.playChannel === "function") {
                         window.playChannel(
                             window.listCatIndex,
@@ -4919,14 +3936,17 @@ export function channelsKeyHandler(keyCode: number): boolean {
                     var chId = window.curList
                         ? window.curList[window.primaryIndex]
                         : undefined;
-                    if (typeof window.updateChanelInfo === "function") {
-                        window.updateChanelInfo(chId);
+                    if (typeof window.updateChannelInfo === "function") {
+                        window.updateChannelInfo(chId);
                     }
                     if (
-                        typeof window.showChanelInfo === "function" &&
+                        typeof window.showChannelInfo === "function" &&
                         window.sInfoSwitch
                     ) {
-                        window.showChanelInfo(window.settings.infoTimeout);
+                        window.showChannelInfo(
+                            window.settings.infoTimeout,
+                            null
+                        );
                     }
                     window.playType = 0;
                 }
@@ -4945,18 +3965,26 @@ export function channelsKeyHandler(keyCode: number): boolean {
                 );
             return true;
 
+        case keys.RIGHT:
+            if (host.sArrowFun !== 2) return false;
+        // fallthrough
         case keys.RED:
-        case window.keys ? window.keys.EPG : undefined:
-            if (typeof window.epgList === "function") {
-                window.epgList(window.listCatIndex, window.selIndex, true);
+        case keys.EPG:
+            if (selectedChannel?.__ottMediaItem)
+                return channelsKeyHandler(keys.N2);
+            if (typeof host.epgList === "function") {
+                host.epgList(host.listCatIndex, host.selIndex, true);
             }
             return true;
 
+        case keys.LEFT:
+            if (host.sArrowFun !== 2) return false;
+        // fallthrough
         case keys.BLUE:
         case keys.PLAY:
         case keys.PAUSE:
-            if (typeof window.bucketsList === "function") {
-                window.bucketsList(window.listCatIndex);
+            if (typeof host.bucketsList === "function") {
+                host.bucketsList(host.listCatIndex);
             }
             return true;
 
@@ -4972,13 +4000,19 @@ export function channelsKeyHandler(keyCode: number): boolean {
 
         case keys.N2:
         case keys.INFO: {
-            var ch = window.channels[window.listArray[window.selIndex]];
+            var ch = selectedChannel;
+            if (
+                ch?.__ottMediaItem &&
+                typeof host.detailListAction === "function"
+            )
+                host.detailListAction();
+            var title = ch?.__ottMediaItem ? ch.channel_name : ch?.name;
             if (
                 ch &&
-                typeof ch.name !== "undefined" &&
-                typeof window.infoProgramm === "function"
+                typeof title !== "undefined" &&
+                typeof window.showProgramInfo === "function"
             ) {
-                window.infoProgramm(ch.name);
+                window.showProgramInfo(title);
             }
             return true;
         }
@@ -5034,13 +4068,13 @@ export function channelsKeyHandler(keyCode: number): boolean {
     if ($("#listPopUp").is(":visible")) {
         switch (keyCode) {
             case keys.N1:
-                moveChannel(-1);
+                moveSelectedChannelOrCategory(-1);
                 return true;
             case keys.N7:
-                moveChannel(1);
+                moveSelectedChannelOrCategory(1);
                 return true;
             case keys.N8:
-                deleteChannel();
+                removeSelectedChannelFromCategory();
                 return true;
             case keys.N3:
                 if (typeof window.addChannel2bucket === "function") {
@@ -5075,59 +4109,84 @@ export function channelsKeyHandler(keyCode: number): boolean {
 }
 
 /**
- * Move the currently selected channel up or down in the list by the given delta.
- * Handles wraparound: if moving past the top, the item goes to the bottom (and vice versa).
+ * Reorder the selected category or channel membership with wraparound.
+ * Favorites use the active favorites list; other edits go through ChannelsService.
  *
  * @param delta - +1 (move down / later position), -1 (move up / earlier position).
  *
  * Side effects:
- * - Mutates `window.listArray` in-place.
- * - Calls `window.showPage`, `window.changeSelect`, `window.saveChannelsCats`.
+ * - Persists the reordered category, membership or active favorites list.
+ * - Refreshes projected rows while keeping the moved item selected.
  */
-function moveChannel(delta: number): void {
-    var listArray = window.listArray;
-    var selIndex = window.selIndex;
-    if (!listArray || selIndex === undefined) return;
-
-    if (selIndex + delta < 0) {
-        listArray.push(listArray[selIndex]);
-        listArray.shift();
-    } else if (selIndex + delta > listArray.length - 1) {
-        listArray.unshift(listArray[selIndex]);
-        listArray.pop();
-    } else {
-        var tmp = listArray[selIndex];
-        listArray[selIndex] = listArray[selIndex + delta];
-        listArray[selIndex + delta] = tmp;
+function moveSelectedChannelOrCategory(delta: number): void {
+    var w = window as any;
+    var selected = w.listArray && w.listArray[w.selIndex];
+    var categories = isCategorySelectionList();
+    var groupId = w.__ottChannels.group(
+        categories ? categoryRowIndex(w.selIndex) : w.listCatIndex
+    );
+    if (!groupId || selected === undefined) return;
+    if (groupId === "system:favorites" && !categories) {
+        var list = activeFavoritesList();
+        var at = list.indexOf(selected);
+        if (at < 0 || !list.length) return;
+        list.splice(at, 1);
+        list.splice(
+            (at + delta + list.length + 1) % (list.length + 1),
+            0,
+            selected
+        );
+        saveChannelsCats();
+    } else if (
+        !w.__ottChannels.change(
+            categories ? "move" : "member",
+            categories
+                ? groupId
+                : {
+                      action: "move",
+                      channelId: selected,
+                      delta: delta,
+                      groupId: groupId,
+                  },
+            delta
+        )
+    )
+        return;
+    if (categories) setCategoryRows(w.__ottChannels.index(groupId));
+    else {
+        w.listArray = cats[catsArray[w.listCatIndex]] || [];
+        w.listDataArray = w.listArray;
+        w.selIndex = w.listArray.indexOf(selected);
     }
-    if (typeof window.showPage === "function") window.showPage();
-    if (typeof window.changeSelect === "function") window.changeSelect(delta);
-    if (typeof window.saveChannelsCats === "function")
-        window.saveChannelsCats();
+    if (typeof w.showPage === "function") w.showPage();
 }
 
-/**
- * Delete the currently selected channel from the list.
- *
- * Side effects:
- * - Mutates `window.listArray` via `splice`.
- * - Calls `window.changeSelect(-1)` if the deleted item was last.
- * - Calls `window.showPage` and `window.saveChannelsCats`.
- */
-function deleteChannel(): void {
-    var listArray = window.listArray;
-    var selIndex = window.selIndex;
-    if (!listArray || selIndex === undefined) return;
-    listArray.splice(selIndex, 1);
-    if (
-        selIndex === listArray.length &&
-        typeof window.changeSelect === "function"
-    ) {
-        window.changeSelect(-1);
-    }
-    if (typeof window.showPage === "function") window.showPage();
-    if (typeof window.saveChannelsCats === "function")
-        window.saveChannelsCats();
+/** Remove membership from the selected category; keep the channel in the catalog. */
+function removeSelectedChannelFromCategory(): void {
+    var w = window as any;
+    var selected = w.listArray && w.listArray[w.selIndex];
+    var groupId = w.__ottChannels.group(w.listCatIndex);
+    if (!groupId || selected === undefined) return;
+    if (groupId === "system:favorites") {
+        if (
+            typeof w.setGlobalChannelFavorite === "function" &&
+            w.setGlobalChannelFavorite(selected, false) !== false
+        )
+            return;
+        removeFromFavorites(selected);
+        saveChannelsCats();
+    } else if (
+        !w.__ottChannels.change("member", {
+            action: "remove",
+            channelId: selected,
+            groupId: groupId,
+        })
+    )
+        return;
+    w.listArray = cats[catsArray[w.listCatIndex]] || [];
+    w.listDataArray = w.listArray;
+    w.selIndex = Math.max(0, Math.min(w.selIndex, w.listArray.length - 1));
+    if (typeof w.showPage === "function") w.showPage();
 }
 
 /* ---------------------------------------------------------------------------
@@ -5152,103 +4211,7 @@ export function _enterPinCode(
     promptText: string,
     callback: (pin: string) => void
 ): void {
-    var pin = "";
-    var html = "";
-    var curIdx = 0;
-
-    function highlight(idx: number): void {
-        var k = document.getElementById("k" + curIdx);
-        if (k) {
-            k.style.backgroundColor = "";
-            k.style.color = "";
-        }
-        curIdx = idx;
-        if (curIdx < 0) curIdx = 9;
-        else if (curIdx > 9) curIdx = 0;
-        var next = document.getElementById("k" + curIdx);
-        if (next) {
-            next.style.backgroundColor = window.curColorB || "#668";
-            next.style.color = window.curColor || "gold";
-        }
-    }
-
-    /* build digit buttons: 1 2 3 4 5 6 7 8 9 0 */
-    for (var i = 0; i < 10; i++) {
-        var digit = i < 9 ? i + 1 : 0;
-        html +=
-            '<div id="k' +
-            digit +
-            '" style="display:inline-block;padding:6px;">' +
-            '<div class="btn" onclick="_doKey && _doKey(window.keys.N' +
-            digit +
-            ');">' +
-            digit +
-            "</div></div>";
-    }
-
-    if (!$("#dialogbox").length) return;
-    $("#dialogbox")
-        .html(
-            promptText +
-                '<br/><br/><span id="pin" style="font-size: 200%;">&nbsp;</span><br><br>' +
-                html
-        )
-        .show();
-    highlight(1);
-
-    window.dialogBoxKeyHandler = function (e: number): void {
-        switch (e) {
-            case window.keys.N0:
-            case window.keys.N1:
-            case window.keys.N2:
-            case window.keys.N3:
-            case window.keys.N4:
-            case window.keys.N5:
-            case window.keys.N6:
-            case window.keys.N7:
-            case window.keys.N8:
-            case window.keys.N9: {
-                // Native remotes use their own codes (Android digits are 7–16).
-                for (var digit = 0; digit < 10; digit++) {
-                    if (e === window.keys["N" + digit]) {
-                        pin += digit.toString();
-                        break;
-                    }
-                }
-                var pinEl = document.getElementById("pin");
-                if (pinEl)
-                    pinEl.innerHTML = "# # # # ".substr(0, pin.length * 2);
-                if (pin.length === 4) {
-                    $("#dialogbox").hide();
-                    window.dialogBoxKeyHandler = null;
-                    callback(pin);
-                }
-                return;
-            }
-            case window.keys.RETURN:
-                $("#dialogbox").hide();
-                window.dialogBoxKeyHandler = null;
-                callback("");
-                return;
-            case window.keys.LEFT:
-                highlight(curIdx - 1);
-                return;
-            case window.keys.RIGHT:
-                highlight(curIdx + 1);
-                return;
-            case window.keys.UP:
-                highlight(curIdx - 1);
-                return;
-            case window.keys.DOWN:
-                highlight(curIdx + 1);
-                return;
-            case window.keys.ENTER:
-                if (typeof window._doKey === "function") {
-                    window._doKey(window.keys["N" + curIdx]);
-                }
-                return;
-        }
-    };
+    (window as any).__ottParental.pin(promptText, callback);
 }
 
 /**
@@ -5283,35 +4246,22 @@ export function enterPinCode(
  * - Shows on-screen notification on failure.
  */
 export function setParentAccess(granted: boolean, callback: () => void): void {
-    window.parentAccess = granted;
-    if (granted) {
-        setTimeout(function () {
-            window.parentAccess = false;
-        }, 3600000); /* 1 hour */
-        callback();
-    } else {
-        if (typeof window.showShift === "function")
-            window.showShift(
-                window._("Wrong parental code !!!") || "Wrong parental code !!!"
-            );
-    }
+    (window as any).__ottParental.setAccess(granted, callback);
 }
 
 /**
  * Prompt the user to enter their parental PIN, then grant or deny access.
  *
  * @param callback - Called on successful PIN entry.
+ * @param onRejected - Optional completion for cancellation or denied access.
  *
  * Side effects: Shows PIN dialog; calls `setParentAccess`.
  */
-export function enterPinAndSetAccess(callback: () => void): void {
-    enterPinCode(
-        window._("Enter parental code") || "Enter parental code",
-        function (pin: string) {
-            if (!pin) return;
-            setParentAccess(pin === window.parentPIN, callback);
-        }
-    );
+export function enterPinAndSetAccess(
+    callback: () => void,
+    onRejected?: () => void
+): void {
+    (window as any).__ottParental.request(callback, onRejected);
 }
 
 /* ---------------------------------------------------------------------------
@@ -5335,7 +4285,7 @@ export function enterPinAndSetAccess(callback: () => void): void {
  * - Calls `window._setSetup` and `window.optionsList`.
  */
 export function parentControlSetup(): void {
-    if (window.parentPIN !== "*" && !window.parentAccess) {
+    if ((window as any).__ottParental.needs("control")) {
         enterPinAndSetAccess(parentControlSetup);
         return;
     }
@@ -5351,75 +4301,89 @@ export function parentControlSetup(): void {
      * - On PIN change, may show PIN entry dialogs.
      */
     function saveSettings(): void {
-        function doSave(): void {
-            if (typeof window.stbSetItem === "function")
-                window.stbSetItem("parentPIN", window.parentPIN);
-            var idx = 1;
-            if (typeof window.saveIfChanged === "function")
-                window.saveIfChanged(idx++, "sPSchannels", true);
-            if (typeof window.saveIfChanged === "function")
-                window.saveIfChanged(idx++, "sPSoptions", true);
+        if (!editor.active()) return;
+        function finish(pin: string, current?: () => boolean): void {
+            var enabling = editor.get("parentPin") === "*" && pin !== "*";
             if (
-                typeof window.optIndexOf === "function" &&
-                typeof window.selectProvaider !== "undefined" &&
-                window.optIndexOf(window.selectProvaider) !== -1 &&
-                typeof window.saveIfChanged === "function"
+                !editor.active() ||
+                !editor.set("parentPin", pin) ||
+                !editor.save()
             )
-                window.saveIfChanged(idx++, "sPSprovs", true);
+                return;
+            if (enabling && current && current() && window.parentPIN === pin)
+                setParentAccess(true, function () {});
             if (typeof window.showShift === "function")
-                window.showShift(
-                    window._("Settings saved") || "Settings saved"
-                );
+                window.showShift(window._("Settings saved"));
             if (typeof window.closeList === "function") window.closeList();
             if (typeof window.optionsList === "function")
                 window.optionsList(parentControlSetup);
         }
-
-        var enabled = window.parentPIN !== "*" ? 1 : 0;
+        var pin = editor.get("parentPin");
         if (
-            enabled !==
-            (window.listArray && window.listArray[0]
-                ? window.listArray[0].val
-                : null)
+            !rows.filter(function (row: any) {
+                return row.editorAction === "parentalEnabled";
+            })[0].val
         ) {
-            if (window.parentPIN !== "*") {
-                window.parentPIN = "*";
-                doSave();
-            } else {
-                enterPinCode(
-                    window._("Set parental code") || "Set parental code",
-                    function (pin: string) {
-                        if (!pin) return;
-                        var newPin = pin;
-                        enterPinCode(
-                            window._("Repeat parental code") ||
-                                "Repeat parental code",
-                            function (repeat: string) {
-                                if (!repeat) return;
-                                if (repeat !== newPin) {
-                                    if (typeof window.showShift === "function")
-                                        window.showShift(
-                                            window._(
-                                                "Wrong parental code !!!"
-                                            ) || "Wrong parental code !!!"
-                                        );
-                                } else {
-                                    window.parentPIN = pin;
-                                    setParentAccess(true, doSave);
-                                }
+            finish("*");
+            return;
+        }
+        if (pin !== "*") {
+            finish(pin);
+            return;
+        }
+        enterPinCode(window._("Set parental code"), function (first: string) {
+            if (!editor.active() || !first) return;
+            enterPinCode(
+                window._("Repeat parental code"),
+                function (repeat: string) {
+                    if (!editor.active() || !repeat) return;
+                    if (repeat === first) {
+                        var security = (window as any).__ottPinSecurity;
+                        if (!security) return;
+                        var unchanged = (
+                            window as any
+                        ).__ottParental.checkpoint();
+                        var previous = window.parentPIN;
+                        var current = function (): boolean {
+                            return (
+                                editor.active() &&
+                                unchanged() &&
+                                window.parentPIN === previous &&
+                                editor.get("parentPin") === pin &&
+                                !!rows.filter(function (row: any) {
+                                    return (
+                                        row.editorAction === "parentalEnabled"
+                                    );
+                                })[0].val
+                            );
+                        };
+                        if (typeof window.showShift === "function")
+                            window.showShift(
+                                window._("Loading. Please wait...")
+                            );
+                        security.create(
+                            first,
+                            current,
+                            function (encoded: string | null) {
+                                if (!current()) return;
+                                if (encoded) finish(encoded, unchanged);
+                                else if (typeof window.showShift === "function")
+                                    window.showShift(
+                                        window._("Settings could not be saved")
+                                    );
                             }
                         );
-                    }
-                );
-            }
-        } else {
-            doSave();
-        }
+                    } else if (typeof window.showShift === "function")
+                        window.showShift(window._("Wrong parental code !!!"));
+                }
+            );
+        });
     }
 
     var yesNo = [window._("no") || "no", window._("yes") || "yes"];
     window.listArray = [
         {
+            editorAction: "parentalEnabled",
             name: window._("Parental control") || "Parental control",
             val: window.parentPIN !== "*" ? 1 : 0,
             values: yesNo,
@@ -5427,11 +4391,13 @@ export function parentControlSetup(): void {
         {
             name:
                 window._("Protect Adult Channels") || "Protect Adult Channels",
+            settingId: "psChannels",
             val: window.sPSchannels,
             values: yesNo,
         },
         {
             name: window._("Protect Settings") || "Protect Settings",
+            settingId: "psOptions",
             val: window.sPSoptions,
             values: yesNo,
         },
@@ -5439,10 +4405,11 @@ export function parentControlSetup(): void {
             name:
                 window._("Protect Change Provider") ||
                 "Protect Change Provider",
+            settingId: "requirePinForProviderSelection",
             val: window.sPSprovs,
             values: yesNo,
         },
-        { cur: "", name: "", val: 0, values: window.nofun || [] },
+        { cur: "", name: "", val: 0, values: window.noop || [] },
         {
             cur: "",
             name:
@@ -5454,20 +4421,24 @@ export function parentControlSetup(): void {
         },
     ];
     if (
-        typeof window.optIndexOf === "function" &&
-        typeof window.selectProvaider !== "undefined" &&
-        window.optIndexOf(window.selectProvaider) === -1
+        typeof window.findOptionIndex === "function" &&
+        typeof window.showProviderSelection !== "undefined" &&
+        window.findOptionIndex(window.showProviderSelection) === -1
     ) {
         window.listArray.splice(3, 1);
     }
+    var rows = window.listArray;
+    var editor = createSettingsEditor(window, rows);
     var captionEl = document.getElementById("listCaption");
     if (captionEl)
         captionEl.innerHTML =
             window._("Parental control") || "Parental control";
     if (typeof window._setSetup === "function") {
         window._setSetup(saveSettings, function () {
+            editor.cancel();
             if (typeof window.optionsList === "function")
                 window.optionsList(parentControlSetup);
         });
     }
+    editor.attach();
 }

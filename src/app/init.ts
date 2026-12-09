@@ -2,15 +2,15 @@
  * Early concat module (MODULES, before index.js).
  *
  * Runtime `startPlayer` / `onStbReady` live in `src/index.ts` (last in MODULES),
- * which overwrites any earlier function of the same name. Device `stb.js` is
+ * which overwrites any earlier function of the same name. Device `device.js` is
  * loaded only from `index.html` — do not re-inject it here.
  *
  * This file keeps the global `window.onerror` handler so it still runs in the
  * classic bundle. Do not add a second auto-start; `index.html` calls
- * `startPlayer()` after `stbPlayer.js` + device `stb.js`.
+ * `startPlayer()` after `player.js` + device `device.js`.
  */
 
-import { client_feedb } from "../utils/helpers";
+import { sendClientFeedback } from "../utils/helpers";
 
 // Global error handler (legacy index.html:108-122)
 (function () {
@@ -46,14 +46,14 @@ import { client_feedb } from "../utils/helpers";
                     (event.colno || "??")
             );
             etext.push(
-                typeof event.error === "object"
+                typeof event.error === "object" && event.error !== null
                     ? event.error.stack
                     : "<no_stack>"
             );
         }
         var errMsg = etext.join("\n");
         console.error("[window.onerror]", errMsg);
-        client_feedb("window_onerror::" + errMsg.replace(/\n/g, "__"));
+        sendClientFeedback("window_onerror::" + errMsg.replace(/\n/g, "__"));
         return true;
     };
 })();

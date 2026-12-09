@@ -1,10 +1,16 @@
 #!/usr/bin/env node
+const { copyBuiltHomeIntegration } = require("./home-integration-assets.cjs");
 // Package the current classic web build for deployment on non-development PCs/STBs.
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { stageOfflineShell } = require("./offline-shell.cjs");
+const {
+    CLASSIC_OPTIONAL_BUNDLES,
+    CLASSIC_PROVIDER_BUNDLES,
+} = require("./classic-bundle.cjs");
 
 const root = path.resolve(__dirname, "..");
 // Keep deployable archives outside Capacitor's dist/ web root.
@@ -52,27 +58,101 @@ function revision() {
 let staging;
 try {
     const index = requirePath("dist/index.html", false);
-    const bundle = requirePath("dist/stbPlayer.js", false);
-    const assets = ["favicon.ico", "fonts", "js", "stb", "stbPlayer", "prov"];
+    const bundle = requirePath("dist/player.js", false);
+    const providerBundles = Object.keys(CLASSIC_PROVIDER_BUNDLES).map(
+        (kind) => {
+            const file = "provider-" + kind + ".js";
+            return { file, kind, source: requirePath("dist/" + file, false) };
+        }
+    );
+    const optionalBundles = Object.keys(CLASSIC_OPTIONAL_BUNDLES).map(
+        (name) => {
+            const file = name + ".js";
+            return { file, name, source: requirePath("dist/" + file, false) };
+        }
+    );
+    const assets = [
+        "favicon.ico",
+        "fonts",
+        "js",
+        "devices",
+        "styles",
+        "images",
+        "locales",
+        "providers",
+        "hosted",
+        "swop-input",
+    ];
     const sources = assets.map((name) =>
         requirePath("dist/" + name, name !== "favicon.ico")
     );
+    for (const file of [
+        "hosted/epg-worker.js",
+        "hosted/pako-inflate.js",
+        "hosted/sax.js",
+        "swop-input/index.html",
+        "swop-input/app.js",
+    ])
+        requirePath("dist/" + file, false);
+    // Require built installation assets; a stale dist must not silently package
+    // an installable entry point without its metadata, icon or window layout.
+    for (const file of [
+        "manifest.webmanifest",
+        "index.webmanifest",
+        "pc.webmanifest",
+        "pc-plain.webmanifest",
+        "icon-512.png",
+        "window-controls.js",
+        "window-controls.css",
+    ])
+        requirePath("dist/js/browser-app/" + file, false);
     const pkg = JSON.parse(
         fs.readFileSync(path.join(root, "package.json"), "utf8")
     );
-    staging = fs.mkdtempSync(path.join(os.tmpdir(), "ottplay-modea-"));
+    staging = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), "ottplay-modea-"))
+    );
     const webRoot = path.join(staging, "web");
     fs.mkdirSync(path.join(webRoot, "dist"), { recursive: true });
     fs.copyFileSync(index, path.join(webRoot, "index.html"));
-    fs.copyFileSync(bundle, path.join(webRoot, "dist", "stbPlayer.js"));
+    fs.copyFileSync(bundle, path.join(webRoot, "dist", "player.js"));
+    const providerMetadata = {};
+    providerBundles.forEach(({ file, kind, source }) => {
+        const relative = "dist/" + file;
+        const staged = path.join(webRoot, relative);
+        fs.copyFileSync(source, staged);
+        providerMetadata[kind] = {
+            bytes: fs.statSync(staged).size,
+            file: relative,
+            sha256: sha256(staged),
+        };
+    });
+    const optionalMetadata = {};
+    optionalBundles.forEach(({ file, name, source }) => {
+        const relative = "dist/" + file;
+        const staged = path.join(webRoot, relative);
+        fs.copyFileSync(source, staged);
+        optionalMetadata[name] = {
+            bytes: fs.statSync(staged).size,
+            file: relative,
+            sha256: sha256(staged),
+        };
+    });
     assets.forEach((name, i) => {
         fs.cpSync(sources[i], path.join(webRoot, name), {
             preserveTimestamps: true,
             recursive: true,
         });
     });
+    copyBuiltHomeIntegration(
+        path.join(root, "dist/home"),
+        path.join(webRoot, "dist/home")
+    );
+    stageOfflineShell(webRoot);
     const metadata = {
-        bundleSha256: sha256(path.join(webRoot, "dist", "stbPlayer.js")),
+        bundleSha256: sha256(path.join(webRoot, "dist", "player.js")),
+        optionalBundles: optionalMetadata,
+        providerBundles: providerMetadata,
         revision: revision(),
         version: pkg.version,
     };

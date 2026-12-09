@@ -5,6 +5,8 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { transformPlaySystemIcons } = require("./play-system-icons.cjs");
+const { stageMediaRuntime, auditMediaRuntime } = require("./media-runtime.cjs");
+const sharedCore = require("./shared-core.cjs");
 const root = path.resolve(__dirname, "..");
 
 const LIBRARIES = [
@@ -78,7 +80,7 @@ function stageNativeFonts(directory) {
     });
     fs.rmSync(path.join(directory, "fonts"), { force: true, recursive: true });
     fs.appendFileSync(
-        path.join(directory, "stbPlayer/1280.css"),
+        path.join(directory, "styles/player.css"),
         "\n/* Native shells use only fonts installed by the operating system. */\n" +
             "body { font-family: " +
             SYSTEM_FONTS[0].stack +
@@ -88,6 +90,8 @@ function stageNativeFonts(directory) {
 }
 
 function stageNativeRuntime(directory, platform) {
+    // Native shells bundle their UI and must not ship the web-only cache manifest.
+    fs.rmSync(path.join(directory, "offline-worker.js"), { force: true });
     assert(
         ["tauri", "capacitor"].includes(platform),
         "Unknown native platform"
@@ -156,6 +160,15 @@ function stageNativeRuntime(directory, platform) {
     }
     for (const [source, destination] of [
         ["LICENSE", "licenses/project-MIT.txt"],
+        ["js/licenses/SJCL-1.0.9.txt", "licenses/SJCL-1.0.9.txt"],
+        [
+            "js/licenses/media-companion-native.txt",
+            "licenses/native/media-companion-native.txt",
+        ],
+        [
+            "js/licenses/media-companion-native-sources.json",
+            "licenses/native/media-companion-native-sources.json",
+        ],
         ["docs/privacy-policy.md", "privacy-policy.txt"],
         ["THIRD-PARTY-NOTICES.md", "third-party-notices.txt"],
     ])
@@ -163,6 +176,13 @@ function stageNativeRuntime(directory, platform) {
             path.join(root, source),
             path.join(directory, destination)
         );
+    if (platform === "tauri")
+        fs.copyFileSync(
+            path.join(root, "vendor/block-0.1.6-LICENSE.txt"),
+            path.join(licenses, "block-0.1.6-LICENSE.txt")
+        );
+    stageMediaRuntime(directory);
+    sharedCore.stage(directory);
     const environment =
         "window.__ottNativeRuntime = true;\n" +
         "window.__ottNativeFontFamilies = " +
@@ -171,24 +191,25 @@ function stageNativeRuntime(directory, platform) {
         "window.__ottNativeFontOptions = " +
         JSON.stringify(
             SYSTEM_FONTS.map(
-                (font) =>
-                    '<span style="font-family:' +
-                    font.stack.replace(/"/g, "&quot;") +
-                    '">' +
-                    font.name +
-                    "</span>"
+                (font, i) =>
+                    '<span class="ott-font-' + i + '">' + font.name + "</span>"
             )
         ) +
         ";\n";
     fs.writeFileSync(path.join(js, "native-environment.js"), environment);
     const index = path.join(directory, "index.html");
     const html = fs.readFileSync(index, "utf8");
-    assert(html.includes("<head>"), "Native entry point has no head");
+    const bootstrap =
+        /<script src="\/js\/runtime-polyfills\.js(\?v=[a-f0-9]+)"><\/script>/;
+    assert(
+        bootstrap.test(html),
+        "Native entry point has no compatibility bootstrap"
+    );
     fs.writeFileSync(
         index,
         html.replace(
-            "<head>",
-            '<head>\n<script src="./js/native-environment.js"></script>'
+            bootstrap,
+            '<script src="./js/runtime-polyfills.js$1"></script>\n<script src="./js/native-environment.js"></script>'
         )
     );
     fs.writeFileSync(
@@ -209,11 +230,39 @@ function stageNativeRuntime(directory, platform) {
 }
 
 function auditNativeRuntime(directory) {
+    auditMediaRuntime(directory);
+    sharedCore.checkStaged(directory);
     const manifest = JSON.parse(
         fs.readFileSync(path.join(directory, "native-runtime.json"))
     );
     assert.equal(manifest.fonts, "system");
     assert.equal(manifest.components.length, LIBRARIES.length);
+    for (const name of [
+        "media-companion-native.txt",
+        "media-companion-native-sources.json",
+    ])
+        assert.equal(
+            sha(fs.readFileSync(path.join(directory, "licenses/native", name))),
+            sha(fs.readFileSync(path.join(root, "js/licenses", name))),
+            "Media companion dependency notices must remain intact: " + name
+        );
+    if (manifest.platform === "tauri")
+        assert.equal(
+            sha(
+                fs.readFileSync(
+                    path.join(
+                        directory,
+                        "licenses/native/block-0.1.6-LICENSE.txt"
+                    )
+                )
+            ),
+            sha(
+                fs.readFileSync(
+                    path.join(root, "vendor/block-0.1.6-LICENSE.txt")
+                )
+            ),
+            "The native Blocks runtime copyright and permission notice must remain intact"
+        );
     for (const lib of LIBRARIES) {
         const item = manifest.components.find((item) => item.name === lib.name);
         assert(

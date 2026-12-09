@@ -1,121 +1,368 @@
 name: Native Shells
 
 on:
-  workflow_call: {}
-  pull_request:
-    branches: [main]
-    paths:
-      - 'android/**'
-      - 'ios/**'
-      - 'mobile-*/**'
-      - 'src/**'
-      - 'src-rs/**'
-      - 'src-tauri/**'
-      - 'prov/**'
-      - 'stb/**'
-      - 'css/**'
-      - 'tests/test_android_*'
-      - 'tests/android_provider_policy.cjs'
-      - 'tests/test_play_system_icons.cjs'
-      - 'scripts/play-system-icons.cjs'
-      - 'scripts/native-*.cjs'
-      - 'scripts/fixtures/android-tv-webview/**'
-      - 'tests/test_frontend_safety.cjs'
-      - 'stbPlayer/**'
-      - 'fonts/**'
-      - 'docs/privacy-policy.md'
-      - 'tests/test_native_*'
-      - 'tests/test_ios_*'
-      - 'tests/test_xmltv_*'
-      - 'scripts/smoke-xmltv-*'
-      - 'scripts/smoke-command-queue.sh'
-      - 'scripts/smoke-capacitor-device.sh'
-      - 'scripts/smoke-tauri-desktop.sh'
-      - 'tests/test_command_queue_smoke.py'
-      - 'tests/test-native-*'
-      - 'package*.json'
-      - 'Cargo.*'
-      - 'capacitor.config.*'
-      - 'vite.config.*'
-      - '.github/workflows/native-parity.yml'
+  workflow_call:
+    inputs:
+      runtime-platform-scope:
+        description: Runtime qualification scope; all or windows, package inventory is separate
+        type: string
+        default: all
   workflow_dispatch:
+    inputs:
+      desktop_acceptance:
+        description: Capture packaged Finder Open With and drag evidence for manual review
+        type: boolean
+        default: false
+      windows_video_geometry_only:
+        description: Build the production Windows EXE and run native video pixel acceptance only
+        type: boolean
+        default: false
+      desktop_preflight_only:
+        description: Check hosted macOS GUI capability only; skip all builds
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  android:
-    name: Android native plugins
+  runtime-scope:
+    name: Validate runtime qualification scope
     runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Reject unknown runtime scope
+        env:
+          RUNTIME_PLATFORM_SCOPE: ${{ inputs.runtime-platform-scope || 'all' }}
+        run: |
+          case "$RUNTIME_PLATFORM_SCOPE" in
+            all|windows) ;;
+            *) echo "Unsupported runtime qualification scope" >&2; exit 1 ;;
+          esac
+
+  shared-guide:
+    needs: runtime-scope
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.desktop_preflight_only == true || inputs.desktop_acceptance == true || inputs.windows_video_geometry_only == true)) }}
+    name: Shared guide / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.runtime-platform-scope == 'windows' && '["windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify target-specific updater dependencies
+        run: python3 scripts/check-updater-features.py
+      - name: Exercise shared guide through the actual native engine
+        run: cargo test --locked -p ottplay-core -p ottplay-server -p ottplay-companion
+      - name: Exercise bounded torrent metadata acquisition
+        run: cargo test --locked --manifest-path tests/librqbit-resource-regression/Cargo.toml --no-default-features --features rust-tls --lib resource_bounds_tests
+
+  windows-installers:
+    needs: runtime-scope
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_video_geometry_only != true && (inputs.desktop_preflight_only == true || inputs.desktop_acceptance == true)) }}
+    name: Windows installer lifecycle
+    runs-on: windows-latest
+    # Retain the full installer build/checks plus bounded native video captures.
+    timeout-minutes: 60
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Qualify hosted desktop display before compiling the native player
+        timeout-minutes: 2
+        run: python tests/test_windows_video_display.py
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-installer-lifecycle
+      - run: npm ci --ignore-scripts
+      - name: Verify portable browser diagnostics on Windows
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: node --test tests/test_firefox_crash_diagnostics.cjs tests/test_browser_terminal_diagnostics.cjs
+      - name: Test Windows native-check failure propagation and text encoding
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        timeout-minutes: 4
+        run: python tests/test_windows_native_checks.py
+      - name: Check installer harness and native dependency constraints
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: |
+          python tests/test_windows_installers.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-updater-backport.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-updater-features.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise shared core and server on Windows
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: cargo test --locked -p ottplay-core -p ottplay-server -p ottplay-companion
+      - name: Exercise updater ZIP extraction on Windows
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: cargo test --locked --manifest-path tests/updater-zip-regression/Cargo.toml
+      - name: Bundle MSI and NSIS without signing or publishing
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        working-directory: src-tauri
+        run: npx --no-install tauri build --ci --bundles "nsis,msi" -- --locked
+      - name: Build production EXE without installer bundles for manual video acceptance
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_video_geometry_only == true }}
+        working-directory: src-tauri
+        run: npx --no-install tauri build --ci --no-bundle -- --locked
+      - name: Verify production EXE manifest for manual video acceptance
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_video_geometry_only == true }}
+        run: python scripts/check-windows-manifest.py --binary target/release/ottplay-tauri.exe --output build/windows-video-geometry-report/production-manifest.json
+      - name: Verify embedded manifests before native tests
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        shell: pwsh
+        run: |
+          python tests/test_windows_manifest.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force build/windows-window-controls-report | Out-Null
+          cargo test --locked -p ottplay-tauri --no-run --message-format=json > build/windows-window-controls-report/test-artifacts.jsonl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-windows-manifest.py --cargo-json build/windows-window-controls-report/test-artifacts.jsonl --binary target/release/ottplay-tauri.exe --output build/windows-window-controls-report/test-manifests.json
+      - name: Test main-window control contracts on Windows
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: cargo test --locked -p ottplay-tauri window_controls::tests
+      - name: Test native aspect command and geometry contracts
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: "cargo test --locked -p ottplay-tauri window_aspect::"
+      - name: Test saved window preferences
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: cargo test --locked -p ottplay-tauri window_preferences::tests
+      - name: Test fullscreen confirmation contracts on Windows
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: cargo test --locked -p ottplay-tauri fullscreen_confirmation_tests
+      - name: Test local drop and OS file-open contracts on Windows
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: "cargo test --locked -p ottplay-tauri commands::local_drop::tests::"
+      - name: Check owned-window smoke runner
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: python tests/test_window_controls_smoke.py
+      - name: Test isolated window fixture watchdog contracts on Windows
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: cargo test --locked -p ottplay-tauri --example window_controls_smoke
+      - name: Build isolated window controls fixture
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: cargo build --locked -p ottplay-tauri --example window_controls_smoke
+      - name: Verify isolated fixture manifest before launch
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: python scripts/check-windows-manifest.py --binary target/debug/examples/window_controls_smoke.exe --output build/windows-window-controls-report/fixture-manifest.json
+      - name: Exercise native window IPC and ACL on Windows
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: python scripts/check-window-controls.py
+      - name: Preserve owned-window evidence
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true) }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-window-controls-${{ github.sha }}
+          path: build/windows-window-controls-report/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Test native video pixel oracle and capture failure contracts
+        shell: pwsh
+        run: |
+          python tests/test_windows_video_oracle.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/test_windows_video_capture.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/test_windows_video_debug_policy.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check first-frame fixture admission and native boundary matrix
+        run: node --test tests/test_native_video_fixture.cjs
+      - name: Verify production Windows video geometry from native screen pixels
+        timeout-minutes: 15
+        run: node scripts/check-windows-video-geometry.cjs
+      - name: Restore owned WebView2 debug policy after native video acceptance
+        if: always()
+        shell: pwsh
+        run: |
+          $receipt = Join-Path $env:GITHUB_WORKSPACE 'build/windows-video-geometry-report/debug-policy.json'
+          if (Test-Path -LiteralPath $receipt) {
+            & ./scripts/windows-video-debug-policy.ps1 -Action Restore -Receipt $receipt
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Restore owned desktop display after native video acceptance
+        if: always()
+        shell: pwsh
+        run: |
+          $receipt = Join-Path $env:GITHUB_WORKSPACE 'build/windows-video-geometry-report/display-mode.json'
+          if (Test-Path -LiteralPath $receipt) {
+            & ./scripts/windows-video-display.ps1 -Action Restore -Receipt $receipt
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Preserve native video geometry evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-video-geometry-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            build/windows-video-geometry-report/result.json
+            build/windows-video-geometry-report/*.log
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Install, verify and uninstall both native packages
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true }}
+        run: python scripts/check-windows-installers.py
+      - name: Preserve installer lifecycle evidence
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.windows_video_geometry_only != true) }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer-lifecycle-${{ github.sha }}
+          path: build/windows-installer-report/
+          if-no-files-found: warn
+          retention-days: 14
+
+  android:
+    needs: runtime-scope
+    if: ${{ inputs.runtime-platform-scope != 'windows' && !(github.event_name == 'workflow_dispatch' && (inputs.desktop_preflight_only == true || inputs.desktop_acceptance == true || inputs.windows_video_geometry_only == true)) }}
+    name: Android native plugins
+    runs-on: ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (vars.CI_RUNNER_LABELS || '[]') || '["ubuntu-latest"]') }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          node-version: '22'
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
           cache: npm
-      - uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
-      - uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699
-      - name: Install Android API stubs for legacy JVM tests
+          java-version: "21"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          # The action installs command-line tools; its legacy "tools" default is unavailable.
+          packages: platform-tools
+      - name: Install Android SDK for bridge tests and APK compilation
         run: |
-          sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-36" </dev/null
-          test -s "$ANDROID_HOME/platforms/android-36/android.jar"
+          bash scripts/ci-android-install-sdk.sh
       - run: npm ci --ignore-scripts
       - name: Verify Android TV WebView test host
         run: node tests/test_android_tv_webview.cjs
-      - name: Verify archived Android bridge contracts without building an application
+      - name: Verify Android bridge contracts
         run: |
           python3 tests/test_command_queue_smoke.py
           node tests/test_android_activity.cjs
+          node tests/test_remote_app_update.cjs
+          python3 tests/test_android_update_tls.py
           node tests/android_provider_policy.cjs
           node tests/test_play_system_icons.cjs
-          node tests/test_native_runtime.cjs
-          node tests/test_native_runtime_gate.cjs
-          node tests/test_native_dev.cjs
-          node tests/test_frontend_safety.cjs
+          npm run test:native:runtime
           node tests/test_android_privacy_viewer.cjs
           python3 tests/test_android_emoji_policy.py
+      - name: Build and audit the Full Capacitor APK
+        run: npm run android:full:release
+      - name: Build and audit the API 22 Capacitor APK
+        run: npm run android:api22:release
+      - name: Verify API 22 runtime calls and manifest classes
+        run: cd android && ./gradlew --no-daemon -PottplayApi22=true -PottplayApiCheck=true :app:lintFullRelease
       - name: Exercise native queue JSON and socket cleanup
         run: |
-          curl --fail --location --retry 3 https://github.com/JetBrains/kotlin/releases/download/v2.3.0/kotlin-compiler-2.3.0.zip -o "$RUNNER_TEMP/kotlin.zip"
+          curl --fail --location --retry 3 https://github.com/JetBrains/kotlin/releases/download/v2.4.20/kotlin-compiler-2.4.20.zip -o "$RUNNER_TEMP/kotlin.zip"
           unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP/ott-queue-kotlin"
           curl --fail --location --retry 3 https://repo.maven.apache.org/maven2/com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar -o "$RUNNER_TEMP/android-json.jar"
           export PATH="$RUNNER_TEMP/ott-queue-kotlin/kotlinc/bin:$PATH"
           export ANDROID_JSON_JAR="$RUNNER_TEMP/android-json.jar"
+          curl --fail --location --retry 3 https://repo.maven.apache.org/maven2/com/squareup/okhttp3/okhttp-jvm/5.4.0/okhttp-jvm-5.4.0.jar -o "$RUNNER_TEMP/okhttp.jar"
+          curl --fail --location --retry 3 https://repo.maven.apache.org/maven2/com/squareup/okio/okio-jvm/3.17.0/okio-jvm-3.17.0.jar -o "$RUNNER_TEMP/okio.jar"
+          printf '%s  %s\n' b15e605ca0a4b12c62ea7f657dad413c236c947e875854767349cdbe20df473c "$RUNNER_TEMP/okhttp.jar" 3b13dcc3e1573047c2d507fc4f7fcb0bb0cbcd9d395da21d20e09406e2cd6a73 "$RUNNER_TEMP/okio.jar" | sha256sum --check
+          export ANDROID_HTTP_CLASSPATH="$RUNNER_TEMP/okhttp.jar:$RUNNER_TEMP/okio.jar"
           python3 tests/test_android_queue.py
+          python3 tests/test_android_screenshot.py
+          python3 tests/test_android_app_update_recovery.py
           python3 tests/test_android_epg_editions.py
+          python3 tests/test_android_local_media_availability.py
+          python3 tests/test_native_local_media_handoff.py --platform android
+          python3 tests/test_native_local_media_siblings.py --platform android
           python3 tests/test_android_network_policy.py
           npm run test:native-dash
           python3 tests/test_native_media_lifecycle.py --platform android
+          python3 tests/test_mobile_metadata_standby.py --platform android
+          python3 tests/test_mobile_local_paths.py --platform android
           python3 tests/test_native_epg_cache.py --platform android
+          python3 tests/test_native_xmltv_records.py --platform android
+          python3 tests/test_runtime_diagnostics_native.py --platform android
 
   apple:
+    needs: runtime-scope
+    if: ${{ inputs.runtime-platform-scope != 'windows' && !(github.event_name == 'workflow_dispatch' && (inputs.desktop_preflight_only == true || inputs.desktop_acceptance == true || inputs.windows_video_geometry_only == true)) }}
     name: iOS and Tauri native code
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          node-version: '22'
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
           cache: npm
-      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: npm ci --ignore-scripts
       - name: Verify optional authenticated HTTP smoke contract
         run: python3 tests/test_command_queue_smoke.py
       - run: npm run build:ios
+      # Native HLS and Shaka's Safari path use the macOS media stack.
+      - name: Install WebKit for native HLS playback checks
+        run: npx playwright install webkit
+      - name: Test every aspect engine in macOS WebKit
+        run: npx playwright test tests/browser/plex-provider.spec.cjs --grep 'Plex aspect persists' --browser=webkit
+      - name: Preserve macOS WebKit playback failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-hls-browser-failures-${{ github.sha }}
+          path: |
+            build/device-browser-report/
+            build/device-browser-results/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Test demo playback lifecycle and XMLTV warmup
         run: |
           python3 tests/test_ios_demo_media.py
           python3 tests/test_native_media_lifecycle.py --platform ios
+          python3 tests/test_mobile_metadata_standby.py --platform ios
+          python3 tests/test_mobile_local_paths.py --platform ios
+          python3 tests/test_native_local_media_handoff.py --platform ios
+          python3 tests/test_native_local_media_siblings.py --platform ios
           python3 tests/test_native_epg_cache.py --platform ios
+          python3 tests/test_native_xmltv_records.py --platform ios
+          python3 tests/test_runtime_diagnostics_native.py --platform ios
           python3 tests/test_ios_proxy.py
+          python3 tests/test_ios_access_media.py
+          python3 tests/test_ios_access_auth.py
+          python3 tests/test_ios_public_http.py
+          python3 tests/test_native_swop_swift.py
+          python3 tests/test_native_screenshot_transport_swift.py
           python3 tests/test_xmltv_warmup_smoke.py
       - name: Test iOS command queue consent and authentication
         run: python3 tests/test_ios_command_queue.py
@@ -130,5 +377,351 @@ jobs:
           node scripts/native-runtime.cjs audit
           "$RUNNER_TEMP/ottplay-ios/Build/Products/Debug-iphonesimulator/App.app/public"
           --platform capacitor --source ios/App/App/public
+      - name: Verify legacy Blocks FFI backport with the native runtime
+        run: node scripts/check-block-backport.cjs --runtime
       - name: Test compiled Tauri HTTP bridge
         run: cargo test --locked -p ottplay-tauri
+      - name: Check native window smoke runner contracts
+        run: python3 tests/test_window_controls_smoke.py
+      - name: Build isolated AppKit window controls fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          report="$RUNNER_TEMP/ott-macos-window-controls"
+          mkdir "$report"
+          git rev-parse HEAD > "$report/source-commit.txt"
+          sw_vers > "$report/host.txt"
+          uname -m >> "$report/host.txt"
+          git diff --binary HEAD -- > "$report/tracked-before-build.diff"
+          # Earlier cap sync rewrites only these iOS project metadata files.
+          # All native sources remain clean; the complete diff must then stay fixed.
+          git diff --exit-code HEAD -- . \
+            ':(exclude)ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved' \
+            ':(exclude)ios/App/CapApp-SPM/Package.swift'
+          cargo build --locked -p ottplay-tauri --example window_controls_smoke
+          git diff --binary HEAD -- > "$report/tracked-after-build.diff"
+          cmp "$report/tracked-before-build.diff" "$report/tracked-after-build.diff"
+      - name: Exercise AppKit aspect constraints through native IPC
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          report="$RUNNER_TEMP/ott-macos-window-controls"
+          git diff --binary HEAD -- > "$report/tracked-before-smoke.diff"
+          cmp "$report/tracked-before-build.diff" "$report/tracked-before-smoke.diff"
+          shasum -a 256 target/debug/examples/window_controls_smoke > "$report/binary-before.sha256"
+          set +e
+          python3 scripts/check-window-controls.py --output "$report"
+          outcome=$?
+          set -e
+          shasum -a 256 target/debug/examples/window_controls_smoke > "$report/binary-after.sha256"
+          cmp "$report/binary-before.sha256" "$report/binary-after.sha256"
+          git diff --binary HEAD -- > "$report/tracked-after-smoke.diff"
+          cmp "$report/tracked-before-build.diff" "$report/tracked-after-smoke.diff"
+          exit "$outcome"
+      - name: Prepare bounded AppKit failure logs
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/ott-macos-window-controls"
+          if [ -d "$report" ]; then
+            shopt -s nullglob
+            for log in "$report"/*.log; do
+              shasum -a 256 "$log" >> "$report/logs.sha256"
+              wc -c "$log" >> "$report/log-bytes.txt"
+              tail -c 2097152 "$log" > "$log.tail"
+            done
+          fi
+      - name: Preserve AppKit window controls evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-window-controls-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ott-macos-window-controls/*.json
+            ${{ runner.temp }}/ott-macos-window-controls/*.sha256
+            ${{ runner.temp }}/ott-macos-window-controls/*.txt
+            ${{ runner.temp }}/ott-macos-window-controls/*.diff
+            ${{ runner.temp }}/ott-macos-window-controls/*.log.tail
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Exercise screenshot permissions through real native IPC
+        run: |
+          screenshot_smoke_dir="$RUNNER_TEMP/ottplay-screenshot-ipc"
+          if cargo run --locked -p ottplay-tauri --example screenshot_smoke -- "$screenshot_smoke_dir/missing" --without-screenshot-permission; then
+            echo 'Missing screenshot permissions unexpectedly allowed native IPC'
+            exit 1
+          fi
+          python3 - "$screenshot_smoke_dir/missing/result.json" <<'PY'
+          import json, pathlib, sys
+          report = pathlib.Path(sys.argv[1])
+          result = json.loads(report.read_text())
+          assert result['status'] == 'fail', result
+          assert 'screenshot_capabilities IPC rejected on main:' in result['error'], result
+          assert 'not allowed' in result['error'], result
+          assert not list(report.parent.glob('*.png')), 'Denied IPC produced screenshot pixels'
+          PY
+          cargo run --locked -p ottplay-tauri --example screenshot_smoke -- "$screenshot_smoke_dir/allowed"
+      - name: Exercise macOS drag callbacks with missing and malformed pasteboards
+        run: python3 tests/macos-drag-regression/run.py
+
+  favorites-native:
+    needs: runtime-scope
+    if: ${{ inputs.runtime-platform-scope != 'windows' && !(github.event_name == 'workflow_dispatch' && (inputs.desktop_preflight_only == true || inputs.desktop_acceptance == true || inputs.windows_video_geometry_only == true)) }}
+    name: Hidden WK Favorites Stage A and Stage B
+    runs-on: macos-latest
+    timeout-minutes: 40
+    concurrency:
+      group: favorites-native-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Install the existing locked frontend dependencies
+        run: npm ci --ignore-scripts
+      - name: Test native qualification driver bounds without native execution
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_native_favorites_ci.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_native_favorites_harness.py
+          node tests/test_native_favorites_provider_compression.cjs
+      - name: Qualify original storage then exact-origin guarded recovery
+        run: python3 scripts/ci-native-favorites.py --mode full
+      - name: Retain bounded allowlisted native qualification metadata
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: favorites-native-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/terminal.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/commands.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/tauri-build-override.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-a-binary.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-b-binary.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/os-version.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/kernel.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/rust-version.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/cargo-version.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/node-version.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/sdk-version.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/webkit-version.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/compression-regression.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/dependency-fetch.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/cargo-metadata.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/stage-a-generate.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/stage-a-build.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/stage-a-arch.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/stage-a-runtime.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/codec-regression.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/physical-regression.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/stage-b-generate.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/stage-b-build.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/stage-b-arch.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/logs/stage-b-runtime.log
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-a-runtime/intent.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-a-runtime/result.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-a-runtime/capabilities-writer.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-a-runtime/capabilities-observer.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-a-runtime/capabilities-slot2.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-a-runtime/capabilities-slot3.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-a-runtime/capabilities-slot4.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-b-runtime/intent.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-b-runtime/result.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-b-runtime/capabilities-writer.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-b-runtime/capabilities-observer.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-b-runtime/capabilities-slot2.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-b-runtime/capabilities-slot3.json
+            ${{ runner.temp }}/ottplay-favorites-${{ github.run_id }}-${{ github.run_attempt }}/evidence/stage-b-runtime/capabilities-slot4.json
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop-preflight:
+    name: Hosted macOS desktop GUI capability
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_preflight_only == true && inputs.windows_video_geometry_only != true }}
+    runs-on: macos-15
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Reject conflicting manual modes
+        env:
+          DESKTOP_ACCEPTANCE: ${{ inputs.desktop_acceptance }}
+        run: test "$DESKTOP_ACCEPTANCE" != true
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check controller contracts without native execution
+        run: python3 tests/test_ci_macos_desktop_preflight.py -v
+      - name: Check GUI capability without building or launching OTTPlay
+        run: python3 scripts/ci-macos-desktop-preflight.py
+      - name: Retain exact capability or refusal evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-preflight-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ott-desktop-preflight/*.json
+            ${{ runner.temp }}/ott-desktop-preflight/*.log
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop-capture:
+    name: Packaged macOS Finder capture (manual review required)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_acceptance == true && inputs.desktop_preflight_only != true && inputs.windows_video_geometry_only != true }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      DESKTOP_ACCEPTANCE: ${{ inputs.desktop_acceptance }}
+      DESKTOP_PREFLIGHT_ONLY: ${{ inputs.desktop_preflight_only }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check pure capture-controller contracts
+        run: |
+          python3 tests/test_ci_macos_desktop_preflight.py -v
+          python3 tests/test_ci_macos_desktop.py -v
+      - name: Verify full helper permission identity before dependencies or product build
+        run: python3 scripts/ci-macos-desktop.py preflight
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - run: npm ci --ignore-scripts
+      - name: Build isolated package once and capture three actual Finder actions
+        run: python3 scripts/ci-macos-desktop.py capture
+      - name: Preserve exact capture or refusal evidence (not a playback verdict)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-capture-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ott-desktop-qa/*.json
+            ${{ runner.temp }}/ott-desktop-qa/*.log
+            ${{ runner.temp }}/ott-desktop-qa/*.png
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-window-controls:
+    needs: runtime-scope
+    if: ${{ inputs.runtime-platform-scope != 'windows' && !(github.event_name == 'workflow_dispatch' && (inputs.desktop_preflight_only == true || inputs.desktop_acceptance == true || inputs.windows_video_geometry_only == true)) }}
+    name: GTK X11 window constraint acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_BUILD_JOBS: "2"
+      GDK_BACKEND: x11
+      GDK_SCALE: "1"
+      GDK_DPI_SCALE: "1"
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install existing Linux dependencies and owned X11 session tools
+        run: |
+          bash scripts/ci-tauri-linux-deps.sh
+          sudo apt-get install -y xvfb xauth dbus-x11 openbox x11-utils xdotool
+      - run: npm ci --ignore-scripts
+      - run: npm run build --ignore-scripts
+      - name: Validate window evidence checker contracts
+        run: |
+          python3 tests/test_window_controls_smoke.py
+          python3 tests/test_window_controls_x11.py
+      - name: Test the unchanged total deadline on Linux
+        run: cargo test --locked -p ottplay-tauri --example window_controls_smoke
+      - name: Compile the real GTK X11 branch and isolated window fixture
+        run: cargo build --locked -p ottplay-tauri --example window_controls_smoke
+      - name: Exercise X11 native hints, geometry, IPC and saved preferences
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code HEAD --
+          export REPORT="$RUNNER_TEMP/ott-x11-window-controls"
+          mkdir "$REPORT"
+          git rev-parse HEAD > "$REPORT/source-commit.txt"
+          uname -a > "$REPORT/host.txt"
+          dpkg-query -W libgtk-3-0t64 libwebkit2gtk-4.1-0 openbox xvfb >> "$REPORT/host.txt"
+          sha256sum target/debug/examples/window_controls_smoke > "$REPORT/binary-before.sha256"
+          set +e
+          timeout 240s dbus-run-session -- xvfb-run -a -e "$REPORT/xvfb.log" -s "-screen 0 1280x800x24" bash -euo pipefail <<'X11'
+          openbox --sm-disable > "$REPORT/openbox.log" 2>&1 &
+          wm=$!
+          trap 'status=$?; kill "$wm" 2>/dev/null || true; wait "$wm" 2>/dev/null || true; exit "$status"' EXIT
+          ready=false
+          for attempt in $(seq 1 30); do
+            if xprop -root _NET_SUPPORTING_WM_CHECK | grep -Eq "window id # 0x[1-9a-fA-F]"; then
+              ready=true
+              break
+            fi
+            kill -0 "$wm"
+            sleep 0.1
+          done
+          test "$ready" = true
+          python3 scripts/check-window-controls.py --output "$REPORT"
+          X11
+          outcome=$?
+          set -e
+          sha256sum target/debug/examples/window_controls_smoke > "$REPORT/binary-after.sha256"
+          cmp "$REPORT/binary-before.sha256" "$REPORT/binary-after.sha256"
+          git diff --exit-code HEAD --
+          exit "$outcome"
+      - name: Preserve owned X11 acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-x11-window-controls-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ott-x11-window-controls/
+          if-no-files-found: error
+          retention-days: 7

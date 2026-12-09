@@ -1,3 +1,7 @@
+const {
+    attachSourceAliases,
+    sourceNames,
+} = require("./helpers/english-source-fixture.cjs");
 // Compile the actual simulator Activity against minimal Android doubles, then
 // execute its emitted JavaScript with the shipped PC and Android key maps.
 // This verifies the local host contract; it does not emulate WebView or media.
@@ -34,6 +38,7 @@ function write(name, source) {
 }
 
 function playerFunctions(file, names) {
+    names = sourceNames(file, names);
     const ast = ts.createSourceFile(
         file,
         read(file),
@@ -302,7 +307,7 @@ try {
                 check(view.focused,"WebView focused");
                 check(view.client!=null && view.chromeClient!=null,"clients attached");
                 check(app.getWindow().getDecorView().visibilityFlags==(4|2|4096),"immersive fullscreen");
-                check(view.urls.size()==1 && view.urls.get(0).equals("http://127.0.0.1:8095/"),"default local player");
+                check(view.urls.size()==1 && view.urls.get(0).equals("http://127.0.0.1:8443/"),"default local player");
                 String markedUserAgent=view.getSettings().getUserAgentString();
                 check(markedUserAgent.equals(standardUserAgent+" "+marker),"standard Android/Chromium UA preserved with only test-host suffix");
                 check(markedUserAgent.indexOf(marker)==markedUserAgent.lastIndexOf(marker),"test-host marker appears once");
@@ -353,7 +358,7 @@ try {
                     check(blocked(view,url),"invalid navigation blocked: "+url);
                 }
                 app.onNewIntent(new Intent(null));
-                check(view.urls.get(view.urls.size()-1).equals("http://127.0.0.1:8095/"),"new intent default URL");
+                check(view.urls.get(view.urls.size()-1).equals("http://127.0.0.1:8443/"),"new intent default URL");
 
                 int[] codes={${Object.keys(mapping)
                     .map((key) => `KeyEvent.KEYCODE_${key}`)
@@ -467,11 +472,28 @@ try {
         ].sort()
     );
 
-    for (const adapter of ["pc", "android"]) {
-        const source = read(`src/stb/${adapter}/stb.ts`);
+    for (const adapter of ["pc", "pc2", "android"]) {
+        const source = read(`src/devices/${adapter}/device.ts`);
         const object = /var \w*Keys = (\{[\s\S]*?\});/.exec(source);
         assert.ok(object, `${adapter}: real adapter key map exists`);
         const keyMap = vm.runInNewContext(`(${object[1]})`);
+        if (/^pc/.test(adapter)) {
+            assert.equal(
+                keyMap.RANDOM,
+                82,
+                `${adapter}: physical R selects randomly`
+            );
+            assert.equal(
+                keyMap.RW,
+                33,
+                `${adapter}: Page Up retains semantic rewind`
+            );
+            assert.notEqual(
+                keyMap.RW,
+                keyMap.RANDOM,
+                `${adapter}: native rewind cannot trigger random playback`
+            );
+        }
         const w = {
             document: { activeElement: null },
             keys: keyMap,
@@ -484,6 +506,7 @@ try {
             "window._doKey=function(key){received.push(key);receivers.push(this===window);};",
             w
         );
+        attachSourceAliases(w);
         for (const [nativeKey, playerKey] of Object.entries(mapping)) {
             assert.equal(
                 typeof keyMap[playerKey],
@@ -545,7 +568,9 @@ try {
             "window.keys={UP:9123};window._doKey=function(key){received.push(key*2);receivers.push(this===window);};",
             w
         );
+        attachSourceAliases(w);
         vm.runInContext(scripts.DPAD_UP, w);
+        attachSourceAliases(w);
         assert.equal(
             w.received.at(-1),
             18246,
@@ -562,6 +587,7 @@ try {
             "window._doKey={};",
         ]) {
             vm.runInContext(incomplete, w);
+            attachSourceAliases(w);
             assert.equal(vm.runInContext(scripts.DPAD_UP, w), true);
             assert.equal(
                 w.received.length,
@@ -590,13 +616,17 @@ try {
             }),
             changeSelect: (delta) => moved.push(delta),
             console: { log() {} },
-            document: { activeElement: input },
+            document: {
+                activeElement: input,
+                getElementById: (id) => (id === "editvar" ? input : null),
+            },
             isEditMode: false,
             isListVisible: true,
             isSelectBox: false,
             keys: keyMap,
             listKeyHandlerFn: undefined,
             listPageSize: 10,
+            nativeListInertia: null,
             restoreCPD: () => {
                 restored++;
             },
@@ -605,18 +635,19 @@ try {
         };
         player.window = player;
         vm.createContext(player);
+        require("./helpers/screen-runtime.cjs")(player);
         vm.runInContext(
             playerFunctions("src/core/index.ts", ["stbEventToKeyCode"]) +
-                playerFunctions("src/keyhandler/index.ts", [
+                playerFunctions("src/key-handler/index.ts", [
+                    "cancelNativeListInertia",
                     "dispatchKey",
                     "keyHandler",
-                    "handleEditKey",
-                    "handleListKey",
                 ]) +
                 playerFunctions("src/ui/index.ts", ["editKey2"]) +
                 "window._doKey=dispatchKey;window.editKey=editKey2;",
             player
         );
+        attachSourceAliases(player);
         for (const nativeKey of [
             "0",
             "1",

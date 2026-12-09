@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { FILES: HOME_FILES } = require("./home-integration-assets.cjs");
 
 const MIME = {
     ".css": "text/css; charset=utf-8",
@@ -22,14 +23,17 @@ const MIME = {
 };
 const INPUT_DIRECTORIES = [
     "src",
-    "prov",
-    "stb",
-    "stbPlayer",
+    "providers",
+    "devices",
+    "styles",
+    "images",
+    "locales",
     "scripts",
     "src-tauri/pip",
     "licenses/android",
 ];
 const INPUT_FILES = new Set([
+    ...HOME_FILES.map((file) => "integrations/home/" + file),
     "index.html",
     "vite.config.ts",
     "package.json",
@@ -37,6 +41,15 @@ const INPUT_FILES = new Set([
     "LICENSE",
     "THIRD-PARTY-NOTICES.md",
     "docs/privacy-policy.md",
+    "js/vendor/sjcl-pin.js",
+    "js/vendor/sjcl-pin-source.json",
+    "js/vendor/sjcl-pin-word-arrays.patch.json",
+    "js/licenses/SJCL-1.0.9.txt",
+    "vendor/ottplay-core.js",
+    "vendor/ottplay-core.manifest.json",
+    "vendor/ottplay-core.LICENSE.txt",
+    "licenses/native/rquickjs-LICENSE.txt",
+    "licenses/native/QuickJS-NG-LICENSE.txt",
 ]);
 const PRIVATE_DIRECTORIES = new Set([
     "node_modules",

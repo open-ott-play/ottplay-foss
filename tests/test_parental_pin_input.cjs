@@ -50,14 +50,19 @@ function functions(file, names) {
 }
 
 const code = bundle
-    ? functions("dist/stbPlayer.js", [
+    ? functions("dist/player.js", [
           "_enterPinCode",
+          "cancelNativeListInertia",
           "dispatchKey",
           "keyHandler",
           "stbEventToKeyCode",
       ])
     : functions("src/channels/index.ts", ["_enterPinCode"]) +
-      functions("src/keyhandler/index.ts", ["dispatchKey", "keyHandler"]) +
+      functions("src/key-handler/index.ts", [
+          "cancelNativeListInertia",
+          "dispatchKey",
+          "keyHandler",
+      ]) +
       functions("src/core/index.ts", ["stbEventToKeyCode"]);
 const adapters = {};
 for (const name of [
@@ -70,7 +75,7 @@ for (const name of [
     "dune",
     "mag",
 ]) {
-    const file = `src/stb/${name}/stb.ts`;
+    const file = `src/devices/${name}/device.ts`;
     const ast = ts.createSourceFile(
         file,
         read(file),
@@ -108,6 +113,8 @@ for (const [adapter, keys] of Object.entries(adapters)) {
         url: "https://example.invalid/",
     });
     const w = dom.window;
+    require("./helpers/screen-runtime.cjs")(w);
+    require("./helpers/access-runtime.cjs")(w);
     try {
         w.eval(read("js/jquery-1.11.1.min.js"));
         const originalIs = w.$.fn.is;
@@ -118,9 +125,12 @@ for (const [adapter, keys] of Object.entries(adapters)) {
                 : originalIs.call(this, selector);
         };
         w.keys = keys;
+        w.nativeListInertia = null;
         w.eval(code);
         w._doKey = w.dispatchKey;
         w.addEventListener("keydown", w.keyHandler);
+        let bodyClicks = 0;
+        w.document.body.addEventListener("click", () => bodyClicks++);
         const results = [];
         const open = () => {
             results.length = 0;
@@ -207,6 +217,11 @@ for (const [adapter, keys] of Object.entries(adapters)) {
             results,
             ["1209"],
             `${adapter}: ENTER uses the highlighted digit's actual key code`
+        );
+        assert.equal(
+            bodyClicks,
+            0,
+            `${adapter}: PIN clicks, including completion, cannot reach video controls`
         );
     } finally {
         dom.window.close();

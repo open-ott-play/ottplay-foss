@@ -1,6 +1,7 @@
 /* Real viewer, jQuery and CPD functions; only the bundled-file I/O boundary is faked. */
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const { localizationRuntime } = require("./helpers/localization-runtime.cjs");
 const path = require("node:path");
 const ts = require("typescript");
 const acorn = require("acorn");
@@ -33,8 +34,16 @@ function extract(file, names) {
     acorn.parse(code, { ecmaVersion: 5 });
     return code;
 }
-const viewer = extract("src/index.ts", ["privacyPolicy"]);
-const cpd = extract("src/ui/index.ts", ["saveCPD", "restoreCPD"]);
+const viewer = extract("src/index.ts", [
+    "privacyPolicy",
+    "pluginInfo",
+    "interfaceCredits",
+]);
+const localization = localizationRuntime();
+const cpd = extract("src/ui/index.ts", [
+    "saveListPanelState",
+    "restoreListPanelState",
+]);
 const documentText = read("docs/privacy-policy.md");
 const parentHtml = ["First Run Setup", "Choose an action", "Parent footer"];
 
@@ -50,17 +59,19 @@ function fixture({
         }
     );
     const w = dom.window;
+    require("./helpers/screen-runtime.cjs")(w);
     w.eval(read("js/jquery-1.11.1.min.js"));
     const requests = [];
     const previousHandler = () => false;
     Object.assign(w, {
-        _: (text) => text,
+        _: (text, ...args) =>
+            text.replace(/%(\d+)/g, (_match, index) => args[Number(index) - 1]),
         aboutKeyHandler: previousHandler,
         host,
         keys: { DOWN: 40, ENTER: 13, EXIT: 27, RETURN: 8, UP: 38 },
         listCaptionElement: w.document.getElementById("listCaption"),
         listDetailElement: w.document.getElementById("listDetail"),
-        listPodvalElement: w.document.getElementById("listPodval"),
+        listFooterElement: w.document.getElementById("listPodval"),
         ui_state: {},
     });
     // Fail any accidental external/network request. Both success and failure
@@ -96,7 +107,7 @@ function fixture({
         parent: () => [
             w.listCaptionElement.innerHTML,
             w.listDetailElement.innerHTML,
-            w.listPodvalElement.innerHTML,
+            w.listFooterElement.innerHTML,
         ],
         previousHandler,
         requests,
@@ -153,6 +164,71 @@ test("missing bundled file shows a local fallback without external retry", (f) =
     assert.match(f.content().textContent, /Privacy policy unavailable/);
     assert.match(f.content().textContent, /alvit\.work@gmail\.com/);
     assert.equal(f.requests.length, 1);
+});
+
+test("About labels and a missing privacy file follow the selected Russian language", (f) => {
+    f.w.eval(localization + read("locales/russian.js"));
+    f.w.PLAYER_VERSION = "1.2.3";
+    f.w.version = "<br/>Version: 1.2.3";
+    f.w.client_can_https = true;
+    f.w.pluginInfo();
+    assert.match(f.panel.textContent, /Версия: 1\.2\.3/);
+    assert.match(f.panel.textContent, /Поддержка HTTPS: Да/);
+    assert.match(
+        f.panel.textContent,
+        /Сервер OTT \/ приложения: https:\/\/localhost/
+    );
+    f.w.client_can_https = false;
+    f.w.pluginInfo();
+    assert.match(f.panel.textContent, /Поддержка HTTPS: Нет/);
+    f.w.privacyPolicy();
+    f.fail();
+    assert.equal(
+        f.content().textContent,
+        "Политика конфиденциальности недоступна. Контакт: alvit.work@gmail.com"
+    );
+    assert.equal(f.requests.length, 1);
+});
+
+test("credits navigation follows the language while the attributed history stays marked as English", (f) => {
+    const template = new JSDOM(read("index.html"));
+    f.w.document.body.insertAdjacentHTML(
+        "beforeend",
+        template.window.document.getElementById("interfaceCreditsSource")
+            .outerHTML
+    );
+    template.window.close();
+    f.w.eval(localization + read("locales/russian.js"));
+    f.w.renderButtonHint = (_key, _icon, text) => f.w._(text);
+    f.w.strRETURN = "Back";
+    f.w.interfaceCredits();
+    assert.equal(
+        f.panel.querySelector(".credits-title").textContent,
+        "Авторы интерфейса"
+    );
+    assert.equal(
+        f.panel.querySelector(".credits-navigation").textContent,
+        "Прокрутка — вверх и вниз. Назад — закрыть."
+    );
+    assert.equal(
+        f.panel.querySelector(".credits-language").textContent,
+        "Оригинальный текст: Английский"
+    );
+    assert.equal(
+        f.panel.querySelector(".credits-history").textContent,
+        "Полная история, источники и условия лицензий"
+    );
+    assert.match(
+        f.panel.querySelector('[lang="en"]').textContent,
+        /The PLi-HD theme adapts/
+    );
+    f.w.aboutKeyHandler(f.w.keys.RETURN);
+    f.w.eval(read("locales/english.js"));
+    f.w.interfaceCredits();
+    assert.equal(
+        f.panel.querySelector(".credits-navigation").textContent,
+        "Use Up / Down to scroll. Back to close."
+    );
 });
 
 for (const key of ["RETURN", "EXIT", "ENTER"]) {
