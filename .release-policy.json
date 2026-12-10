@@ -237,7 +237,7 @@
         "field": "buildNumber"
       }
     ],
-    "toolkit_revision": "6991dfded677060a3322535ce6a755944c9d2431"
+    "toolkit_revision": "68ad4d9d1f8d85d0be0b2086f52ff4c7bd645672"
   },
   "asset_restrictions": [
     {
@@ -286,5 +286,5 @@
   "fuzzing": {
     "toolkit_ref": "815827a27674ca813f66757fbdba2ac60e729e26"
   },
-  "toolkit_revision": "6991dfded677060a3322535ce6a755944c9d2431"
+  "toolkit_revision": "68ad4d9d1f8d85d0be0b2086f52ff4c7bd645672"
 }
