@@ -5,7 +5,8 @@
     "windows-validation.yml",
     "codeql.yml",
     "dependency-review.yml",
-    "commit-signatures.yml"
+    "commit-signatures.yml",
+    "toolkit-drift.yml"
   ],
   "channel_validation_workflows": {
     "beta": ["beta-checks.yml"]
@@ -236,7 +237,7 @@
         "field": "buildNumber"
       }
     ],
-    "toolkit_revision": "16a1c30ab1b865d5f960cf15d65858987718c1a2"
+    "toolkit_revision": "451b713bd0abad3bbae5365d57f125a15c8313ac"
   },
   "asset_restrictions": [
     {
@@ -285,5 +286,5 @@
   "fuzzing": {
     "toolkit_ref": "815827a27674ca813f66757fbdba2ac60e729e26"
   },
-  "toolkit_revision": "16a1c30ab1b865d5f960cf15d65858987718c1a2"
+  "toolkit_revision": "451b713bd0abad3bbae5365d57f125a15c8313ac"
 }
