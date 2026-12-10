@@ -115,24 +115,25 @@ class StableAssetVerificationTests(unittest.TestCase):
             {"id": 20, "name": "package.tar.gz"},
             {"id": 21, "name": rc.MANIFEST},
         ]
-        with (
-            mock.patch.object(
-                publisher, "_read_stable_release",
-                return_value=(release, ref, assets, raw, {"tag": "v1.2.3"}),
-            ),
-            mock.patch.object(publisher, "_read_versioned_stable_release", return_value=None),
-            mock.patch.object(publisher, "validate_manifest", return_value=manifest),
-            mock.patch.object(publisher, "verify_evidence"),
-            mock.patch.object(
-                publisher, "download_asset",
-            ) as download,
-            mock.patch("release_versioned.verified_rc", return_value=({}, {
-                **manifest["derived_from_rc"], "manifest_sha256": "c" * 64,
-            })),
-            self.assertRaisesRegex(ReleaseError, "Final package RC provenance mismatch"),
-        ):
-            with tempfile.TemporaryDirectory() as temp:
-                publisher.verified_assets(gh, "v1.2.3", Path(temp))
+        with tempfile.TemporaryDirectory() as temp:
+            destination = Path(temp)
+            with (
+                mock.patch.object(
+                    publisher, "_read_stable_release",
+                    return_value=(release, ref, assets, raw, {"tag": "v1.2.3"}),
+                ),
+                mock.patch.object(publisher, "_read_versioned_stable_release", return_value=None),
+                mock.patch.object(publisher, "validate_manifest", return_value=manifest),
+                mock.patch.object(publisher, "verify_evidence"),
+                mock.patch.object(
+                    publisher, "download_asset",
+                ) as download,
+                mock.patch("release_versioned.verified_rc", return_value=({}, {
+                    **manifest["derived_from_rc"], "manifest_sha256": "c" * 64,
+                })),
+                self.assertRaisesRegex(ReleaseError, "Final package RC provenance mismatch"),
+            ):
+                publisher.verified_assets(gh, "v1.2.3", destination)
         download.assert_not_called()
         self.assertEqual(gh.writes, [])
 
@@ -924,14 +925,13 @@ class RegistryCredentialTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as config_dir,
             self.docker_environment(config_dir, {"auths": {}}),
             mock.patch.object(publisher.subprocess, "run") as run,
-            self.assertRaisesRegex(
-                ReleaseError, "No registry credentials for ghcr.io"
-            ),
         ):
             self.skopeo_auth_document(
                 config_dir, {"credHelpers": {"ghcr.io/other": "pass"}}
             )
-            with publisher.registry_credentials(["ghcr.io/owner/image"]):
+            with self.assertRaisesRegex(
+                ReleaseError, "No registry credentials for ghcr.io"
+            ), publisher.registry_credentials(["ghcr.io/owner/image"]):
                 pass
         run.assert_not_called()
 
@@ -941,14 +941,13 @@ class RegistryCredentialTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as config_dir,
             self.docker_environment(config_dir, {"auths": {}}),
             mock.patch.object(publisher.subprocess, "run"),
-            self.assertRaisesRegex(
-                ReleaseError, "No registry credentials for ghcr.io"
-            ),
         ):
             self.skopeo_auth_file(
                 config_dir, "docker.io", {"auth": "b3duZXI6c2VjcmV0"}
             )
-            with publisher.registry_credentials(
+            with self.assertRaisesRegex(
+                ReleaseError, "No registry credentials for ghcr.io"
+            ), publisher.registry_credentials(
                 ["docker.io/alvit/ottplay-foss", "ghcr.io/owner/image"]
             ):
                 pass
@@ -987,6 +986,94 @@ class RegistryCredentialTests(unittest.TestCase):
             [(["docker-credential-desktop", "get"],
               publisher.DOCKER_HUB_SERVER)],
         )
+
+    def test_helper_keyed_by_the_image_host_queries_the_canonical_server(self):
+        """Docker stores a Hub helper login under its server URL, not the host."""
+        queries = []
+
+        def helper(command, **kwargs):
+            queries.append(kwargs.get("input"))
+            if kwargs.get("input") != publisher.DOCKER_HUB_SERVER:
+                return subprocess.CompletedProcess(command, 1, "", "not found")
+            return subprocess.CompletedProcess(
+                command, 0, '{"Username":"alvit","Secret":"hunter2"}', ""
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as config_dir,
+            self.docker_environment(
+                config_dir, {"credHelpers": {"docker.io": "pass"}}
+            ),
+            mock.patch.object(publisher.subprocess, "run", side_effect=helper),
+        ):
+            with publisher.registry_credentials(
+                ["docker.io/alvit/ottplay-foss"]
+            ) as overrides:
+                _, config = self.materialized(overrides)
+                entry = config["auths"][publisher.DOCKER_HUB_SERVER]["auth"]
+                self.assertEqual(
+                    base64.b64decode(entry).decode(), "alvit:hunter2"
+                )
+        self.assertEqual(queries, [publisher.DOCKER_HUB_SERVER])
+
+    def test_host_only_fallback_keeps_each_namespace_owner(self):
+        """A shared host answer must not collapse two namespaces onto one key."""
+
+        def helper(command, **kwargs):
+            if kwargs.get("input") != "ghcr.io":
+                return subprocess.CompletedProcess(command, 1, "", "not found")
+            return subprocess.CompletedProcess(
+                command, 0, '{"Username":"host","Secret":"host-secret"}', ""
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as config_dir,
+            self.docker_environment(
+                config_dir,
+                {"credHelpers": {"ghcr.io/alpha": "pass", "ghcr.io/beta": "pass"}},
+            ),
+            mock.patch.object(publisher.subprocess, "run", side_effect=helper),
+        ):
+            with publisher.registry_credentials(
+                ["ghcr.io/alpha/image", "ghcr.io/beta/image"]
+            ) as overrides:
+                _, config = self.materialized(overrides)
+        self.assertEqual(
+            sorted(config["auths"]), ["ghcr.io/alpha", "ghcr.io/beta"]
+        )
+
+    def test_canonical_helper_wins_over_the_docker_hub_alias(self):
+        """JSON order must not replace the canonical Hub helper with an alias."""
+        commands = []
+
+        def helper(command, **_kwargs):
+            commands.append(command[0])
+            return subprocess.CompletedProcess(
+                command, 0, '{"Username":"alvit","Secret":"hunter2"}', ""
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as config_dir,
+            self.docker_environment(
+                config_dir,
+                {
+                    "credHelpers": {
+                        publisher.DOCKER_HUB_SERVER: "desktop",
+                        "docker.io": "pass",
+                    }
+                },
+            ),
+            mock.patch.object(publisher.subprocess, "run", side_effect=helper),
+        ):
+            with publisher.registry_credentials(
+                ["docker.io/alvit/ottplay-foss"]
+            ) as overrides:
+                _, config = self.materialized(overrides)
+                entry = config["auths"][publisher.DOCKER_HUB_SERVER]["auth"]
+                self.assertEqual(
+                    base64.b64decode(entry).decode(), "alvit:hunter2"
+                )
+        self.assertEqual(commands, ["docker-credential-desktop"])
 
     def test_helper_query_falls_back_to_the_image_host(self):
         """A helper keyed for the host still answers when the URL query misses."""
