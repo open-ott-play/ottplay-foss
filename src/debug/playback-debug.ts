@@ -367,7 +367,12 @@ function ottDebugFullscreenActive(): boolean {
         var w = window as any;
         var d = document as any;
         if (w.__ottTauriNativeFs === true) return true;
-        if (d.fullscreenElement || d.webkitFullscreenElement || d.mozFullScreenElement || d.msFullscreenElement)
+        if (
+            d.fullscreenElement ||
+            d.webkitFullscreenElement ||
+            d.mozFullScreenElement ||
+            d.msFullscreenElement
+        )
             return true;
         // In-app full video window mode (web/OTT targets).
         if (w.isFullscreen === true) return true;
@@ -377,21 +382,44 @@ function ottDebugFullscreenActive(): boolean {
             var st = box.style;
             if (st.display === "none") return false;
             // stbSetWindow() marks windowed layout.
-            if (st.right === "auto" && st.bottom === "auto" && st.left && st.left !== "0px" && st.top && st.top !== "0px") {
+            if (
+                st.right === "auto" &&
+                st.bottom === "auto" &&
+                st.left &&
+                st.left !== "0px" &&
+                st.top &&
+                st.top !== "0px"
+            ) {
                 return false;
             }
             // stbToFullScreen() pins to viewport edges.
-            if ((st.top === "0px" || st.top === "0") && (st.left === "0px" || st.left === "0") &&
-                (st.right === "0px" || st.right === "0") && (st.bottom === "0px" || st.bottom === "0")) {
+            if (
+                (st.top === "0px" || st.top === "0") &&
+                (st.left === "0px" || st.left === "0") &&
+                (st.right === "0px" || st.right === "0") &&
+                (st.bottom === "0px" || st.bottom === "0")
+            ) {
                 return true;
             }
             // Fallback by geometry: treat near-full-viewport video box as fullscreen.
-            var r = box.getBoundingClientRect ? box.getBoundingClientRect() : null;
+            var r = box.getBoundingClientRect
+                ? box.getBoundingClientRect()
+                : null;
             if (r && r.width > 0 && r.height > 0) {
-                var vw = w.innerWidth || (d.documentElement && d.documentElement.clientWidth) || 0;
-                var vh = w.innerHeight || (d.documentElement && d.documentElement.clientHeight) || 0;
+                var vw =
+                    w.innerWidth ||
+                    (d.documentElement && d.documentElement.clientWidth) ||
+                    0;
+                var vh =
+                    w.innerHeight ||
+                    (d.documentElement && d.documentElement.clientHeight) ||
+                    0;
                 if (vw > 0 && vh > 0) {
-                    var covers = r.width >= vw * 0.9 && r.height >= vh * 0.9 && r.left <= vw * 0.05 && r.top <= vh * 0.05;
+                    var covers =
+                        r.width >= vw * 0.9 &&
+                        r.height >= vh * 0.9 &&
+                        r.left <= vw * 0.05 &&
+                        r.top <= vh * 0.05;
                     return covers;
                 }
             }
@@ -411,13 +439,24 @@ function ottDebugListVisible(): boolean {
         var $ = w.$ || w.jQuery;
         if ($) {
             // Common list/menu overlays in foss UI.
-            if ($("#list_osd").is(":visible") || $("#list_window").is(":visible")) return true;
-            if ($("#settings").length && $("#settings").is(":visible")) return true;
+            if (
+                $("#list_osd").is(":visible") ||
+                $("#list_window").is(":visible")
+            )
+                return true;
+            if ($("#settings").length && $("#settings").is(":visible"))
+                return true;
         } else {
             var ids = ["list_osd", "list_window", "settings"];
             for (var i = 0; i < ids.length; i++) {
                 var el = doc.getElementById(ids[i]);
-                if (el && el.style && el.style.display !== "none" && el.offsetParent) return true;
+                if (
+                    el &&
+                    el.style &&
+                    el.style.display !== "none" &&
+                    el.offsetParent
+                )
+                    return true;
             }
         }
     } catch (_e) {}
@@ -428,16 +467,22 @@ function ottDebugShouldShowHud(): boolean {
     if (!_ottDbgEnabled || !_ottDbgHudOn) return false;
     if (ottDebugListVisible()) return false;
     if (!ottDebugFullscreenActive()) return false;
-    var v = _ottDbgVideo || (document.getElementById("video") as HTMLVideoElement | null);
+    var v =
+        _ottDbgVideo ||
+        (document.getElementById("video") as HTMLVideoElement | null);
     // Stats are for the video window only. Allow temporary "no video" state before first attach.
     if (!v) {
         try {
             v = document.getElementById("video") as HTMLVideoElement | null;
-        } catch (_e) { v = null; }
+        } catch (_e) {
+            v = null;
+        }
     }
     try {
-        var box = document.getElementById("vdiv") || (v ? v.parentElement : null);
-        if (box && (box as any).style && (box as any).style.display === "none") return false;
+        var box =
+            document.getElementById("vdiv") || (v ? v.parentElement : null);
+        if (box && (box as any).style && (box as any).style.display === "none")
+            return false;
     } catch (_e) {}
     return true;
 }
@@ -479,12 +524,13 @@ function ottDebugHudFmtTime(v: HTMLVideoElement): string {
             var sss = (ss < 10 ? "0" : "") + ss;
             return h > 0 ? h + ":" + mm + ":" + sss : m + ":" + sss;
         }
-        return fmt(cur) + " / " + (isFinite(dur) && dur > 0 ? fmt(dur) : "live");
+        return (
+            fmt(cur) + " / " + (isFinite(dur) && dur > 0 ? fmt(dur) : "live")
+        );
     } catch (_e) {
         return "-";
     }
 }
-
 
 function ottDebugHudEsc(v: any): string {
     return String(v === undefined || v === null ? "" : v)
@@ -564,12 +610,17 @@ function ottDebugDroppedFrames(v: HTMLVideoElement): number {
 }
 function ottDebugHudConnection(): string {
     try {
-        var c = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection;
+        var c =
+            (navigator as any).connection ||
+            (navigator as any).mozConnection ||
+            (navigator as any).webkitConnection;
         if (!c) return "";
         var parts: string[] = [];
         if (c.effectiveType) parts.push(String(c.effectiveType));
-        if (typeof c.downlink === "number" && isFinite(c.downlink)) parts.push(c.downlink + "Mbps");
-        if (typeof c.rtt === "number" && isFinite(c.rtt)) parts.push("rtt " + c.rtt + "ms");
+        if (typeof c.downlink === "number" && isFinite(c.downlink))
+            parts.push(c.downlink + "Mbps");
+        if (typeof c.rtt === "number" && isFinite(c.rtt))
+            parts.push("rtt " + c.rtt + "ms");
         if (c.saveData) parts.push("save-data");
         return parts.join(" ");
     } catch (_e) {
@@ -593,10 +644,18 @@ function ottDebugHudMode(v: HTMLVideoElement): string {
 function ottDebugDroppedRate(v: HTMLVideoElement): string {
     try {
         var q: any = null;
-        if (typeof (v as any).getVideoPlaybackQuality === "function") q = (v as any).getVideoPlaybackQuality();
-        var total = q && typeof q.totalVideoFrames === "number" ? q.totalVideoFrames : -1;
-        var dropped = q && typeof q.droppedVideoFrames === "number" ? q.droppedVideoFrames : -1;
-        if (total < 0 || dropped < 0) return dropped >= 0 ? String(dropped) : "-";
+        if (typeof (v as any).getVideoPlaybackQuality === "function")
+            q = (v as any).getVideoPlaybackQuality();
+        var total =
+            q && typeof q.totalVideoFrames === "number"
+                ? q.totalVideoFrames
+                : -1;
+        var dropped =
+            q && typeof q.droppedVideoFrames === "number"
+                ? q.droppedVideoFrames
+                : -1;
+        if (total < 0 || dropped < 0)
+            return dropped >= 0 ? String(dropped) : "-";
         var dt = total - (_ottDbgLastTotalFrames || 0);
         var dd = dropped - (_ottDbgLastDroppedFrames || 0);
         _ottDbgLastTotalFrames = total;
