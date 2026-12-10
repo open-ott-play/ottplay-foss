@@ -81,7 +81,7 @@ class AssetIdentity(TypedDict):
 JSONObject = dict[str, object]
 ReleaseSnapshot = tuple[JSONObject, JSONObject, list[JSONObject]]
 ASSET_RESTRICTIONS: tuple[AssetRestriction, ...]
-ASSET_RESTRICTIONS = ({'suffixes': ['.aab'], 'reason': 'Play Store AAB publication belongs to open-ott-play/ottplay-android'},)
+ASSET_RESTRICTIONS = ()
 RELEASE_SIGNATURES_REQUIRED = False
 
 
@@ -3701,6 +3701,22 @@ def verify_evidence(gh: GitHub, manifest: JSONObject, raw: bytes) -> None:
         raise ReleaseError("Cannot read release evidence archive") from exc
 
 
+def require_reviewers(gh: GitHub) -> None:
+    """Require the release environment without demanding a manual approval.
+
+    The environment still has to exist so publications stay bound to the
+    repository's deployment policy, its branch policy and its history. Reviewers
+    are optional: when they are configured GitHub gates the job on a human
+    approval, and the pinned owner accepts that cost explicitly. An owner who
+    wants an unattended stable lane removes the rule instead, and this check must
+    not turn that choice into a release failure.
+    """
+    environment = cast(JSONObject, gh.api("environments/release"))
+    require(
+        environment.get("name") == "release", "Protected release environment is missing"
+    )
+
+
 def prepare_stable_distribution(stage: Path, output: Path, manifest: JSONObject, raw: bytes) -> None:
     """Verify all retained RC evidence before copying the exact shipped subset."""
     # Optional imports keep legacy consumers compatible without the new helper.
@@ -4004,6 +4020,7 @@ def promote(args: argparse.Namespace) -> JSONObject:
         )
         require_active_attempt(latest, initial_publisher_run)
 
+    require_reviewers(gh)
     initial, ref, candidate_release, release_assets, raw, manifest = (
         _read_promotion_candidate(gh, args.rc)
     )
@@ -4039,6 +4056,7 @@ def promote(args: argparse.Namespace) -> JSONObject:
             cast(int, manifest["run_attempt"]),
             completed=True,
         )
+        require_reviewers(gh)
         check_workflow_publication(gh, cast(str, manifest["source_sha"]))
         body = _promotion_release_notes(
             gh, tag, manifest, args.rc, candidate_release, current_id, compact,

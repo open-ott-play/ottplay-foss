@@ -9,7 +9,9 @@
     "toolkit-drift.yml"
   ],
   "channel_validation_workflows": {
-    "beta": ["beta-checks.yml"]
+    "beta": [
+      "beta-checks.yml"
+    ]
   },
   "artifact_pattern": "release-assets*",
   "local_checks": [
@@ -167,7 +169,11 @@
       {
         "path": "ottplay-foss-container.oci.tar",
         "format": "oci",
-        "field": ["config", "Labels", "org.opencontainers.image.version"],
+        "field": [
+          "config",
+          "Labels",
+          "org.opencontainers.image.version"
+        ],
         "value": "package"
       },
       {
@@ -237,11 +243,13 @@
         "field": "buildNumber"
       }
     ],
-    "toolkit_revision": "68ad4d9d1f8d85d0be0b2086f52ff4c7bd645672"
+    "toolkit_revision": "8093bcf0ff65f15a9951f05dab79980f9ec9ea08"
   },
   "asset_restrictions": [
     {
-      "suffixes": [".aab"],
+      "suffixes": [
+        ".aab"
+      ],
       "reason": "Play Store AAB publication belongs to open-ott-play/ottplay-android"
     }
   ],
@@ -261,9 +269,17 @@
   ],
   "single_entry_ci": true,
   "change_scope": {
-    "documentation_paths": ["vendor/README.md"],
-    "required_paths": ["docs/privacy-policy.md", "CHANGELOG.md"],
-    "always_validate_workflows": ["codeql.yml", "commit-signatures.yml"],
+    "documentation_paths": [
+      "vendor/README.md"
+    ],
+    "required_paths": [
+      "docs/privacy-policy.md",
+      "CHANGELOG.md"
+    ],
+    "always_validate_workflows": [
+      "codeql.yml",
+      "commit-signatures.yml"
+    ],
     "automatic_release_test_paths": [
       "tests/helpers/aspect-readiness-diagnostics.cjs",
       "tests/test_hls_aspect_fixture.cjs",
