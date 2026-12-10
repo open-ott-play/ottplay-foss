@@ -132,9 +132,13 @@ def main() -> int:
         raise SystemExit("working tree dirty; release.py requires a clean checkout")
     head, base = main_head(), base_version()
     print(f"main HEAD {head[:9]} base v{base}")
+    if not args.dry_run and run("git", "rev-parse", "HEAD") != head:
+        raise SystemExit("local checkout is not at origin/main; update it first")
     for channel in CHANNELS[CHANNELS.index(args.start): CHANNELS.index(args.to) + 1]:
-        if main_head() != head:
-            raise SystemExit(f"main moved during chain; re-run from new HEAD {head[:9]}")
+        new_head = main_head()
+        if new_head != head:
+            raise SystemExit(
+                f"main moved during chain ({head[:9]} -> {new_head[:9]}); re-run")
         step(channel, head, base, args)
     print("chain done")
     return 0
