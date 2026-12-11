@@ -675,8 +675,7 @@ export default defineConfig(({ mode }) => ({
                 // files, and its SPA fallback returns index.html for missing
                 // paths, which MSX fails to parse as JSON.
                 if (!androidFlavor) {
-                    const msxAction =
-                        "link:https://player.ottplay.here.now/";
+                    const msxAction = "link:https://player.ottplay.here.now/";
                     mkdirSync(join(outDir, "msx"), { recursive: true });
                     writeFileSync(
                         join(outDir, "msx/start.json"),
