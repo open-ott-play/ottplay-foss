@@ -173,7 +173,7 @@ class ReleaseScopeTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", step)
         self.assertIn("node tests/test_readme_docs.cjs", step["run"])
         self.assertIn("npm ci --ignore-scripts", step["run"])
-        self.assertIn('NODE_PATH="$RUNNER_TEMP/ottplay-docs-validation/node_modules"', step["run"])
+        self.assertIn('NODE_PATH="$RUNNER_TEMP/docs-validation/node_modules"', step["run"])
         self.assertIn("workflow-contracts", quality["jobs"]["gate"]["needs"])
         lock = json.loads((ROOT / "package-lock.json").read_text())
         self.assertIn("integrity", lock["packages"]["node_modules/typescript"])

@@ -120,7 +120,9 @@ class CandidateTests(unittest.TestCase):
         with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true',
                                     'GITHUB_REPOSITORY': 'example/player',
                                     'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '2'}):
-            for invalid in (None, {**producer, 'run_attempt': 1},
+            # A failed-only rerun re-executes the publisher, so an earlier attempt of
+            # the same run is accepted; a later attempt than this run's is not.
+            for invalid in (None, {**producer, 'run_attempt': 3},
                             {**producer, 'run_id': 41},
                             {**producer, 'repository': 'other/player'},
                             {**producer, 'source_sha': 'b' * 40}):

@@ -7,7 +7,7 @@
   "upstreamPullRequest": "https://github.com/victron-venus/venus-os-ci-toolkit/pull/431",
   "consumerBase": "76ade05e021120d8dc485a98650e95361d0eb995",
   "adoptionMode": "--release-push-admission-only",
-  "generalToolkitRevision": "16a1c30ab1b865d5f960cf15d65858987718c1a2",
+  "generalToolkitRevision": "2b680c5f7d42780049ee38af90c0e955b6fe0f45",
   "generatedFiles": [
     {
       "path": ".github/workflows/release-pipeline.yml",
