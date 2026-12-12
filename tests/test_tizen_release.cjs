@@ -316,7 +316,9 @@ with tempfile.TemporaryDirectory(prefix='ott-tizen-receipt-') as temporary:
                 'sha256': hashlib.sha256(item.read_bytes()).hexdigest()}
                 for item in assets.iterdir()]
         vr.verify_receipts(assets, plan, inventory(), policy, producer)
-        wrong_producer = {**producer, 'run_attempt': 3}
+        # A failed-only rerun re-executes the publisher, so the expected attempt may be
+        # later than the receipt's; an expected attempt earlier than the receipt's is not.
+        wrong_producer = {**producer, 'run_attempt': 1}
         rejected(lambda: vr.verify_receipts(assets, plan, inventory(), policy, wrong_producer),
             'different package producer attempt')
         (assets / names[3]).write_text('# changed after receipt\n')
