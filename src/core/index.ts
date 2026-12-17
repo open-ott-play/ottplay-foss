@@ -1470,10 +1470,22 @@ function createCoreStreamAttempt(
         attempts = 0,
         retries = 0,
         liveRecoveries = 0,
+        liveResets = 0,
+        lastLiveReset = 0,
         parseRetried = false,
         decodeRetried = false;
     var retryIntent: (() => boolean) | null = null;
     var droppedNetworkFailure = false;
+    // A live provider restart resets the media sequence; keep the budget per
+    // incident and renew it once the source played for a healthy window.
+    function admitLiveReset(): boolean {
+        var now = Date.now();
+        if (now - lastLiveReset >= 30000) liveResets = 0;
+        if (liveResets >= 3) return false;
+        liveResets++;
+        lastLiveReset = now;
+        return true;
+    }
     // Intent changes cancel this retry without retiring the playback watcher.
     function intentCurrent(): boolean {
         if (!retryIntent || retryIntent()) return true;
@@ -1572,8 +1584,9 @@ function createCoreStreamAttempt(
             if (ended || !loading()) return;
             var denied = status === 401 || status === 403 || kind === "auth";
             var parsing = kind === "parse";
+            var liveReset = kind === "live-reset";
             var recoverable =
-                kind === "network" || kind === "decode" || parsing;
+                kind === "network" || kind === "decode" || parsing || liveReset;
             // Parallel requests may report denial/DRM after a transient failure.
             // Terminal errors cancel that scheduled retry and any future attempts.
             if (pending && !denied && recoverable) return;
@@ -1595,6 +1608,12 @@ function createCoreStreamAttempt(
             if (droppedHttp && !denied && transient && kind === "network") {
                 droppedNetworkFailure = true;
                 retries++;
+            } else if (!denied && liveReset && admitLiveReset()) {
+                // A live encoder restart can rewind the media sequence, and a
+                // frozen or emptied live playlist is the same event from the
+                // other side. hls.js cannot merge the new timeline over its
+                // old level details, so the engine is recreated at the live
+                // edge instead of retrying the stale one.
             } else if (
                 !denied &&
                 transient &&
@@ -2549,10 +2568,23 @@ function startCorePlayback(
                     // startLoad() would loop forever (no-EPG archive bad URL,
                     // purged segments, proxy HTML error pages).
                     var det = String((data && data.details) || "");
-                    // startLoad resumes level/fragment controllers, but cannot
-                    // fetch a manifest that never loaded. Let the bounded outer
-                    // source retry create a fresh loader instead of waiting forever.
+                    // A live provider may restart its encoder: the playlist's
+                    // media sequence jumps and hls.js rejects the merge, or a
+                    // live playlist stops advancing or empties. startLoad()
+                    // keeps the stale level details and fails again, so let the
+                    // bounded outer retry recreate the engine at the live edge.
                     if (
+                        coreLive &&
+                        !_isArchive &&
+                        (det === "levelParsingError" ||
+                            det === "playlistUnchangedError" ||
+                            det === "levelEmptyError")
+                    ) {
+                        failHls("live-reset", httpStatus);
+                    } else if (
+                        // startLoad resumes level/fragment controllers, but cannot
+                        // fetch a manifest that never loaded. Let the bounded outer
+                        // source retry create a fresh loader instead of waiting forever.
                         det === "manifestLoadError" ||
                         det === "manifestLoadTimeOut" ||
                         !recovery.network(det)

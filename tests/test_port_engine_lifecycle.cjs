@@ -2300,7 +2300,8 @@ for (const details of [
             };
             w.clearTimeout = (id) => timers.delete(id);
             w.playerMode = 1;
-            w.stbPlay("https://source.invalid/live.m3u8");
+            // Archive playback has no live encoder resets to recover from.
+            w.stbPlay("https://source.invalid/archive.m3u8", 37);
             for (let attempt = 0; attempt < details.length; attempt++) {
                 const player = players.at(-1);
                 // A successful manifest must not replenish the request's budget.
@@ -4126,6 +4127,131 @@ for (const change of [
     );
 }
 
+for (const detail of [
+    "levelParsingError",
+    "playlistUnchangedError",
+    "levelEmptyError",
+]) {
+    test(
+        "live HLS " +
+            detail +
+            " recreates the engine at the live edge within a bounded budget",
+        () => {
+            const { w, players } = fixture();
+            const timers = new Map();
+            let sequence = 0;
+            w.setTimeout = (callback) => {
+                timers.set(++sequence, callback);
+                return sequence;
+            };
+            w.clearTimeout = (id) => timers.delete(id);
+            w.playerMode = 1;
+            w.stbPlay("https://source.invalid/live.m3u8");
+            function fail(player) {
+                player.events.error(null, {
+                    details: detail,
+                    fatal: true,
+                    level: 0,
+                    type: "network",
+                });
+            }
+            for (let attempt = 0; attempt < 3; attempt++) {
+                const player = players.at(-1);
+                fail(player);
+                assert.equal(player.destroyCalls, 1);
+                assert.equal(
+                    player.startLoads.length,
+                    0,
+                    "the stale engine cannot be resumed in place"
+                );
+                assert.equal(timers.size, 1);
+                const [id, retry] = timers.entries().next().value;
+                timers.delete(id);
+                retry();
+                const replacement = players.at(-1);
+                assert.equal(players.length, attempt + 2);
+                assert.equal(replacement, players[attempt + 1]);
+                assert.equal(
+                    replacement.url,
+                    "https://source.invalid/live.m3u8"
+                );
+                assert.ok(
+                    !(replacement.config.startPosition > 0),
+                    "the new engine starts from the live edge"
+                );
+                assert.equal(w.__ottStreamPolicy.snapshot().state, "retrying");
+            }
+            const exhausted = players.at(-1);
+            fail(exhausted);
+            assert.equal(exhausted.destroyCalls, 1);
+            assert.equal(timers.size, 0, "the live reset budget is finite");
+            assert.equal(w.__ottStreamPolicy.snapshot().state, "failed");
+            w.stbStop();
+        }
+    );
+}
+test("live reset budget renews after a healthy window", () => {
+    const { w, players } = fixture();
+    const timers = new Map();
+    let sequence = 0;
+    let clock = 1000000;
+    vm.runInContext("Date", w).now = () => clock;
+    w.setTimeout = (callback) => {
+        timers.set(++sequence, callback);
+        return sequence;
+    };
+    w.clearTimeout = (id) => timers.delete(id);
+    w.playerMode = 1;
+    w.stbPlay("https://source.invalid/live.m3u8");
+    function failAndRetry() {
+        players.at(-1).events.error(null, {
+            details: "levelParsingError",
+            fatal: true,
+            level: 0,
+            type: "network",
+        });
+        const [id, retry] = timers.entries().next().value;
+        timers.delete(id);
+        retry();
+    }
+    for (let attempt = 0; attempt < 3; attempt++) failAndRetry();
+    assert.equal(players.length, 4);
+    clock += 31000;
+    failAndRetry();
+    assert.equal(
+        players.length,
+        5,
+        "a stream that stayed healthy earns a new reset budget"
+    );
+    w.stbStop();
+});
+test("live HLS playlist reset is not applied to archive playback", () => {
+    const { w, players } = fixture();
+    const timers = new Map();
+    let sequence = 0;
+    w.setTimeout = (callback) => {
+        timers.set(++sequence, callback);
+        return sequence;
+    };
+    w.clearTimeout = (id) => timers.delete(id);
+    w.playerMode = 1;
+    w.stbPlay("https://source.invalid/archive.m3u8", 37);
+    players[0].events.error(null, {
+        details: "levelParsingError",
+        fatal: true,
+        level: 0,
+        type: "network",
+    });
+    assert.equal(players[0].destroyCalls, 1);
+    // Archive parse recovery keeps its single retry and the resume position.
+    assert.equal(timers.size, 1);
+    const [id, retry] = timers.entries().next().value;
+    timers.delete(id);
+    retry();
+    assert.equal(players.length, 2);
+    assert.equal(players[1].config.startPosition, 37);
+    w.stbStop();
+});
 (async () => {
     let failures = 0;
     for (const [name, fn] of cases) {
