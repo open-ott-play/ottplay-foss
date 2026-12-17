@@ -4195,7 +4195,7 @@ test("live reset budget renews after a healthy window", () => {
     const timers = new Map();
     let sequence = 0;
     let clock = 1000000;
-    vm.runInContext("Date", w).now = () => clock;
+    w.Date = { now: () => clock };
     w.setTimeout = (callback) => {
         timers.set(++sequence, callback);
         return sequence;
