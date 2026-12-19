@@ -43,7 +43,7 @@ writing systems, additional characters and case-mapping behavior.
 ## Native runtime: Tauri and Capacitor
 
 Native builds use the exact npm-locked releases **jQuery 4.1.0**, **hls.js 1.7.5**
-and **Shaka Player 5.3.7**. This applies to Tauri, iOS, Android Full and Android
+and **Shaka Player 5.3.9**. This applies to Tauri, iOS, Android Full and Android
 Play. Their package license files are copied into `licenses/native/` in the native
 frontend by the asset preparer; `native-runtime.json` records the versions and
 file hashes. Verify those outputs against the release artifact, not the older web
@@ -51,8 +51,8 @@ vendor filenames.
 
 - **jQuery 4.1.0:** MIT; [official release license](https://github.com/jquery/jquery/blob/4.1.0/LICENSE.txt).
 - **hls.js 1.7.5:** Apache 2.0; [official release license](https://github.com/video-dev/hls.js/blob/v1.7.5/LICENSE).
-- **Shaka Player 5.3.7:** Apache 2.0 with the additional notices retained in its
-  [official release license](https://github.com/shaka-project/shaka-player/blob/v5.3.7/LICENSE).
+- **Shaka Player 5.3.9:** Apache 2.0 with the additional notices retained in its
+  [official release license](https://github.com/shaka-project/shaka-player/blob/v5.3.9/LICENSE).
   Its additional MIT notices and `third_party/SUMMARY.txt` are retained in
   `licenses/native/shaka-player-LICENSE.txt` and
   `licenses/native/shaka-third-party/SUMMARY.txt`; other upstream license/notice
@@ -132,7 +132,7 @@ its final plugin hash after the normal relative-search-path transformation.
 ## Shared ES5 media runtime
 
 Every profile ships the same npm-locked **hls.js 1.7.5** UMD distribution.
-`js/runtime-polyfills.js` contains **core-js 3.50.0** (MIT) and the project's web
+`js/runtime-polyfills.js` contains **core-js 3.51.0** (MIT) and the project's web
 API shims (MIT). It executes before third-party libraries in each page and is
 imported synchronously by the ES5 loader in `js/hls.worker.js`. The worker is a
 modified distribution with its versioned compatibility loader identified in the
