@@ -1472,24 +1472,27 @@ function createCoreStreamAttempt(
         liveRecoveries = 0,
         liveResets = 0,
         livePlayed = 0,
-        livePosition: number | null = null,
         parseRetried = false,
         decodeRetried = false;
     var retryIntent: (() => boolean) | null = null;
     var droppedNetworkFailure = false;
+    var livePosition: number | null = null;
     // A live provider restart resets the media sequence; keep the budget per
     // incident and renew it only after the source played a healthy window.
-    // Elapsed time is not health: a stalled stream must exhaust the budget.
+    // Elapsed time is not health: only an advancing decoder counts, and a new
+    // engine timeline re-baselines instead of subtracting.
+    function sampleLivePlayback(): void {
+        if (!video || video.readyState === 0 || !isFinite(video.currentTime))
+            return;
+        var position = video.currentTime;
+        if (livePosition !== null && position >= livePosition)
+            livePlayed += position - livePosition;
+        livePosition = position;
+    }
+    if (video && typeof video.addEventListener === "function")
+        video.addEventListener("timeupdate", sampleLivePlayback);
     function admitLiveReset(): boolean {
-        var position =
-            video && video.readyState > 0 && isFinite(video.currentTime)
-                ? video.currentTime
-                : null;
-        if (position !== null) {
-            if (livePosition !== null && position > livePosition)
-                livePlayed += position - livePosition;
-            livePosition = position;
-        }
+        sampleLivePlayback();
         if (livePlayed >= 30) {
             liveResets = 0;
             livePlayed = 0;
@@ -1588,6 +1591,8 @@ function createCoreStreamAttempt(
         dispose: function () {
             disposed = true;
             clear();
+            if (video && typeof video.removeEventListener === "function")
+                video.removeEventListener("timeupdate", sampleLivePlayback);
         },
         droppedHttp: function () {
             return !!droppedHttp && droppedHttp() && active();

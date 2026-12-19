@@ -4204,16 +4204,20 @@ for (const detail of [
 test("live reset budget renews after a healthy window", () => {
     const { w, players, timers } = liveResetFixture();
     w.stbPlay("https://source.invalid/live.m3u8");
-    w.video.readyState = 4;
-    w.video.currentTime = 0;
+    // The player samples the media element, so playback is observed progress.
+    function play(seconds) {
+        w.video.readyState = 4;
+        w.video.currentTime = seconds;
+        for (const callback of w.video.listeners.timeupdate || []) callback();
+    }
     function failAndRetry() {
         liveResetError(players, "levelParsingError");
         nextRetry(timers)();
     }
+    // No baseline before the resets: every engine died at readyState 0.
     for (let attempt = 0; attempt < 3; attempt++) failAndRetry();
     assert.equal(players.length, 4);
-    w.video.readyState = 4;
-    w.video.currentTime = 31;
+    for (const seconds of [0, 11, 21, 31]) play(seconds);
     failAndRetry();
     assert.equal(
         players.length,
