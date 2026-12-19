@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Changes
+
+- Add Samsung Smart Remote support for TVs whose remote has no TOOLS key and no
+  number keys, so TOOLS (channel actions in lists) could not be sent and the
+  audio track selection was only reachable from the menu. With
+  **Remote (no number buttons)** enabled on Samsung Tizen, a
+  long press of the **123** key acts as TOOLS and a long press of the volume
+  rocker centre (Mute) opens the audio track selection. Short presses are
+  unchanged: **123** keeps Samsung's keypad and Mute keeps toggling the TV mute
+  with Samsung's on-screen display.
+
+### Upgrade
+
+- No settings or storage migration is required. The new behaviour applies only
+  to Samsung Tizen with **Remote (no number buttons)** enabled and is off
+  otherwise.
+
+### Security
+
+- No new transport, permission or credential surface. The change only registers
+  two additional remote-control key names through the existing
+  `tizen.tvinputdevice` privilege.
+
 ## [1.1.77] - 2026-12-14
 
 ### Changes
