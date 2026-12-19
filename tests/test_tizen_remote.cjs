@@ -254,6 +254,8 @@ function fixture(code, nativeMode = "working", options = {}) {
                 unregistered.push(name);
             },
         };
+        if (options.supportedKeys)
+            input.getSupportedKeys = () => options.supportedKeys;
         w.tizen = { tvinputdevice: input };
         if (options.audio) {
             if (options.audioApi === "webapis")
@@ -271,6 +273,8 @@ function fixture(code, nativeMode = "working", options = {}) {
     vm.createContext(w);
     require("./helpers/screen-runtime.cjs")(w);
     vm.runInContext(handlers, w);
+    // The TS adapter wraps the player's key reader, as its import would.
+    w.baseStbEventToKeyCode = w.stbEventToKeyCode;
     // This remote-key fixture begins after a successful English bootstrap.
     // A stored language alone no longer represents a loaded dictionary.
     vm.runInContext(
@@ -592,6 +596,84 @@ for (const [name, code] of Object.entries(adapters)) {
     );
     assert.equal(viaWebapis.w.stbGetVolume(), 12);
     viaWebapis.close();
+
+    // Smart Remote without TOOLS and number keys: the TV reports the long
+    // press of "123" and of the volume rocker centre as separate keys.
+    const supportedKeys = [
+        { name: "TTXMIX", code: 10200 },
+        { name: "Caption", code: 10221 },
+    ];
+    for (const key of ["TTXMIX", "Teletext", "Caption"])
+        assert(!tv.registered.includes(key), name + " mode off: " + key);
+    function remote(storage, options = {}) {
+        const state = { volume: 20, muted: false };
+        const r = fixture(code, "working", {
+            audio: audioMock(state),
+            storage,
+            ...options,
+        });
+        // Production reads keys through the device adapter.
+        r.w.__ottDevice = { eventToKeyCode: (e) => r.w.stbEventToKeyCode(e) };
+        r.w.stbToggleAudioTrack = () => r.calls.push("audio-track");
+        r.state = state;
+        return r;
+    }
+    const modeOn = remote({ sNoNumbersKeys: "1" }, { supportedKeys });
+    modeOn.w.stbInit();
+    for (const key of ["TTXMIX", "Caption", "ChannelUp"])
+        assert(modeOn.registered.includes(key), name + " registers " + key);
+    // The system keeps the volume keys, so Samsung draws its own mute OSD.
+    for (const key of ["VolumeUp", "VolumeDown", "VolumeMute", "Teletext"])
+        assert(!modeOn.registered.includes(key), name + " leaves " + key);
+    assert.equal(modeOn.w.stbNativeVolumeActive(), true);
+    modeOn.w.isListVisible = false;
+    modeOn.key(10200);
+    assert.equal(modeOn.calls.at(-1), "menu", "Long 123 acts as TOOLS");
+    modeOn.w.isListVisible = false;
+    modeOn.key(10221);
+    assert.equal(modeOn.calls.at(-1), "audio-track", "Long mute: audio");
+    assert.equal(modeOn.state.muted, false, "Long mute does not mute");
+    modeOn.key(10135);
+    assert.equal(modeOn.calls.at(-1), "menu", "Real TOOLS is unchanged");
+    modeOn.close();
+
+    // Without TV key names, the documented names are tried.
+    const fallback = remote({ sNoNumbersKeys: "1" });
+    fallback.w.stbInit();
+    for (const key of ["TTXMIX", "Teletext", "Caption"])
+        assert(fallback.registered.includes(key), name + " fallback " + key);
+    fallback.close();
+
+    // The mode off: the long-press keys are ignored and stay unregistered.
+    const modeOff = remote({}, { supportedKeys });
+    modeOff.w.stbInit();
+    for (const key of ["TTXMIX", "Caption", "VolumeMute"])
+        assert(!modeOff.registered.includes(key), name + " off: " + key);
+    const length = modeOff.calls.length;
+    modeOff.w.isListVisible = false;
+    modeOff.key(10200);
+    modeOff.key(10221);
+    assert.equal(modeOff.calls.length, length, name + " ignores long keys");
+
+    // Changing the setting registers or releases the keys at once.
+    modeOff.w.stbSetItem("sNoNumbersKeys", "1");
+    modeOff.w.applyNoNumbersKeys();
+    for (const key of ["TTXMIX", "Caption"])
+        assert(modeOff.registered.includes(key), name + " applies " + key);
+    assert(!modeOff.registered.includes("VolumeMute"));
+    modeOff.w.stbSetItem("sNoNumbersKeys", "0");
+    modeOff.unregistered.length = 0;
+    modeOff.w.applyNoNumbersKeys();
+    for (const key of ["TTXMIX", "Caption"])
+        assert(modeOff.unregistered.includes(key), name + " releases " + key);
+    modeOff.close();
+
+    // The TV volume off: every volume key is registered in either mode.
+    const own = remote({ sNoNumbersKeys: "1", sTvVolumeControl: "0" });
+    own.w.stbInit();
+    for (const key of ["VolumeUp", "VolumeDown", "VolumeMute"])
+        assert(own.registered.includes(key), name + " own volume " + key);
+    own.close();
 }
 
 // The player draws its volume overlay unless the TV owns the volume.

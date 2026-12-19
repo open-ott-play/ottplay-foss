@@ -6,6 +6,7 @@
  */
 
 import {
+    stbEventToKeyCode as baseStbEventToKeyCode,
     stbGetVolume as baseStbGetVolume,
     stbInit as baseStbInit,
     stbSetVolume as baseStbSetVolume,
@@ -74,6 +75,68 @@ var tizenKeys = {
 // Samsung handles these keys and shows its own volume OSD when the TV volume
 // control is in use, so they must not be registered with the application.
 var tizenVolumeKeys = ["VolumeUp", "VolumeDown", "VolumeMute"];
+
+// The Smart Remote has no TOOLS and no number keys. With "Remote (number
+// buttons N/A)" on, the TV reports a long press of its "123" key and of the
+// volume rocker centre (mute) as separate keys, and only after they are
+// registered. A short press of "123" stays with the system keypad.
+var tizenLongPressKeys = [
+    { code: 10200, names: ["TTXMIX", "Teletext"], action: "TOOLS" },
+    { code: 10221, names: ["Caption"], action: "AUDIO" },
+];
+
+// "Remote (number buttons N/A)" is stored before the settings registry is
+// loaded, so read the persisted value directly.
+function noNumbersKeysEnabled(): boolean {
+    try {
+        var host = window as any;
+        return (
+            typeof host.stbGetItem === "function" &&
+            host.stbGetItem("sNoNumbersKeys") === "1"
+        );
+    } catch {
+        return false;
+    }
+}
+
+// The key names the TV reports for a code, with a fixed fallback.
+function tizenKeyNames(input: any, code: number, fallback: string[]): string[] {
+    try {
+        var supported =
+            typeof input.getSupportedKeys === "function"
+                ? input.getSupportedKeys()
+                : null;
+        var names: string[] = [];
+        for (var i = 0; supported && i < supported.length; i++)
+            if (supported[i] && supported[i].code === code)
+                names.push(supported[i].name);
+        if (names.length) return names;
+    } catch {
+        // ponytail: use the fallback names
+    }
+    return fallback;
+}
+
+// Register or release the long-press keys.
+function syncLongPressKeys(input: any): void {
+    var wanted = noNumbersKeysEnabled();
+    for (var i = 0; i < tizenLongPressKeys.length; i++) {
+        var names = tizenKeyNames(
+            input,
+            tizenLongPressKeys[i].code,
+            tizenLongPressKeys[i].names
+        );
+        for (var j = 0; j < names.length; j++) {
+            try {
+                if (wanted) input.registerKey(names[j]);
+                else if (typeof input.unregisterKey === "function")
+                    input.unregisterKey(names[j]);
+            } catch {
+                // ponytail: the key may be unsupported or already in state
+            }
+        }
+    }
+}
 
 function tizenInputDevice(): any {
     try {
@@ -216,6 +279,25 @@ function registerTizenRemoteKeys(): void {
             // containing application's tv.inputdevice privilege is unavailable.
         }
     }
+    if (noNumbersKeysEnabled()) syncLongPressKeys(input);
+}
+
+// A long press arrives as its own key. Report it as the TOOLS or AUDIO key so
+// every screen that reads those keys handles it unchanged.
+function stbEventToKeyCode(event: any): number {
+    var keyCode = baseStbEventToKeyCode(event);
+    if (!event || !noNumbersKeysEnabled()) return keyCode;
+    for (var i = 0; i < tizenLongPressKeys.length; i++)
+        if (event.keyCode === tizenLongPressKeys[i].code)
+            return (tizenKeys as any)[tizenLongPressKeys[i].action];
+    return keyCode;
+}
+
+// Settings effect: register or release the long-press keys.
+function applyNoNumbersKeys(): void {
+    var input = tizenInputDevice();
+    if (!input) return;
+    syncLongPressKeys(input);
 }
 
 // Hide Samsung launch splash — Tizen 5.5+ exposes setSplashEnabled on webapis.appcommon
@@ -392,3 +474,5 @@ function applyTvVolumeControl(): void {
 (window as any).stbTvMuted = stbTvMuted;
 (window as any).stbTvVolumeAvailable = stbTvVolumeAvailable;
 (window as any).applyTvVolumeControl = applyTvVolumeControl;
+(window as any).applyNoNumbersKeys = applyNoNumbersKeys;
+(window as any).stbEventToKeyCode = stbEventToKeyCode;

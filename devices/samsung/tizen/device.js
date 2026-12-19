@@ -58,6 +58,59 @@ var strSETUP = "MENU";
 // Samsung handles these keys and shows its own volume OSD when the TV volume
 // control is in use, so they must not be registered with the application.
 var tizenVolumeKeys = ["VolumeUp", "VolumeDown", "VolumeMute"];
+// The Smart Remote has no TOOLS and no number keys. With "Remote (number
+// buttons N/A)" on, the TV reports a long press of its "123" key and of the
+// volume rocker centre (mute) as separate keys, and only after they are
+// registered. A short press of "123" stays with the system keypad.
+var tizenLongPressKeys = [
+    { code: 10200, names: ["TTXMIX", "Teletext"], action: "TOOLS" },
+    { code: 10221, names: ["Caption"], action: "AUDIO" },
+];
+// "Remote (number buttons N/A)" is stored before the settings registry is
+// loaded, so read the persisted value directly.
+function tizenNoNumbersKeys() {
+    try {
+        return (
+            typeof window.stbGetItem === "function" &&
+            window.stbGetItem("sNoNumbersKeys") === "1"
+        );
+    } catch (e) {
+        return false;
+    }
+}
+// The key names the TV reports for a code, with a fixed fallback.
+function tizenKeyNames(input, code, fallback) {
+    try {
+        var supported =
+            typeof input.getSupportedKeys === "function"
+                ? input.getSupportedKeys()
+                : null;
+        var names = [];
+        for (var i = 0; supported && i < supported.length; i++)
+            if (supported[i] && supported[i].code === code)
+                names.push(supported[i].name);
+        if (names.length) return names;
+    } catch (e) {}
+    return fallback;
+}
+// Register or release the long-press keys.
+function tizenSyncLongPressKeys(input) {
+    var wanted = tizenNoNumbersKeys();
+    for (var i = 0; i < tizenLongPressKeys.length; i++) {
+        var names = tizenKeyNames(
+            input,
+            tizenLongPressKeys[i].code,
+            tizenLongPressKeys[i].names
+        );
+        for (var j = 0; j < names.length; j++) {
+            try {
+                if (wanted) input.registerKey(names[j]);
+                else if (typeof input.unregisterKey === "function")
+                    input.unregisterKey(names[j]);
+            } catch (e) {}
+        }
+    }
+}
 function tizenInputDevice() {
     try {
         var input = window.tizen && window.tizen.tvinputdevice;
@@ -182,7 +235,24 @@ function registerTizenRemoteKeys() {
             // or prevent registration of the remaining supported keys.
         }
     }
+    if (tizenNoNumbersKeys()) tizenSyncLongPressKeys(input);
 }
+// A long press arrives as its own key. Report it as the TOOLS or AUDIO key so
+// every screen that reads those keys handles it unchanged.
+var _baseStbEventToKeyCode =
+    typeof stbEventToKeyCode === "function"
+        ? stbEventToKeyCode
+        : function (event) {
+              return (event && (event.keyCode || event.which)) || 0;
+          };
+stbEventToKeyCode = function (event) {
+    var keyCode = _baseStbEventToKeyCode.apply(this, arguments);
+    if (!event || !tizenNoNumbersKeys()) return keyCode;
+    for (var i = 0; i < tizenLongPressKeys.length; i++)
+        if (event.keyCode === tizenLongPressKeys[i].code)
+            return keys[tizenLongPressKeys[i].action];
+    return keyCode;
+};
 // Capture the existing initializer before assigning the device wrapper.
 var _baseStbInit = typeof stbInit === "function" ? stbInit : function () {};
 stbInit = function () {
@@ -293,4 +363,10 @@ window.applyTvVolumeControl = function () {
             } else input.registerKey(tizenVolumeKeys[i]);
         } catch (e) {}
     }
+};
+// Settings effect: register or release the long-press keys.
+window.applyNoNumbersKeys = function () {
+    var input = tizenInputDevice();
+    if (!input) return;
+    tizenSyncLongPressKeys(input);
 };

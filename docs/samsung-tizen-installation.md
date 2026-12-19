@@ -147,6 +147,29 @@ On the TV, check that the volume keys change the TV volume with Samsung's
 display, that the level is unchanged after switching channels, and that turning
 the setting off restores the player's volume bar.
 
+### Smart Remote without TOOLS and number keys
+
+The Samsung Smart Remote has no TOOLS key and no number keys. That leaves two
+separate gaps: TOOLS, which opens the actions for a channel in the lists, cannot
+be sent at all, and the audio track selection can only be opened from the
+player menu. With **Settings → Remote (no number buttons)** enabled on Samsung Tizen,
+the player also registers the two long-press keys the TV reports separately:
+
+| Press | Action |
+| --- | --- |
+| Long press of the **123** key | Same as TOOLS |
+| Long press of the volume rocker centre (**Mute**) | Audio track selection |
+
+A short press of **123** still opens Samsung's own keypad, and a short press of
+**Mute** still toggles the TV mute with Samsung's on-screen display, because the
+player never registers the volume keys while **Use TV volume control** is in
+use. With the setting off, the long-press keys are not registered and behave as
+before. A real TOOLS key, where the remote has one, is unchanged.
+
+On the TV, check that holding **123** opens the TOOLS menu, that holding the
+volume rocker centre opens the audio track selection without muting, and that a
+short press of the same key still shows Samsung's mute display.
+
 The player retains its existing HTML video, Hls.js and Shaka engines. This
 delivery does **not** add the AVPlay decoder integration used by SamSUCKS and
 does not inherit that project's direct-play rates or codec claims. A bundled
