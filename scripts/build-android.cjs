@@ -27,10 +27,16 @@ async function sync() {
     if (fs.existsSync(cordova)) {
         const source = fs.readFileSync(cordova, "utf8");
         const loop = "for (def func : cdvPluginPostBuildExtras)";
-        if (source.includes(loop) && !/cdvPluginPostBuildExtras\s*=/.test(source))
+        if (
+            source.includes(loop) &&
+            !/cdvPluginPostBuildExtras\s*=/.test(source)
+        )
             fs.writeFileSync(
                 cordova,
-                source.replace(loop, "ext.cdvPluginPostBuildExtras = []\n" + loop)
+                source.replace(
+                    loop,
+                    "ext.cdvPluginPostBuildExtras = []\n" + loop
+                )
             );
     }
 }
