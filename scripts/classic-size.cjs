@@ -746,10 +746,11 @@ const LIVE_START_SINGLE_ALLOWANCE = Object.freeze({
 // Live playlist reset: a provider encoder restart rewinds the media sequence,
 // freezes or empties the live playlist, and hls.js cannot merge the new
 // timeline. Recreate the live engine at the live edge within a bounded budget,
-// including the non-fatal unchanged-playlist report hls.js never promotes.
-// Measured entry 1237442/378190 raw/gzip with the reset routing in place.
+// including the non-fatal unchanged-playlist report hls.js never promotes,
+// the track-playlist guard and the playback-observed reset budget.
+// Measured entry 1237629/378234 raw/gzip with the reset routing in place.
 const LIVE_PLAYLIST_RESET_ALLOWANCE = Object.freeze({
-    entry: Object.freeze({ bytes: 136, gzipBytes: 32 }),
+    entry: Object.freeze({ bytes: 320, gzipBytes: 32 }),
 });
 // Native-only Torrent provider: measured HEAD/source-archive comparison on Node26.
 // Catalog/editor is a lazy provider asset; shared entry adds only capability and

@@ -1471,19 +1471,31 @@ function createCoreStreamAttempt(
         retries = 0,
         liveRecoveries = 0,
         liveResets = 0,
-        lastLiveReset = 0,
+        livePlayed = 0,
+        livePosition: number | null = null,
         parseRetried = false,
         decodeRetried = false;
     var retryIntent: (() => boolean) | null = null;
     var droppedNetworkFailure = false;
     // A live provider restart resets the media sequence; keep the budget per
-    // incident and renew it once the source played for a healthy window.
+    // incident and renew it only after the source played a healthy window.
+    // Elapsed time is not health: a stalled stream must exhaust the budget.
     function admitLiveReset(): boolean {
-        var now = Date.now();
-        if (now - lastLiveReset >= 30000) liveResets = 0;
+        var position =
+            video && video.readyState > 0 && isFinite(video.currentTime)
+                ? video.currentTime
+                : null;
+        if (position !== null) {
+            if (livePosition !== null && position > livePosition)
+                livePlayed += position - livePosition;
+            livePosition = position;
+        }
+        if (livePlayed >= 30) {
+            liveResets = 0;
+            livePlayed = 0;
+        }
         if (liveResets >= 3) return false;
         liveResets++;
-        lastLiveReset = now;
         return true;
     }
     // Intent changes cancel this retry without retiring the playback watcher.
@@ -2461,8 +2473,16 @@ function startCorePlayback(
             // A live provider may restart its encoder: the playlist freezes,
             // empties or rewinds its media sequence. hls.js reports a frozen
             // live playlist non-fatally and never promotes it, so this must
-            // run before the fatal-only routing below.
-            if (det === "playlistUnchangedError" && coreLive && !_isArchive) {
+            // run before the fatal-only routing below. A frozen alternate
+            // rendition must not tear down healthy main video.
+            var trackPlaylist =
+                data.parent === "audio" || data.parent === "subtitle";
+            if (
+                det === "playlistUnchangedError" &&
+                coreLive &&
+                !_isArchive &&
+                !trackPlaylist
+            ) {
                 failHls("live-reset");
                 return;
             }

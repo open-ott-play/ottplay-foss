@@ -4196,8 +4196,6 @@ test("live reset budget renews after a healthy window", () => {
     const { w, players } = fixture();
     const timers = new Map();
     let sequence = 0;
-    let clock = 1000000;
-    w.Date = { now: () => clock };
     w.setTimeout = (callback) => {
         timers.set(++sequence, callback);
         return sequence;
@@ -4205,6 +4203,8 @@ test("live reset budget renews after a healthy window", () => {
     w.clearTimeout = (id) => timers.delete(id);
     w.playerMode = 1;
     w.stbPlay("https://source.invalid/live.m3u8");
+    w.video.readyState = 4;
+    w.video.currentTime = 0;
     function failAndRetry() {
         players.at(-1).events.error(null, {
             details: "levelParsingError",
@@ -4218,13 +4218,69 @@ test("live reset budget renews after a healthy window", () => {
     }
     for (let attempt = 0; attempt < 3; attempt++) failAndRetry();
     assert.equal(players.length, 4);
-    clock += 31000;
+    w.video.readyState = 4;
+    w.video.currentTime = 31;
     failAndRetry();
     assert.equal(
         players.length,
         5,
-        "a stream that stayed healthy earns a new reset budget"
+        "a stream that played a healthy window earns a new reset budget"
     );
+    w.stbStop();
+});
+test("live reset budget does not renew without playback", () => {
+    const { w, players } = fixture();
+    const timers = new Map();
+    let sequence = 0;
+    w.setTimeout = (callback) => {
+        timers.set(++sequence, callback);
+        return sequence;
+    };
+    w.clearTimeout = (id) => timers.delete(id);
+    w.playerMode = 1;
+    w.stbPlay("https://source.invalid/live.m3u8");
+    function fail(player) {
+        player.events.error(null, {
+            details: "levelParsingError",
+            fatal: true,
+            level: 0,
+            type: "network",
+        });
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+        fail(players.at(-1));
+        const [id, retry] = timers.entries().next().value;
+        timers.delete(id);
+        retry();
+    }
+    assert.equal(players.length, 4);
+    // The engine was destroyed after every reset, so no playback was observed.
+    fail(players.at(-1));
+    assert.equal(players.length, 4, "elapsed time alone is not health");
+    assert.equal(w.__ottStreamPolicy.snapshot().state, "failed");
+    w.stbStop();
+});
+test("frozen alternate rendition keeps the main engine", () => {
+    const { w, players } = fixture();
+    const timers = new Map();
+    let sequence = 0;
+    w.setTimeout = (callback) => {
+        timers.set(++sequence, callback);
+        return sequence;
+    };
+    w.clearTimeout = (id) => timers.delete(id);
+    w.playerMode = 1;
+    w.stbPlay("https://source.invalid/live.m3u8");
+    players[0].events.error(null, {
+        details: "playlistUnchangedError",
+        fatal: false,
+        level: 0,
+        parent: "audio",
+        type: "network",
+    });
+    assert.equal(players[0].destroyCalls, 0);
+    assert.equal(players.length, 1);
+    assert.equal(timers.size, 0);
     w.stbStop();
 });
 test("live HLS playlist reset is not applied to archive playback", () => {
