@@ -4150,7 +4150,9 @@ for (const detail of [
             function fail(player) {
                 player.events.error(null, {
                     details: detail,
-                    fatal: true,
+                    // hls.js never promotes an unchanged live playlist to
+                    // fatal; the reset must also run for the real event.
+                    fatal: detail !== "playlistUnchangedError",
                     level: 0,
                     type: "network",
                 });
@@ -4250,6 +4252,57 @@ test("live HLS playlist reset is not applied to archive playback", () => {
     retry();
     assert.equal(players.length, 2);
     assert.equal(players[1].config.startPosition, 37);
+    w.stbStop();
+});
+test("live HLS bounds how long a frozen playlist is reloaded", () => {
+    const { w, players } = fixture();
+    w.playerMode = 1;
+    w.stbPlay("https://source.invalid/live.m3u8");
+    // The hls.js default is Infinity, which never reports the freeze.
+    assert.equal(players[0].config.liveMaxUnchangedPlaylistRefresh, 4);
+    w.stbStop();
+});
+test("archive HLS keeps the library unchanged-playlist default", () => {
+    const { w, players } = fixture();
+    w.playerMode = 1;
+    w.stbPlay("https://source.invalid/archive.m3u8", 37);
+    assert.equal(players[0].config.liveMaxUnchangedPlaylistRefresh, undefined);
+    w.stbStop();
+});
+test("non-fatal live network errors keep the current engine", () => {
+    const { w, players } = fixture();
+    const timers = new Map();
+    let sequence = 0;
+    w.setTimeout = (callback) => {
+        timers.set(++sequence, callback);
+        return sequence;
+    };
+    w.clearTimeout = (id) => timers.delete(id);
+    w.playerMode = 1;
+    w.stbPlay("https://source.invalid/live.m3u8");
+    players[0].events.error(null, {
+        details: "levelLoadError",
+        fatal: false,
+        level: 0,
+        type: "network",
+    });
+    assert.equal(players[0].destroyCalls, 0);
+    assert.equal(players.length, 1);
+    assert.equal(timers.size, 0);
+    w.stbStop();
+});
+test("frozen playlist does not reset archive playback", () => {
+    const { w, players } = fixture();
+    w.playerMode = 1;
+    w.stbPlay("https://source.invalid/archive.m3u8", 37);
+    players[0].events.error(null, {
+        details: "playlistUnchangedError",
+        fatal: false,
+        level: 0,
+        type: "network",
+    });
+    assert.equal(players[0].destroyCalls, 0);
+    assert.equal(players.length, 1);
     w.stbStop();
 });
 (async () => {

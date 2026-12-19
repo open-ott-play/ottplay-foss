@@ -2400,6 +2400,11 @@ function startCorePlayback(
             hlsConfig.liveSyncDurationCount = coreLiveSyncCount(liveShown);
             hlsConfig.liveMaxLatencyDurationCount = 4;
         }
+        // hls.js reports a live playlist that stopped advancing only when this
+        // threshold is finite; its default Infinity never fires, so a frozen
+        // playlist would keep reloading the same stale level details.
+        if (coreLive && !_isArchive)
+            hlsConfig.liveMaxUnchangedPlaylistRefresh = 4;
         hlsInstance = new Hls(coreHlsConfig(hlsConfig, originalUrl));
         hlsInstance.__ottPerfErrors = true;
         initialHlsBufferPolicy = snapshotInitialHlsBufferPolicy(hlsInstance);
@@ -2452,6 +2457,15 @@ function startCorePlayback(
             // Record while this owner still exists: failure can dispose it synchronously.
             reportCorePerformance(undefined, data);
             if (!currentHls()) return;
+            var det = String((data && data.details) || "");
+            // A live provider may restart its encoder: the playlist freezes,
+            // empties or rewinds its media sequence. hls.js reports a frozen
+            // live playlist non-fatally and never promotes it, so this must
+            // run before the fatal-only routing below.
+            if (det === "playlistUnchangedError" && coreLive && !_isArchive) {
+                failHls("live-reset");
+                return;
+            }
             if (data.fatal) {
                 countCoreAttempt(session, "fatalErrors");
                 if (!currentHls()) return;
@@ -2567,17 +2581,15 @@ function startCorePlayback(
                     // levelParsingError / manifest parse are not transient —
                     // startLoad() would loop forever (no-EPG archive bad URL,
                     // purged segments, proxy HTML error pages).
-                    var det = String((data && data.details) || "");
                     // A live provider may restart its encoder: the playlist's
                     // media sequence jumps and hls.js rejects the merge, or a
-                    // live playlist stops advancing or empties. startLoad()
-                    // keeps the stale level details and fails again, so let the
-                    // bounded outer retry recreate the engine at the live edge.
+                    // live playlist empties. startLoad() keeps the stale level
+                    // details and fails again, so let the bounded outer retry
+                    // recreate the engine at the live edge.
                     if (
                         coreLive &&
                         !_isArchive &&
                         (det === "levelParsingError" ||
-                            det === "playlistUnchangedError" ||
                             det === "levelEmptyError")
                     ) {
                         failHls("live-reset", httpStatus);
