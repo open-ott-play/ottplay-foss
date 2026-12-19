@@ -11,14 +11,27 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 
 import yaml
+
+# This module is also loaded by file from a test harness, where a sibling import
+# has no reason to resolve; the directory is on the path when it runs as a
+# script, so add it here rather than let the two modes diverge.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 COMMIT_SHA_PATTERN = r"[0-9a-f]{40}"
 QUALITY_GATE = "quality-gate.yml"
 RELEASE_PIPELINE = "release-pipeline.yml"
+NATIVE_LEGS = "python-action-tests.yml"
+# Only a successful classifier that explicitly named the change as outside its
+# surface may stand a native leg down; anything else runs it.
+STAND_DOWN = (
+    "${{ !cancelled() && (needs.platform-scope.result != 'success' "
+    "|| needs.platform-scope.outputs.platform != 'false') }}"
+)
 LOCAL_WORKFLOW_PREFIX = "./.github/workflows/"
 WORKFLOWS_DIRECTORY = ".github/workflows"
 SONAR_PROPERTIES = ".sonarcloud.properties"
@@ -713,6 +726,66 @@ def validate_sonar_organization(directory: Path, repository: str) -> None:
         raise ValueError("\n".join(problems))
 
 
+def validate_platform_scope(workflows) -> None:
+    """A native-runner leg stands down only for a verdict the classifier recorded."""
+    workflow = workflows.get(NATIVE_LEGS)
+    if workflow is None:
+        return
+    jobs = workflow.get("jobs", {})
+    classifier = jobs.get("platform-scope")
+    if not isinstance(classifier, dict) or classifier.get("uses") != (
+        "./.github/workflows/change-scope.yml"
+    ):
+        raise ValueError("Native legs must classify with the shared change scope")
+    declared = str(classifier.get("with", {}).get("platform-paths", "")).strip()
+    if not declared.strip("[] \n\t"):
+        raise ValueError("Native legs must declare the surface they observe")
+    for name, job in jobs.items():
+        if name == "platform-scope":
+            continue
+        systems = job.get("strategy", {}).get("matrix", {}).get("os", [])
+        if not any(str(system).startswith(("macos", "windows")) for system in systems):
+            continue
+        if job.get("needs") != "platform-scope" or job.get("if") != STAND_DOWN:
+            raise ValueError(
+                f"{name}: a native platform leg must stand down only for a recorded verdict"
+            )
+
+
+def pull_request_types(workflow):
+    """The pull_request activity types a workflow runs on, or None if it runs on all.
+
+    A workflow that names only closing types runs *after* the pull request is over: it
+    has no head to judge and no check that could be required of the merge, because the
+    merge has already happened. That is a different trigger from `pull_request` and it
+    is read from the document rather than assumed, so a workflow that adds `opened` or
+    `synchronize` later is a pull-request validator again without anyone remembering.
+    """
+    triggers = workflow.get("on") or {}
+    if not isinstance(triggers, dict):
+        return None
+    if "pull_request" not in triggers:
+        return set()
+    config = triggers["pull_request"] or {}
+    if not isinstance(config, dict):
+        # A bare `pull_request:` or a list of types runs on the default set, which
+        # includes opened and synchronize.
+        return None
+    types = config.get("types")
+    if not isinstance(types, list) or not types:
+        return None
+    return {str(value) for value in types}
+
+
+CLOSING_TYPES = {"closed"}
+
+
+def is_closing_only(workflow):
+    """Whether a workflow's pull_request trigger is only the closing of a pull request."""
+    types = pull_request_types(workflow)
+    return bool(types) and types <= CLOSING_TYPES
+
+
 def validate(directory: Path, *, actions_only=False) -> None:
     """Reject duplicate validation triggers, missing gate jobs, mixed CodeQL pins and
     SonarCloud settings that cannot apply."""
@@ -734,10 +807,18 @@ def validate(directory: Path, *, actions_only=False) -> None:
     if actions_only:
         return
     validate_automatic_push_admission(policy, workflows)
+    validate_platform_scope(workflows)
+    # A pipeline that records a proof must record it the way the renderer wrote it.
+    from release_proven_head import validate_workflow as validate_proven_head
+    validate_proven_head(workflows.get(RELEASE_PIPELINE, {}))
     visited = validate_graph(workflows, policy["validation_workflows"])
     for filename, workflow in workflows.items():
         if (
             "pull_request" in workflow.get("on", {})
+            # A closing event is not a verdict on a head: the merge is behind it, so it
+            # can be neither required nor a reason to refuse a promotion. Everything else
+            # that runs on a pull request must be inside the required gate.
+            and not is_closing_only(workflow)
             and filename not in visited
             and filename not in {QUALITY_GATE, "auto-approve.yml", "auto-merge.yml"}
         ):

@@ -37,13 +37,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: victron-venus/venus-os-ci-toolkit
-          ref: c3c1d3eb1b6df6497ac9b3c074f7d22d778c806b
+          ref: cb4d137be3e488c9b3d16a0cca85da506dde5833
           path: .scorecard-toolkit
           persist-credentials: false
       - name: Set up the scanner build toolchain
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.27.5"
+          go-version-file: .scorecard-toolkit/tools/scorecard-scan/go.mod
           cache-dependency-path: .scorecard-toolkit/tools/scorecard-scan/go.sum
       - name: Build the scanner from checksum-pinned dependencies
         working-directory: .scorecard-toolkit/tools/scorecard-scan
@@ -59,6 +59,6 @@ jobs:
           -commit "$GITHUB_SHA"
           -output "$GITHUB_WORKSPACE/results.sarif"
       - name: Refresh the existing code-scanning analyses
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: results.sarif

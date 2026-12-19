@@ -48,7 +48,14 @@ class ConsumerVersioningTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
         (self.root / "scripts").mkdir()
-        for script in ("async_process.py", "release_control.py", "version_plan.py", "version_receipt.py"):
+        for script in (
+            "apply_release_plan.py",
+            "async_process.py",
+            "release_control.py",
+            "version_plan.py",
+            "version_receipt.py",
+            "version_state.py",
+        ):
             shutil.copy2(SCRIPTS / script, self.root / "scripts" / script)
         self.policy = {
             "repository": "example/consumer",
@@ -123,16 +130,38 @@ class ConsumerVersioningTests(unittest.TestCase):
         (self.root / ".release-plan.json").write_text(
             json.dumps(plan), encoding="utf-8"
         )
+        # apply_release_plan stamps a single-source tree and syncs a legacy one, so
+        # the one command serves both shapes; the legacy `sync` refuses a tree that
+        # declares version_state, and this suite runs in the consumers that do.
         self.command(
             sys.executable,
-            str(SCRIPTS / "version_plan.py"),
-            "sync",
+            str(SCRIPTS / "apply_release_plan.py"),
             "--root",
             str(self.root),
             "--plan",
             ".release-plan.json",
         )
         return plan
+
+    def test_freeze_stamps_a_consumer_that_declares_version_state(self):
+        """Prove the vendored suite works in a consumer that keeps placeholders.
+
+        This suite ships into every consumer, including the single-source trees that
+        hold one authored number in VERSION and a placeholder in every declared
+        input. A lifecycle that cannot stamp such a tree fails there and nowhere
+        here, so the fixture has to carry that shape.
+        """
+        self.policy["version_state"] = {"file": "VERSION"}
+        (self.root / ".release-policy.json").write_text(
+            json.dumps(self.policy), encoding="utf-8"
+        )
+        (self.root / "package.json").write_text(
+            '{"name":"consumer","version":"0.0.0-state"}\n', encoding="utf-8"
+        )
+        self.originals["package.json"] = (self.root / "package.json").read_bytes()
+        plan = self.freeze()
+        stamped = json.loads((self.root / "package.json").read_text())["version"]
+        self.assertEqual(stamped, plan["version"])
 
     def archive(self):
         output = self.root / "dist"
@@ -174,9 +203,8 @@ class ConsumerVersioningTests(unittest.TestCase):
 
     def test_base_rejects_non_ascii_digits_and_noncanonical_versions(self):
         for version in ("1٢.2.3", "1.2٢.3", "1.2.3٢", "１.2.3", "01.2.3", "1.2.3\n"):
-            with self.subTest(version=version):
-                with self.assertRaisesRegex(ValueError, "numeric base"):
-                    release_version_adapter.checked_version(self.root, version, "beta")
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "numeric base"):
+                release_version_adapter.checked_version(self.root, version, "beta")
         self.assertFalse((self.root / ".release-plan.json").exists())
 
     def test_staging_requires_plan_before_creating_output(self):
@@ -195,7 +223,7 @@ class ConsumerVersioningTests(unittest.TestCase):
         metadata = version_receipt.verify_declared_artifacts(output, self.policy, plan)
         self.assertEqual(len(metadata), 1)
         payload = output / "app.tar.gz"
-        payload.write_bytes(payload.read_bytes() + b"changed after build")
+        payload.write_bytes(b"changed after build")
         inventory = self.inventory(output)
         with self.assertRaises(ValueError):
             version_receipt.verify_receipts(
@@ -248,9 +276,11 @@ class ConsumerVersioningTests(unittest.TestCase):
             destination.write_bytes(b"partial")
             raise OSError("simulated disk failure")
 
-        with patch.object(stage_release_assets.shutil, "copy2", fail_after_partial_copy):
-            with self.assertRaisesRegex(OSError, "simulated disk failure"):
-                stage_release_assets.stage(self.root, "native", ["dist/*.tar.gz"])
+        with (
+            patch.object(stage_release_assets.shutil, "copy2", fail_after_partial_copy),
+            self.assertRaisesRegex(OSError, "simulated disk failure"),
+        ):
+            stage_release_assets.stage(self.root, "native", ["dist/*.tar.gz"])
         self.assertEqual(list(parent.iterdir()), [sibling])
         self.assertEqual(sibling.read_bytes(), b"preserve existing data")
         stage_release_assets.stage(self.root, "native", ["dist/*.tar.gz"])
@@ -265,9 +295,11 @@ class ConsumerVersioningTests(unittest.TestCase):
                 raise subprocess.CalledProcessError(17, command)
             return real_run(command, *args, **kwargs)
 
-        with patch.object(stage_release_assets.subprocess, "run", fail_receipt):
-            with self.assertRaises(subprocess.CalledProcessError):
-                stage_release_assets.stage(self.root, "native", ["dist/*.tar.gz"])
+        with (
+            patch.object(stage_release_assets.subprocess, "run", fail_receipt),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            stage_release_assets.stage(self.root, "native", ["dist/*.tar.gz"])
         self.assertFalse((self.root / "release-assets").exists())
         stage_release_assets.stage(self.root, "native", ["dist/*.tar.gz"])
 

@@ -43,7 +43,7 @@ writing systems, additional characters and case-mapping behavior.
 ## Native runtime: Tauri and Capacitor
 
 Native builds use the exact npm-locked releases **jQuery 4.1.0**, **hls.js 1.7.4**
-and **Shaka Player 5.3.7**. This applies to Tauri, iOS, Android Full and Android
+and **Shaka Player 5.3.9**. This applies to Tauri, iOS, Android Full and Android
 Play. Their package license files are copied into `licenses/native/` in the native
 frontend by the asset preparer; `native-runtime.json` records the versions and
 file hashes. Verify those outputs against the release artifact, not the older web
@@ -51,17 +51,22 @@ vendor filenames.
 
 - **jQuery 4.1.0:** MIT; [official release license](https://github.com/jquery/jquery/blob/4.1.0/LICENSE.txt).
 - **hls.js 1.7.4:** Apache 2.0; [official release license](https://github.com/video-dev/hls.js/blob/v1.7.4/LICENSE).
-- **Shaka Player 5.3.7:** Apache 2.0 with the additional notices retained in its
-  [official release license](https://github.com/shaka-project/shaka-player/blob/v5.3.7/LICENSE).
+- **Shaka Player 5.3.9:** Apache 2.0 with the additional notices retained in its
+  [official release license](https://github.com/shaka-project/shaka-player/blob/v5.3.9/LICENSE).
   Its additional MIT notices and `third_party/SUMMARY.txt` are retained in
   `licenses/native/shaka-player-LICENSE.txt` and
   `licenses/native/shaka-third-party/SUMMARY.txt`; other upstream license/notice
   files under `third_party` retain their relative paths in that directory.
 - **Capacitor core, Android, iOS and CLI/template 8.6.3:** MIT;
   [official release license](https://github.com/ionic-team/capacitor/blob/8.6.3/LICENSE).
-- **Capacitor App 8.1.1:** MIT, with its separate Ionic copyright.
-  [Complete license](licenses/android/Capacitor-App-8.1.1-LICENSE.txt), copied
-  unchanged from the installed package and checked against its
+- **Capacitor App 8.1.2:** MIT, with its separate Ionic copyright.
+  [Complete license](licenses/android/Capacitor-App-8.1.2-LICENSE.txt), copied
+  unchanged from the published package
+  ([tarball](https://registry.npmjs.org/@capacitor/app/-/app-8.1.2.tgz),
+  sha512 `uKBlsrXH0IdvUn69e/KKYbZ32A06pcrUdG8LWuZ/6y33YMXZXLEEdNSwl+jKS/SrsTWqnePs8EqSWaiQM3mUGA==`).
+  The text is byte-identical to the retained 8.1.1 copy
+  (sha256 `e8f989836e88732576472006444b65fd3d7d3c2455becdaaa4d82cd0dd43110f`), which
+  was checked against its
   [release commit](https://github.com/ionic-team/capacitor-plugins/blob/0bfde98313dbd0312224c0a4896648b9fa6d57c3/app/LICENSE).
 - **Apache Cordova Android 14.0.1:** Apache 2.0, included through Capacitor Android.
   The [original NOTICE](licenses/android/Cordova-14.0.1-NOTICE.txt) is copied from
