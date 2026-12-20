@@ -217,16 +217,24 @@ def _verify_tracked_source(root: Path, policy: dict, plan: dict, version_plan) -
 
     _require(version_state.read_authored(root, policy) == plan["base_version"],
              "The authored version and the plan base disagree")
+    originals, staged = {}, {}
     for item in policy["versioning"]["files"]:
-        if item.get("value", "package") in {"build", "apple-build"}:
-            continue
         name = item["path"]
-        expected = version_state.placeholder(item)
-        original = committed(name)
-        checked, old = version_plan._edit(original, item, expected)
-        _require(checked == original and len(old) >= 1
-                 and all(value == expected for value in old),
-                 f"Committed version input must carry the placeholder {expected}: {name}")
+        if name not in originals:
+            originals[name] = committed(name)
+            staged[name] = originals[name]
+        if item.get("value", "package") not in {"build", "apple-build"}:
+            expected = version_state.placeholder(item)
+            checked, old = version_plan._edit(staged[name], item, expected)
+            _require(checked == staged[name] and len(old) >= 1
+                     and all(value == expected for value in old),
+                     f"Committed version input must carry the placeholder {expected}: {name}")
+        staged[name], _ = version_plan._edit(
+            staged[name], item, version_plan.projected_value(plan, item)
+        )
+    for name, raw in staged.items():
+        _require(version_plan._path(root, name).read_bytes() == raw,
+                 f"Undeclared changes in version input: {name}")
 
 
 def create_artifact_set(binary: Path, directory: Path, plan_path: Path) -> dict:
