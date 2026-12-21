@@ -72,7 +72,7 @@ const code = bundle
           "loadProv",
           "pdsa",
           ...policyNames,
-          ...visibilityNames.map(runtimeName),
+          ...visibilityNames.map((name) => runtimeName(name)),
           ...aliasNames,
       ]).code
     : [

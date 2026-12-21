@@ -171,11 +171,13 @@ const xzDecoderSource = ts.transpileModule(
         .getText(workerAst),
     { compilerOptions: { target: ts.ScriptTarget.ES5 } }
 ).outputText;
-const createXzDecoder = new Function(
+// Test-only compilation of the repository's own decoder source; no external input.
+// biome-ignore format: keep the NOSONAR marker on the Function call line.
+const createXzDecoder = new Function( // NOSONAR repository fixture source
     xzDecoderSource + "\nreturn createHostedXzDecoder;"
 )();
 function decodeXz(bytes) {
-    const decoder = createXzDecoder(new Uint8Array(bytes));
+    const decoder = createXzDecoder(new Uint8Array(bytes)); // NOSONAR test-only factory
     const parts = [];
     while (!decoder.done) parts.push(Buffer.from(decoder.read()));
     return Buffer.concat(parts);

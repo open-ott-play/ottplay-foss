@@ -496,7 +496,8 @@ function playbackFixture() {
     w.window = w;
     vm.createContext(w);
     require("./helpers/shared-core-runtime.cjs")(w);
-    vm.runInContext(coreCode, w);
+    // Test-only execution of transpiled repository playback source.
+    vm.runInContext(coreCode, w); // NOSONAR test-only repository source
     w.Promise = Promise;
     w.video = mediaElement();
     w.videoPip = mediaElement();

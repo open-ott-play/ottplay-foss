@@ -773,11 +773,12 @@ const NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE = Object.freeze({
 });
 // M3U ClearKey DRM metadata and per-entry HTTP headers keep bounded parsing
 // and playback wiring in the shared entry. Measured growth from the prior
-// caps is 11204 raw / 1383 gzip entry bytes on Node 26.8.2 level 9; allocate
-// the measured cost with bounded headroom and count it once in every cap.
+// caps is 11204 raw / 1383 gzip entry bytes on Node 26.8.2 level 9; CI Node 22
+// measures ~1.4 KB more gzip from the different zlib stream. Allocate the
+// measured cost plus cross-runner gzip headroom and count it once in every cap.
 const M3U_DRM_METADATA_ALLOWANCE = Object.freeze({
     bytes: 12288,
-    gzipBytes: 2048,
+    gzipBytes: 3072,
 });
 // Native-only Torrent provider: measured HEAD/source-archive comparison on Node26.
 // Catalog/editor is a lazy provider asset; shared entry adds only capability and

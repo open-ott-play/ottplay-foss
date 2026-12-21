@@ -3257,7 +3257,9 @@ function _playMedia(
         )
             return;
     }
-    stbPlay(streamUrl, startupPosition, item);
+    if (item && ((item as any).__ottRequestHeaders || (item as any).__ottDrm))
+        stbPlay(streamUrl, startupPosition, item);
+    else stbPlay(streamUrl, startupPosition);
     if (typeof (window as any).__ottClassicPlayback?.programme === "function")
         updateMediaInfo();
     if (resumePos && !media.resumeStartup)
