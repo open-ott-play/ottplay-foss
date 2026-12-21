@@ -1537,15 +1537,19 @@ function createOperatorDriver(
                                                         metadataSeen,
                                                         entryUrl
                                                     );
-                                                if (!entryMetadata) return;
-                                                metadataApi.attach(
-                                                    row,
-                                                    entryMetadata
-                                                );
-                                                metadataApi.register(
-                                                    entryUrl,
-                                                    entryMetadata
-                                                );
+                                                if (entryMetadata)
+                                                    metadataApi.attach(
+                                                        row,
+                                                        entryMetadata
+                                                    );
+                                                if (
+                                                    typeof metadataApi.register ===
+                                                    "function"
+                                                )
+                                                    metadataApi.register(
+                                                        entryUrl,
+                                                        entryMetadata
+                                                    );
                                             }
                                         );
                                     }

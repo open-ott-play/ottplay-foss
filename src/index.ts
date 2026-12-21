@@ -3257,9 +3257,8 @@ function _playMedia(
         )
             return;
     }
-    if (item && ((item as any).__ottRequestHeaders || (item as any).__ottDrm))
-        stbPlay(streamUrl, startupPosition, item);
-    else stbPlay(streamUrl, startupPosition);
+    // The selected record is authoritative even when it carries no metadata.
+    stbPlay(streamUrl, startupPosition, item);
     if (typeof (window as any).__ottClassicPlayback?.programme === "function")
         updateMediaInfo();
     if (resumePos && !media.resumeStartup)

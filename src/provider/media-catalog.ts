@@ -95,10 +95,10 @@ function createOwnedMediaCatalog(
                         metadataSeen,
                         entry.url
                     );
-                    if (entryMetadata) {
+                    if (entryMetadata)
                         metadataApi.attach(record, entryMetadata);
+                    if (typeof metadataApi.register === "function")
                         metadataApi.register(entry.url, entryMetadata);
-                    }
                 }
                 if (entry.generatedName)
                     record.__ottMediaLabel = {

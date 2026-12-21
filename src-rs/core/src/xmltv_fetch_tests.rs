@@ -250,6 +250,52 @@ fn streamed_xz_reports_truncated_or_corrupt_bodies_as_decode_failures() {
     assert_eq!(format!("{}", ingest_failure(error, false)), "xz decode failed");
 }
 
+fn xz_crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &byte in bytes {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn xz_with_dictionary_property(property: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"\xfd7zXZ\0");
+    let flags = [0u8, 1];
+    out.extend_from_slice(&flags);
+    out.extend_from_slice(&xz_crc32(&flags).to_le_bytes());
+    let fields = [0u8, 0x21, 1, property, 0, 0, 0];
+    out.push(((fields.len() + 4) / 4 - 1) as u8);
+    out.extend_from_slice(&fields);
+    out.extend_from_slice(&xz_crc32(&fields).to_le_bytes());
+    out
+}
+
+#[test]
+fn streamed_xz_accepts_concatenated_streams_and_rejects_oversized_dictionaries() {
+    let document = "<tv><channel id='a'><display-name>A</display-name></channel></tv>";
+    let (head, tail) = document.split_at(document.len() / 2);
+    let mut concatenated = xz(head.as_bytes());
+    concatenated.extend(xz(tail.as_bytes()));
+    let (channels, _) =
+        parse_xmltv_stream_kind(concatenated, Compression::Xz, false, None).unwrap();
+    assert_eq!(channels.len(), 1);
+    assert_eq!(channels["a"].name, "A");
+
+    // Property 36 requests a 1 GiB dictionary, beyond the explicit 128 MiB limit.
+    let error =
+        parse_xmltv_stream_kind(xz_with_dictionary_property(36), Compression::Xz, false, None)
+            .unwrap_err();
+    assert_eq!(format!("{}", ingest_failure(error, false)), "xz decode failed");
+}
+
 #[tokio::test]
 async fn xz_content_magic_is_detected_without_an_extension() {
     let (url, task) = http_fixture(

@@ -321,7 +321,14 @@
     function register(url: string, value: any): void {
         if (typeof url !== "string" || !url) return;
         var clean = copyMetadata(value);
-        if (!clean) return;
+        if (!clean) {
+            if (own(registry, url)) {
+                delete registry[url];
+                var at = registryOrder.indexOf(url);
+                if (at >= 0) registryOrder.splice(at, 1);
+            }
+            return;
+        }
         if (!own(registry, url)) {
             registryOrder.push(url);
             if (registryOrder.length > MAX_REGISTRY) {

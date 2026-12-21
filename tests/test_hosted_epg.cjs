@@ -191,6 +191,26 @@ function decodeXz(bytes) {
     );
     assert.equal(decodeXz(compressed).toString(), xml);
     assert.equal(decodeXz(xzStored(xml)).toString(), xml);
+    // Terminal literal leaves the range coder needing its final normalized byte.
+    assert.equal(
+        decodeXz(
+            Buffer.from(
+                "/Td6WFoAAAFpIt42AgAhAQAAAAA3J5fWAQADPHR2L+AAAAAFXQAe//wAAAB1pK/FAAEkBQKgBKGQQpkNAQAAAAABWVo=",
+                "base64"
+            )
+        ).toString(),
+        "<tv/>"
+    );
+    // SHA-256 check with 56 post-padding bytes exercises the two-block finish.
+    assert.equal(
+        decodeXz(
+            Buffer.from(
+                "/Td6WFoAAArh+wyhBMAUOCEBFgAAAAAAAAAAANm4OPbgADcADF0AHh0KwvFDDBPfUAAAACm1gC/YGq91xlVKi/O68o6WkoqA3fJ9iNe5ewG4S0vXAAFIOLjIJDAYm0uaAQAAAAAKWVo=",
+                "base64"
+            )
+        ).toString(),
+        "<tv/>" + " ".repeat(51)
+    );
     for (const bad of [
         Buffer.alloc(0),
         compressed.subarray(0, compressed.length - 4),
@@ -2094,7 +2114,10 @@ const server = http.createServer((request, response) => {
             makeWorker();
             configure();
         });
-        await page.evaluate(() => waitMessage("ready"));
+        const xzReady = await page.evaluate(() => waitMessage("ready"));
+        assert.equal(xzReady.stale, true);
+        const xzFresh = await page.evaluate(() => waitMessage("ready"));
+        assert.equal(xzFresh.stale, false);
         assert.deepEqual(
             (await page.evaluate(() => getGuide("long"))).map(
                 (row) => row.name

@@ -279,10 +279,9 @@ function operatorMediaPlaylist(profile: string, data: string): void {
                     metadataSeen,
                     entry.url
                 );
-                if (entryMetadata) {
-                    metadataApi.attach(record, entryMetadata);
+                if (entryMetadata) metadataApi.attach(record, entryMetadata);
+                if (typeof metadataApi.register === "function")
                     metadataApi.register(entry.url, entryMetadata);
-                }
             }
             if (entry.generatedName)
                 record.__ottMediaLabel = {
@@ -414,9 +413,10 @@ function operatorParsePlaylist(data: string, complete: () => void): void {
                     entry.url
                 );
                 const row = catalog.channels && catalog.channels[entry.id];
-                if (!entryMetadata || !row) return;
-                metadataApi.attach(row, entryMetadata);
-                metadataApi.register(entry.url, entryMetadata);
+                if (!row) return;
+                if (entryMetadata) metadataApi.attach(row, entryMetadata);
+                if (typeof metadataApi.register === "function")
+                    metadataApi.register(entry.url, entryMetadata);
             });
         }
         operatorPublishCatalog(catalog);

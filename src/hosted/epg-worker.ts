@@ -1197,8 +1197,9 @@ function createHostedXzDecoder(input: Uint8Array): any {
                     while (blockLen < 64) block[blockLen++] = 0;
                     process(block, 0);
                     blockLen = 0;
+                } else {
+                    block[blockLen++] = 0x80;
                 }
-                block[blockLen++] = 0x80;
                 while (blockLen < 56) block[blockLen++] = 0;
                 block[56] = (bitHi >>> 24) & 255;
                 block[57] = (bitHi >>> 16) & 255;
@@ -1638,6 +1639,7 @@ function createHostedXzDecoder(input: Uint8Array): any {
                 continue;
             }
             if (lzmaOutRemaining === 0) {
+                rcNormalize();
                 finishLzmaChunk();
                 return;
             }
@@ -1645,6 +1647,7 @@ function createHostedXzDecoder(input: Uint8Array): any {
             decodeLzmaSymbol();
             if (copyRemaining > 0) continue;
             if (lzmaOutRemaining === 0) {
+                rcNormalize();
                 finishLzmaChunk();
                 return;
             }

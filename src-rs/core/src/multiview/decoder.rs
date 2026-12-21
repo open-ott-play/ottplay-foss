@@ -2061,8 +2061,29 @@ mod timed_io {
         Packet(PacketStats),
         Pending(PendingWatermark),
     }
+    pub(super) trait StatsInput: Read + Send {
+        fn drain_after_exit(
+            &mut self,
+            _done: &AtomicBool,
+            _cancel: &AtomicBool,
+            _binding: Option<&Binding>,
+        ) -> Result<(), DecoderError> {
+            Ok(())
+        }
+    }
+    impl StatsInput for File {}
+    impl StatsInput for DrainReader {
+        fn drain_after_exit(
+            &mut self,
+            done: &AtomicBool,
+            cancel: &AtomicBool,
+            binding: Option<&Binding>,
+        ) -> Result<(), DecoderError> {
+            DrainReader::drain_after_exit(self, done, cancel, binding)
+        }
+    }
     pub(super) struct StatsReader {
-        file: Box<dyn Read + Send>,
+        file: Box<dyn StatsInput>,
         bytes: Vec<u8>,
         parser: StatsParser,
         kind: StreamKind,
@@ -2071,7 +2092,7 @@ mod timed_io {
     }
     impl StatsReader {
         pub fn new(
-            file: impl Read + Send + 'static,
+            file: impl StatsInput + 'static,
             frame_bytes: usize,
             kind: StreamKind,
         ) -> Result<Self, DecoderError> {
@@ -2106,6 +2127,14 @@ mod timed_io {
         ) -> Result<StatsEvent, DecoderError> {
             self.next_inner(done, cancel, binding, Some(witness))?
                 .ok_or(DecoderError::InvalidInput)
+        }
+        pub fn drain_after_exit(
+            &mut self,
+            done: &AtomicBool,
+            cancel: &AtomicBool,
+            binding: Option<&Binding>,
+        ) -> Result<(), DecoderError> {
+            self.file.drain_after_exit(done, cancel, binding)
         }
         fn next_inner(
             &mut self,
@@ -2246,6 +2275,7 @@ mod timed_io {
                 }
             }
             if presented && done.load(Ordering::Acquire) && state.drained && eof {
+                stats.drain_after_exit(done, cancel, binding)?;
                 return Ok(());
             }
             thread::sleep(Duration::from_millis(2));
@@ -2255,6 +2285,7 @@ mod timed_io {
         bytes: VecDeque<u8>,
         eof: bool,
         error: bool,
+        polls: u64,
     }
     // Continuously drains a nonblocking producer pipe into a bounded byte
     // window. Clock pacing may pause its consumer, but never pauses the producer
@@ -2279,6 +2310,7 @@ mod timed_io {
                 bytes: VecDeque::with_capacity(capacity.min(64 * 1024)),
                 eof: false,
                 error: false,
+                polls: 0,
             }));
             let stop = Arc::new(AtomicBool::new(false));
             let shared = state.clone();
@@ -2310,13 +2342,20 @@ mod timed_io {
                             Ok(0) if eof_terminal => {
                                 if let Ok(mut guard) = shared.lock() {
                                     guard.eof = true;
+                                    guard.polls = guard.polls.wrapping_add(1);
                                 }
                                 break;
                             }
-                            Ok(0) => thread::sleep(Duration::from_millis(2)),
+                            Ok(0) => {
+                                if let Ok(mut guard) = shared.lock() {
+                                    guard.polls = guard.polls.wrapping_add(1);
+                                }
+                                thread::sleep(Duration::from_millis(2));
+                            }
                             Ok(n) if n <= want => {
                                 if let Ok(mut guard) = shared.lock() {
                                     guard.bytes.extend(&chunk[..n]);
+                                    guard.polls = guard.polls.wrapping_add(1);
                                 }
                             }
                             Ok(_) => {
@@ -2327,6 +2366,9 @@ mod timed_io {
                             }
                             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                if let Ok(mut guard) = shared.lock() {
+                                    guard.polls = guard.polls.wrapping_add(1);
+                                }
                                 thread::sleep(Duration::from_millis(2));
                             }
                             Err(_) => {
@@ -2344,6 +2386,40 @@ mod timed_io {
                 stop,
                 handle: Some(handle),
             })
+        }
+        // After the child exits, wait for one complete drain poll and reject
+        // any byte it exposed past the already verified watermark.
+        pub(super) fn drain_after_exit(
+            &mut self,
+            _done: &AtomicBool,
+            cancel: &AtomicBool,
+            binding: Option<&Binding>,
+        ) -> Result<(), DecoderError> {
+            let start = self
+                .state
+                .lock()
+                .map_err(|_| DecoderError::Io)?
+                .polls;
+            let began = Instant::now();
+            loop {
+                check_clock_live(cancel, binding)?;
+                let state = self.state.lock().map_err(|_| DecoderError::Io)?;
+                if state.error {
+                    return Err(DecoderError::Io);
+                }
+                if state.polls != start {
+                    return if state.bytes.is_empty() {
+                        Ok(())
+                    } else {
+                        Err(DecoderError::InvalidInput)
+                    };
+                }
+                drop(state);
+                if began.elapsed() >= Duration::from_secs(5) {
+                    return Err(DecoderError::Stalled);
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
         }
     }
     impl Read for DrainReader {
@@ -5947,6 +6023,41 @@ mod tests {
             panic!("pending fixture");
         };
         (pipes, reader, witness, proof)
+    }
+    #[cfg(unix)]
+    #[test]
+    fn drain_after_exit_rejects_a_trailing_stats_byte_on_a_real_pipe() {
+        use std::io::Write;
+        let done = AtomicBool::new(true);
+        let cancel = AtomicBool::new(false);
+        let clean = timed_io::MetadataPipes::new(false).unwrap();
+        let mut empty = timed_io::DrainReader::new(
+            clean.video.try_clone().unwrap(),
+            64,
+            false,
+        )
+        .unwrap();
+        assert_eq!(empty.drain_after_exit(&done, &cancel, None), Ok(()));
+
+        let pipes = timed_io::MetadataPipes::new(false).unwrap();
+        let mut stats = timed_io::StatsReader::new(
+            timed_io::DrainReader::new(pipes.video.try_clone().unwrap(), 64, false).unwrap(),
+            18432,
+            StreamKind::Video,
+        )
+        .unwrap();
+        // The drain worker may observe this byte before or after the call, but
+        // its next completed poll must expose it past the verified watermark.
+        pipes
+            .video
+            .try_clone()
+            .unwrap()
+            .write_all(b"V")
+            .unwrap();
+        assert_eq!(
+            stats.drain_after_exit(&done, &cancel, None),
+            Err(DecoderError::InvalidInput)
+        );
     }
     #[cfg(unix)]
     #[test]

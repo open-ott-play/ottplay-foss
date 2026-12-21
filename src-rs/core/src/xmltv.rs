@@ -1,7 +1,7 @@
 //! XMLTV fetch + parse + fuzzy match.
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Cursor, Read};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 const XML_LIMIT: usize = 512 * 1024 * 1024;
 /// Compressed bodies larger than this are rejected before a buffer is sized.
 const WIRE_LIMIT: usize = 128 * 1024 * 1024;
+/// Bound liblzma decoder allocations from untrusted XZ headers.
+const XZ_MEMORY_LIMIT: u64 = 128 * 1024 * 1024;
 
 #[cfg(test)]
 #[path = "xmltv_fetch_tests.rs"]
@@ -386,7 +388,13 @@ fn parse_xmltv_stream_kind_with_limit(
     });
     let source: Box<dyn Read> = match compression {
         Compression::Gzip => Box::new(GzDecoder::new(std::io::Cursor::new(content))),
-        Compression::Xz => Box::new(XzDecoder::new_multi_decoder(std::io::Cursor::new(content))),
+        Compression::Xz => Box::new(XzDecoder::new_stream(
+            Cursor::new(content),
+            xz2::stream::Stream::new_auto_decoder(
+                XZ_MEMORY_LIMIT,
+                xz2::stream::CONCATENATED,
+            )?,
+        )),
         Compression::Plain => Box::new(std::io::Cursor::new(content)),
     };
     let limited = CeilingReader {

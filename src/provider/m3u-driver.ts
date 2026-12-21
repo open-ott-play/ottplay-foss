@@ -280,10 +280,9 @@ function createM3uProviderDriver(
                     metadataSeen,
                     entry.url
                 );
-                if (entryMetadata) {
-                    metadataApi.attach(row, entryMetadata);
+                if (entryMetadata) metadataApi.attach(row, entryMetadata);
+                if (typeof metadataApi.register === "function")
                     metadataApi.register(entry.url, entryMetadata);
-                }
             }
             var sources: any[] = [];
             sourceIds(attribute(entry.raw, "tvg-source"), true, sources);

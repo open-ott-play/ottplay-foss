@@ -297,6 +297,15 @@ test("attach, register and resolve sanitize copies and reject invalid metadata",
     assert.deepEqual(clone(invalid), {});
     api.register("https://cdn.test/invalid.m3u8", invalid);
     assert.equal(api.resolve("https://cdn.test/invalid.m3u8"), null);
+    api.register("https://cdn.test/reg.m3u8", null);
+    assert.equal(api.resolve("https://cdn.test/reg.m3u8"), null);
+    api.register("https://cdn.test/reg.m3u8", {
+        headers: { "User-Agent": UA },
+    });
+    assert.equal(
+        api.resolve("https://cdn.test/reg.m3u8").headers["User-Agent"],
+        UA
+    );
     for (let i = 0; i <= 4096; i++)
         api.register("https://cdn.test/r/" + i, {
             headers: { "User-Agent": "U" + i },
@@ -470,6 +479,7 @@ function playbackFixture() {
     Shaka.prototype.getMediaElement = function () {
         return this.media;
     };
+    const warnings = [];
     const w = {
         _: (s) => s,
         $: () => ({
@@ -481,7 +491,11 @@ function playbackFixture() {
         applyChannelPreference() {},
         clearInterval,
         clearTimeout,
-        console: { error() {}, log() {}, warn() {} },
+        console: {
+            error() {},
+            log() {},
+            warn: (message) => warnings.push(message),
+        },
         document: { body: { style: {} }, getElementById: () => null },
         Hls,
         innerHeight: 720,
@@ -501,7 +515,7 @@ function playbackFixture() {
     w.Promise = Promise;
     w.video = mediaElement();
     w.videoPip = mediaElement();
-    return { players, shakas, w };
+    return { players, shakas, w, warnings };
 }
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -521,30 +535,45 @@ const PLAYBACK_METADATA = {
     },
 };
 
-test("hls.js playback applies sanitized headers through xhrSetup only", () => {
-    const { players, w } = playbackFixture();
+test("hls.js applies effective headers after xhr open and reports forbidden headers", () => {
+    const { players, w, warnings } = playbackFixture();
     w.playerMode = 1;
     w.stbPlay("https://cdn.test/hls/index.m3u8", 0, PLAYBACK_METADATA);
     assert.equal(players.length, 1);
     const config = players[0].config;
     assert.equal(typeof config.xhrSetup, "function");
+    assert.ok(
+        warnings.some((message) => message.includes("Origin, Referer")),
+        "forbidden header override limitation is reported"
+    );
     const headers = {};
-    config.xhrSetup({
+    const xhr = {
+        readyState: 0,
+        open(method, url, async) {
+            this.opened = [method, url, async];
+            this.readyState = 1;
+        },
         setRequestHeader(name, value) {
+            if (this.readyState !== 1) {
+                const error = new Error("InvalidStateError");
+                error.name = "InvalidStateError";
+                throw error;
+            }
             headers[name] = value;
         },
-    });
-    assert.deepEqual(clone(headers), {
-        "User-Agent": UA,
-        Origin: "https://opto.sic.pt/",
-        Referer: "https://opto.sic.pt/",
-    });
+    };
+    // hls.js calls xhrSetup before xhr.open(), catches the throw, opens and retries.
+    assert.throws(() => config.xhrSetup(xhr), /InvalidStateError/);
+    assert.deepEqual(clone(headers), {});
+    xhr.open("GET", "https://cdn.test/hls/index.m3u8", true);
+    config.xhrSetup(xhr);
+    assert.deepEqual(clone(headers), { "User-Agent": UA });
     assert.equal(config.drm, undefined);
 });
 
 test("Shaka mode applies ClearKey DRM and request headers from metadata or registry", async () => {
     for (const viaRegistry of [false, true]) {
-        const { shakas, w } = playbackFixture();
+        const { shakas, w, warnings } = playbackFixture();
         w.playerMode = 2;
         const url = "https://cdn.test/shaka/index.mpd";
         if (viaRegistry) {
@@ -564,11 +593,51 @@ test("Shaka mode applies ClearKey DRM and request headers from metadata or regis
         assert.equal(shaka.filters.length, 1);
         const request = { headers: {} };
         shaka.filters[0](0, request);
-        assert.deepEqual(clone(request.headers), {
-            "User-Agent": UA,
-            Origin: "https://opto.sic.pt/",
-            Referer: "https://opto.sic.pt/",
+        assert.deepEqual(clone(request.headers), { "User-Agent": UA });
+        assert.ok(
+            warnings.some((message) => message.includes("Origin, Referer")),
+            "forbidden header override limitation is reported"
+        );
+    }
+});
+
+test("selected entry absence is authoritative over URL registry", async () => {
+    const url = "https://cdn.test/shared/index.m3u8";
+    {
+        const { players, w } = playbackFixture();
+        w.playerMode = 1;
+        w.__ottM3uMetadata.register(url, PLAYBACK_METADATA);
+        w.stbPlay(url, 0, { stream_url: url });
+        assert.equal(players.length, 1);
+        assert.equal(players[0].config.xhrSetup, undefined);
+    }
+    {
+        const { shakas, w } = playbackFixture();
+        w.playerMode = 2;
+        w.__ottM3uMetadata.register(url, PLAYBACK_METADATA);
+        w.stbPlay(url, 0, { stream_url: url });
+        await tick();
+        assert.equal(shakas.length, 1);
+        assert.equal(shakas[0].config.drm, undefined);
+        assert.equal(shakas[0].filters.length, 0);
+    }
+    {
+        const { players, w } = playbackFixture();
+        w.playerMode = 1;
+        w.__ottM3uMetadata.register(url, PLAYBACK_METADATA);
+        w.stbPlay(url, 0, {
+            __ottRequestHeaders: { "User-Agent": "SelectedAgent" },
         });
+        assert.equal(players.length, 1);
+        const config = players[0].config;
+        const headers = {};
+        config.xhrSetup({
+            setRequestHeader(name, value) {
+                headers[name] = value;
+            },
+        });
+        assert.deepEqual(clone(headers), { "User-Agent": "SelectedAgent" });
+        assert.equal(config.drm, undefined);
     }
 });
 

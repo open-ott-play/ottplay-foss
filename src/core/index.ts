@@ -2398,8 +2398,8 @@ function coreSanitizePlaybackMetadata(value: any): any {
     return result;
 }
 function coreResolvePlaybackMetadata(url: string, provided?: any): any {
-    var metadata = coreSanitizePlaybackMetadata(provided);
-    if (metadata) return metadata;
+    if (provided !== undefined) return coreSanitizePlaybackMetadata(provided);
+    var metadata: any;
     try {
         var host = window as any;
         var api = host.__ottM3uMetadata;
@@ -2448,12 +2448,34 @@ function coreResolvePlaybackMetadata(url: string, provided?: any): any {
     } catch (_) {}
     return null;
 }
+/** Browser engines cannot override these forbidden request headers. */
+function corePlaybackEngineHeaders(headers: any): any {
+    if (!headers || typeof headers !== "object") return null;
+    var result: any = null;
+    var unsupported: string[] = [];
+    Object.keys(headers).forEach(function (name) {
+        if (name === "Origin" || name === "Referer") {
+            if (unsupported.indexOf(name) < 0) unsupported.push(name);
+            return;
+        }
+        if (!result) result = {};
+        result[name] = headers[name];
+    });
+    if (unsupported.length) {
+        try {
+            console.warn(
+                "[Playback] Browser playback cannot override " +
+                    unsupported.join(", ") +
+                    " request headers; use a native or proxy transport for these playlist headers."
+            );
+        } catch (_) {}
+    }
+    return result;
+}
 function coreApplyPlaybackHeadersToXhr(xhr: any, headers: any): void {
     if (!xhr || !headers || typeof xhr.setRequestHeader !== "function") return;
     Object.keys(headers).forEach(function (name) {
-        try {
-            xhr.setRequestHeader(name, headers[name]);
-        } catch (_) {}
+        xhr.setRequestHeader(name, headers[name]);
     });
 }
 function coreApplyPlaybackHeadersToShaka(player: any, headers: any): void {
@@ -2650,10 +2672,12 @@ function startCorePlayback(
             startLevel: -1,
         };
         if (playbackMeta && playbackMeta.headers) {
-            var hlsHeaders = playbackMeta.headers;
-            hlsConfig.xhrSetup = function (xhr: any): void {
-                coreApplyPlaybackHeadersToXhr(xhr, hlsHeaders);
-            };
+            var hlsHeaders = corePlaybackEngineHeaders(playbackMeta.headers);
+            if (hlsHeaders) {
+                hlsConfig.xhrSetup = function (xhr: any): void {
+                    coreApplyPlaybackHeadersToXhr(xhr, hlsHeaders);
+                };
+            }
         }
         if (limits.maxHeight || limits.maxBitrate)
             hlsConfig.autoStartLoad = false;
@@ -2959,11 +2983,11 @@ function startCorePlayback(
             if (shakaDrm) shakaConfig.drm = shakaDrm;
             playbackShaka.configure(shakaConfig);
         }
-        if (playbackMeta && playbackMeta.headers)
-            coreApplyPlaybackHeadersToShaka(
-                playbackShaka,
-                playbackMeta.headers
-            );
+        if (playbackMeta && playbackMeta.headers) {
+            var shakaHeaders = corePlaybackEngineHeaders(playbackMeta.headers);
+            if (shakaHeaders)
+                coreApplyPlaybackHeadersToShaka(playbackShaka, shakaHeaders);
+        }
         var restoringTracks = false;
         var restoreTracks = function (): void {
             if (
@@ -3269,7 +3293,8 @@ export function stbPlay(url: string, position?: number, metadata?: any): void {
     if (playback) playback.importLegacy();
     var openRequest: any = { position: position, url: url };
     var resolved = coreResolvePlaybackMetadata(url, metadata);
-    if (resolved) openRequest.metadata = resolved;
+    // Preserve an explicit absence through native/backend restart paths.
+    openRequest.metadata = resolved;
     getCoreMediaBackend().open(openRequest);
 }
 export function stbStop(): void {
