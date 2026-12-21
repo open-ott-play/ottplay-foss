@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.1.80] - Unreleased
+
+### Changed
+
+- chore(deps): update github actions and reusable workflows (#1346)
+
+### Upgrade
+
+TODO(release-owner)
+
+### Security
+
+TODO(release-owner)
+
 ## [1.1.79] - 2026-12-20
 
 ### Changes
