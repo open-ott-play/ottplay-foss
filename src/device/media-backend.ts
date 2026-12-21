@@ -10,6 +10,7 @@ type MediaSourceTransport = "file" | "stream";
 interface MediaBackendRequest {
     context?: MediaBackendContext;
     lane?: string;
+    metadata?: any;
     paused?: boolean;
     position?: number;
     sourceUrl?: string;
@@ -512,21 +513,21 @@ function createMediaBackend(ports: MediaBackendPorts) {
                 }
                 var opened: MediaEngineLease;
                 try {
-                    opened = ports.open(
-                        {
-                            context: request.context,
-                            lane: request.lane,
-                            paused: request.paused,
-                            position: request.position,
-                            sourceUrl: request.url,
-                            transient: !!previewEvent,
-                            transport: transport,
-                            url: url,
-                        },
-                        function (type: string) {
-                            if (valid()) observe(type);
-                        }
-                    );
+                    var openRequest: any = {
+                        context: request.context,
+                        lane: request.lane,
+                        paused: request.paused,
+                        position: request.position,
+                        sourceUrl: request.url,
+                        transient: !!previewEvent,
+                        transport: transport,
+                        url: url,
+                    };
+                    if (request.metadata !== undefined)
+                        openRequest.metadata = request.metadata;
+                    opened = ports.open(openRequest, function (type: string) {
+                        if (valid()) observe(type);
+                    });
                 } catch (error) {
                     if (current()) command("stop");
                     handle.dispose();

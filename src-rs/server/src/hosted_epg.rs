@@ -813,6 +813,10 @@ fn decode_snapshot(bytes: &[u8], fresh: u64) -> anyhow::Result<Snapshot> {
         flate2::read::GzDecoder::new(&bytes[..])
             .take((XML_LIMIT + 1) as u64)
             .read_to_end(&mut raw)?;
+    } else if bytes.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0]) {
+        xz2::read::XzDecoder::new_multi_decoder(&bytes[..])
+            .take((XML_LIMIT + 1) as u64)
+            .read_to_end(&mut raw)?;
     } else {
         raw.extend_from_slice(bytes);
     }
@@ -1898,6 +1902,35 @@ mod tests {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[test]
+    fn decode_snapshot_accepts_gzip_xz_and_plain_xml() {
+        use std::io::Write;
+        let gzip = {
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(XML.as_bytes()).unwrap();
+            encoder.finish().unwrap()
+        };
+        let xz = {
+            let mut encoder = xz2::write::XzEncoder::new(Vec::new(), 6);
+            encoder.write_all(XML.as_bytes()).unwrap();
+            encoder.finish().unwrap()
+        };
+        for bytes in [XML.as_bytes().to_vec(), gzip, xz] {
+            let decoded = decode_snapshot(&bytes, NOW).unwrap();
+            assert_eq!(decoded.channels.len(), 4);
+            assert_eq!(decoded.programs["ren"].len(), 1);
+        }
+        // Truncated containers fail instead of producing a partial snapshot.
+        let mut truncated = {
+            let mut encoder = xz2::write::XzEncoder::new(Vec::new(), 6);
+            encoder.write_all(XML.as_bytes()).unwrap();
+            encoder.finish().unwrap()
+        };
+        truncated.truncate(truncated.len() - 4);
+        assert!(decode_snapshot(&truncated, NOW).is_err());
     }
 
     #[test]

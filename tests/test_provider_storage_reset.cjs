@@ -150,6 +150,7 @@ require("./helpers/private-runtime.cjs")(
 );
 for (const module of [
     "catalog-xml",
+    "m3u-metadata",
     "media-catalog",
     "playlist-drivers",
     "edem-driver",

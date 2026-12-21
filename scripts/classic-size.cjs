@@ -771,6 +771,14 @@ const LIVE_PLAYLIST_RESET_ALLOWANCE = Object.freeze({
 const NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE = Object.freeze({
     entry: Object.freeze({ bytes: 288, gzipBytes: 96 }),
 });
+// M3U ClearKey DRM metadata and per-entry HTTP headers keep bounded parsing
+// and playback wiring in the shared entry. Measured growth from the prior
+// caps is 11204 raw / 1383 gzip entry bytes on Node 26.8.2 level 9; allocate
+// the measured cost with bounded headroom and count it once in every cap.
+const M3U_DRM_METADATA_ALLOWANCE = Object.freeze({
+    bytes: 12288,
+    gzipBytes: 2048,
+});
 // Native-only Torrent provider: measured HEAD/source-archive comparison on Node26.
 // Catalog/editor is a lazy provider asset; shared entry adds only capability and
 // registry plumbing. Retired companion UI savings are deducted once, and the
@@ -1052,6 +1060,7 @@ const BUDGET = Object.freeze({
     bytes:
         ENTRY_IDENTITY_HEADROOM.bytes +
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.bytes +
+        M3U_DRM_METADATA_ALLOWANCE.bytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.bytes +
         SEEK_PREVIEW_ENTRY_ALLOWANCE.bytes +
         TIMEZONE_LOCAL_STARTUP_ALLOWANCE.entry.bytes +
@@ -1105,6 +1114,7 @@ const BUDGET = Object.freeze({
         EMBED_INSTANCE_ENTRY_ALLOWANCE.bytes,
     gzipBytes:
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.gzipBytes +
+        M3U_DRM_METADATA_ALLOWANCE.gzipBytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.gzipBytes +
         SEEK_PREVIEW_ENTRY_ALLOWANCE.gzipBytes +
         TIMEZONE_LOCAL_STARTUP_ALLOWANCE.entry.gzipBytes +
@@ -1339,6 +1349,7 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
     // allocations exactly once, plus independent folder scans (+2560/+768).
     bytes:
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.bytes +
+        M3U_DRM_METADATA_ALLOWANCE.bytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.bytes +
         SEEK_PREVIEW_ENTRY_ALLOWANCE.bytes +
         TIMEZONE_LOCAL_STARTUP_ALLOWANCE.entry.bytes +
@@ -1406,6 +1417,7 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
         PLAYER_PRESENCE_ENTRY_ALLOWANCE.bytes +
         EMBED_INSTANCE_ENTRY_ALLOWANCE.bytes,
     gzipBytes:
+        M3U_DRM_METADATA_ALLOWANCE.gzipBytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.gzipBytes +
         SEEK_PREVIEW_ENTRY_ALLOWANCE.gzipBytes +
         TIMEZONE_LOCAL_STARTUP_ALLOWANCE.entry.gzipBytes +
@@ -1664,6 +1676,7 @@ const OPTIONAL_BUDGETS = Object.freeze({
 const BASE_TOTAL_BUDGET = Object.freeze({
     bytes:
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.bytes +
+        M3U_DRM_METADATA_ALLOWANCE.bytes +
         MODERN_VPORTAL_ARTWORK_OPTIONAL_ALLOWANCE.bytes +
         MODERN_LG_PLAYBACK_OPTIONAL_ALLOWANCE.bytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.bytes +
@@ -1782,6 +1795,7 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE.entry.bytes,
     gzipBytes:
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.gzipBytes +
+        M3U_DRM_METADATA_ALLOWANCE.gzipBytes +
         MODERN_VPORTAL_ARTWORK_OPTIONAL_ALLOWANCE.gzipBytes +
         MODERN_LG_PLAYBACK_OPTIONAL_ALLOWANCE.gzipBytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.gzipBytes +
