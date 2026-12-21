@@ -352,68 +352,117 @@
         if (clean.clearKey) target.__ottDrm = { clearKey: clean.clearKey };
     }
 
-    function scan(text: any): any {
-        var index: any = Object.create(null);
-        if (typeof text !== "string" || text.length > MAX_TEXT) return index;
-        var lines = text.split(/\r\n|\n|\r/);
-        if (lines.length > MAX_LINES) return index;
-        var headers: any = null;
-        var clearKey: any = null;
+    function directive(trimmed: string, state: any): void {
+        if (/^#EXTVLCOPT:/i.test(trimmed)) {
+            var option = trimmed.slice("#EXTVLCOPT:".length);
+            var equals = option.indexOf("=");
+            if (equals <= 0) return;
+            var name = headerName(option.slice(0, equals));
+            if (!name) return;
+            var header = headerValue(name, option.slice(equals + 1));
+            if (!header) return;
+            if (!state.headers) state.headers = {};
+            state.headers[name] = header;
+        } else if (/^#KODIPROP:/i.test(trimmed)) {
+            var property = trimmed.slice("#KODIPROP:".length);
+            var at = property.indexOf("=");
+            if (at <= 0) return;
+            var key = property.slice(0, at).trim().toLowerCase();
+            if (key === "inputstream.adaptive.drm")
+                state.clearKey = mergeClearKey(
+                    state.clearKey,
+                    parseModern(property.slice(at + 1))
+                );
+            else if (key === "inputstream.adaptive.drm_legacy")
+                state.clearKey = mergeClearKey(
+                    state.clearKey,
+                    parseLegacy(property.slice(at + 1))
+                );
+        }
+    }
+
+    function readMetadata(state: any): any {
+        var metadata: any = null;
+        if (state.headers || state.clearKey) {
+            metadata = {};
+            if (state.headers) {
+                metadata.headers = {};
+                Object.keys(state.headers).forEach(function (name) {
+                    metadata.headers[name] = state.headers[name];
+                });
+            }
+            if (state.clearKey) metadata.clearKey = state.clearKey;
+        }
+        state.headers = null;
+        state.clearKey = null;
+        return metadata;
+    }
+
+    function pushEntry(index: any, url: string, state: any): void {
+        var entries = index[url];
+        if (!entries) {
+            entries = [];
+            index[url] = entries;
+        }
+        entries.push(readMetadata(state));
+    }
+
+    function scanLines(lines: string[], index: any): any {
+        var state: any = { clearKey: null, headers: null };
         for (var i = 0; i < lines.length; i++) {
             var line = lines[i];
             if (line.length > MAX_LINE) return Object.create(null);
             var trimmed = line.trim();
             if (!trimmed) continue;
             if (trimmed.charAt(0) === "#") {
-                if (/^#EXTVLCOPT:/i.test(trimmed)) {
-                    var option = trimmed.slice("#EXTVLCOPT:".length);
-                    var equals = option.indexOf("=");
-                    if (equals <= 0) continue;
-                    var name = headerName(option.slice(0, equals));
-                    if (!name) continue;
-                    var header = headerValue(name, option.slice(equals + 1));
-                    if (!header) continue;
-                    if (!headers) headers = {};
-                    headers[name] = header;
-                } else if (/^#KODIPROP:/i.test(trimmed)) {
-                    var property = trimmed.slice("#KODIPROP:".length);
-                    var at = property.indexOf("=");
-                    if (at <= 0) continue;
-                    var key = property.slice(0, at).trim().toLowerCase();
-                    if (key === "inputstream.adaptive.drm")
-                        clearKey = mergeClearKey(
-                            clearKey,
-                            parseModern(property.slice(at + 1))
-                        );
-                    else if (key === "inputstream.adaptive.drm_legacy")
-                        clearKey = mergeClearKey(
-                            clearKey,
-                            parseLegacy(property.slice(at + 1))
-                        );
-                }
+                directive(trimmed, state);
                 continue;
             }
-            var entries = index[trimmed];
-            if (!entries) {
-                entries = [];
-                index[trimmed] = entries;
-            }
-            var metadata: any = null;
-            if (headers || clearKey) {
-                metadata = {};
-                if (headers) {
-                    metadata.headers = {};
-                    Object.keys(headers).forEach(function (name) {
-                        metadata.headers[name] = headers[name];
-                    });
-                }
-                if (clearKey) metadata.clearKey = clearKey;
-            }
-            entries.push(metadata);
-            headers = null;
-            clearKey = null;
+            pushEntry(index, trimmed, state);
         }
         return index;
+    }
+
+    // Core playlists split on exact `#EXTINF:` and use the first non-comment
+    // line after each marker as that entry's URL. Dropped orphan, empty and
+    // malformed chunks must not consume metadata slots.
+    function scanEntries(text: string, index: any): any {
+        var chunks = text.split("#EXTINF:");
+        if (chunks.length < 2) return index;
+        var state: any = { clearKey: null, headers: null };
+        var first = chunks[0].split("\n");
+        for (var i = 0; i < first.length; i++) {
+            var trimmed = first[i].trim();
+            if (trimmed.charAt(0) === "#") directive(trimmed, state);
+        }
+        for (var c = 1; c < chunks.length; c++) {
+            var lines = chunks[c].split("\n");
+            var selected = false;
+            for (var j = 1; j < lines.length; j++) {
+                var value = lines[j].trim();
+                if (!value) continue;
+                if (value.charAt(0) === "#") {
+                    directive(value, state);
+                    continue;
+                }
+                if (selected) continue;
+                selected = true;
+                pushEntry(index, value, state);
+            }
+        }
+        return index;
+    }
+
+    function scan(text: any, format?: string): any {
+        var index: any = Object.create(null);
+        if (typeof text !== "string" || text.length > MAX_TEXT) return index;
+        var lines = text.split(/\r\n|\n|\r/);
+        if (lines.length > MAX_LINES) return index;
+        for (var i = 0; i < lines.length; i++)
+            if (lines[i].length > MAX_LINE) return Object.create(null);
+        if (format === "media" || format === "generic" || format === "m3u")
+            return scanEntries(text, index);
+        return scanLines(lines, index);
     }
 
     function take(index: any, seen: any, url: string): any {

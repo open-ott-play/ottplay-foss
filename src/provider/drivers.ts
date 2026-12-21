@@ -1516,8 +1516,10 @@ function createOperatorDriver(
                                         next &&
                                         next.channels
                                     ) {
-                                        var metadataIndex =
-                                            metadataApi.scan(data);
+                                        var metadataIndex = metadataApi.scan(
+                                            data,
+                                            "generic"
+                                        );
                                         var metadataSeen = Object.create(null);
                                         Object.keys(next.channels).forEach(
                                             function (id: string) {

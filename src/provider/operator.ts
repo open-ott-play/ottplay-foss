@@ -243,7 +243,7 @@ function operatorMediaPlaylist(profile: string, data: string): void {
         const metadataApi = runtime.__ottM3uMetadata;
         const metadataIndex =
             metadataApi && typeof metadataApi.scan === "function"
-                ? metadataApi.scan(data)
+                ? metadataApi.scan(data, "media")
                 : null;
         const metadataSeen = Object.create(null);
         runtime.OttPlayCore.parsePlaylistMedia(data).forEach(function (
@@ -404,7 +404,7 @@ function operatorParsePlaylist(data: string, complete: () => void): void {
             catalog &&
             Array.isArray(catalog.entries)
         ) {
-            const metadataIndex = metadataApi.scan(data);
+            const metadataIndex = metadataApi.scan(data, "generic");
             const metadataSeen = Object.create(null);
             catalog.entries.forEach(function (entry: any): void {
                 const entryMetadata = metadataApi.take(

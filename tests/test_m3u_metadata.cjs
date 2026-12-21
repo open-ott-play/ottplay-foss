@@ -92,6 +92,66 @@ test("modern JSON and legacy ClearKey entries preserve headers and per-URL order
     );
 });
 
+test("entry-aligned scan ignores dropped orphan and extra URL lines", () => {
+    const api = metadataRuntime();
+    const shared = "https://cdn.test/shared.m3u8";
+    const text = [
+        "#EXTM3U",
+        shared,
+        "#EXTVLCOPT:http-user-agent=Agent",
+        "#EXTINF:-1,One",
+        shared,
+        "#KODIPROP:inputstream.adaptive.drm_legacy=" + LEGACY,
+        "#EXTINF:-1,Two",
+        shared,
+    ].join("\n");
+    for (const format of ["media", "generic", "m3u"]) {
+        const index = api.scan(text, format);
+        const seen = Object.create(null);
+        assert.deepEqual(
+            clone(api.take(index, seen, shared)),
+            { headers: { "User-Agent": "Agent" } },
+            format
+        );
+        assert.deepEqual(
+            clone(api.take(index, seen, shared)),
+            {
+                clearKey: {
+                    keys: {
+                        "00112233445566778899aabbccddeeff":
+                            "ffeeddccbbaa99887766554433221100",
+                    },
+                },
+            },
+            format
+        );
+    }
+    const messy = [
+        "#EXTINF:-1,One",
+        "https://cdn.test/one.m3u8",
+        "#EXTVLCOPT:http-user-agent=Trailing",
+        "https://cdn.test/extra.m3u8",
+        "#EXTINF -1,Malformed",
+        "#EXTVLCOPT:http-user-agent=Next",
+        "#EXTINF:-1,Two",
+        "https://cdn.test/two.m3u8",
+    ].join("\r\n");
+    for (const format of ["media", "generic", "m3u"]) {
+        const index = api.scan(messy, format);
+        const seen = Object.create(null);
+        assert.equal(api.take(index, seen, "https://cdn.test/one.m3u8"), null);
+        assert.equal(
+            api.take(index, seen, "https://cdn.test/extra.m3u8"),
+            null
+        );
+        assert.deepEqual(
+            clone(api.take(index, seen, "https://cdn.test/two.m3u8")),
+            { headers: { "User-Agent": "Next" } },
+            format
+        );
+    }
+});
+
 test("license URLs, multiple keys and metadata without directives are bounded", () => {
     const api = metadataRuntime();
     const text = [
@@ -355,6 +415,31 @@ test("M3U provider attaches headers and ClearKey to channel rows only when prese
     assert.equal(
         f.host.__ottM3uMetadata.resolve("https://cdn.test/one/index.m3u8")
             .headers["User-Agent"],
+        UA
+    );
+    f.dom.window.close();
+});
+
+test("M3U provider aligns metadata after a dropped orphan URL", () => {
+    const fixture = require("./helpers/m3u-driver-fixture.cjs");
+    const shared = "https://cdn.test/shared/index.m3u8";
+    const body = [
+        "#EXTM3U",
+        shared,
+        '#EXTVLCOPT:http-user-agent="' + UA + '"',
+        '#EXTINF:-1 tvg-id="one" group-title="News",One',
+        shared,
+    ].join("\n");
+    const f = fixture();
+    f.start();
+    f.host.getChannelsArray(() => {});
+    f.requests[0].resolve(body);
+    const one = Object.values(f.host.channels).find(
+        (row) => row.channel_name === "One"
+    );
+    assert.deepEqual(clone(one.__ottRequestHeaders), { "User-Agent": UA });
+    assert.equal(
+        f.host.__ottM3uMetadata.resolve(shared).headers["User-Agent"],
         UA
     );
     f.dom.window.close();

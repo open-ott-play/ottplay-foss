@@ -648,7 +648,7 @@ function createM3uProviderDriver(
                     var metadataApi = (window as any).__ottM3uMetadata;
                     var metadataIndex =
                         metadataApi && typeof metadataApi.scan === "function"
-                            ? metadataApi.scan(text)
+                            ? metadataApi.scan(text, "m3u")
                             : null;
                     plan = matchingPlan(
                         parsed,

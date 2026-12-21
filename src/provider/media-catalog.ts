@@ -50,7 +50,7 @@ function createOwnedMediaCatalog(
         var metadataApi = (window as any).__ottM3uMetadata;
         var metadataIndex =
             metadataApi && typeof metadataApi.scan === "function"
-                ? metadataApi.scan(text)
+                ? metadataApi.scan(text, "media")
                 : null;
         var metadataSeen = Object.create(null);
         return {
