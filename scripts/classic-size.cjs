@@ -775,12 +775,13 @@ const NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE = Object.freeze({
 // and playback wiring in the shared entry. Entry-aligned chunk scanning for
 // media/generic/m3u playlists adds 1412 raw bytes on top of the earlier 11204,
 // measuring 12616 raw / 1383 gzip entry bytes on Node 26.8.2 level 9; CI Node 22
-// measures ~1.4 KB more gzip from the different zlib stream. Allocate the
-// measured cost plus bounded cross-runner raw/gzip headroom and count it once
-// in every cap.
+// measures ~1.4 KB more gzip from the different zlib stream and exceeded the
+// earlier gzip allowance by 53 bytes on the legacy total. Allocate the measured
+// raw and compressed costs plus bounded cross-runner headroom, counted once in
+// every cap.
 const M3U_DRM_METADATA_ALLOWANCE = Object.freeze({
     bytes: 12928,
-    gzipBytes: 3072,
+    gzipBytes: 3584,
 });
 // Native-only Torrent provider: measured HEAD/source-archive comparison on Node26.
 // Catalog/editor is a lazy provider asset; shared entry adds only capability and
