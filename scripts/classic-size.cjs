@@ -628,6 +628,15 @@ const TIZEN_TV_VOLUME_ALLOWANCE = Object.freeze({
 const TIZEN_LONG_PRESS_ALLOWANCE = Object.freeze({
     entry: Object.freeze({ bytes: 128, gzipBytes: 64 }),
 });
+// tv.team archive: short rewinds use the growing timeshift_rel playlist,
+// finished programmes the index-<start>-<duration> range; a finite archive
+// stream that ends continues from the same instant. Together with the live
+// pause ordering in the same archive open path, local Node 24 measures
+// +776 raw / +345 gzip against the previous main. Candidate and nightly
+// version suffixes add up to about 100 raw, so this keeps bounded headroom.
+const TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE = Object.freeze({
+    entry: Object.freeze({ bytes: 900, gzipBytes: 400 }),
+});
 // Media companion dispatch/settings remain small at startup; session resolution,
 // file selection live in a separately bounded family; its retired UI is deducted below.
 // Paired Node22 measurements and explicit source/release reserves are recorded
@@ -770,6 +779,18 @@ const LIVE_PLAYLIST_RESET_ALLOWANCE = Object.freeze({
 // raw/gzip on the current main (Node/zlib level 9).
 const NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE = Object.freeze({
     entry: Object.freeze({ bytes: 288, gzipBytes: 96 }),
+});
+// M3U ClearKey DRM metadata and per-entry HTTP headers keep bounded parsing
+// and playback wiring in the shared entry. Entry-aligned chunk scanning for
+// media/generic/m3u playlists adds 1412 raw bytes on top of the earlier 11204,
+// measuring 12616 raw / 1383 gzip entry bytes on Node 26.8.2 level 9; CI Node 22
+// measures ~1.4 KB more gzip from the different zlib stream and exceeded the
+// earlier gzip allowance by 53 bytes on the legacy total. Allocate the measured
+// raw and compressed costs plus bounded cross-runner headroom, counted once in
+// every cap.
+const M3U_DRM_METADATA_ALLOWANCE = Object.freeze({
+    bytes: 12928,
+    gzipBytes: 3584,
 });
 // Native-only Torrent provider: measured HEAD/source-archive comparison on Node26.
 // Catalog/editor is a lazy provider asset; shared entry adds only capability and
@@ -1052,6 +1073,7 @@ const BUDGET = Object.freeze({
     bytes:
         ENTRY_IDENTITY_HEADROOM.bytes +
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.bytes +
+        M3U_DRM_METADATA_ALLOWANCE.bytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.bytes +
         SEEK_PREVIEW_ENTRY_ALLOWANCE.bytes +
         TIMEZONE_LOCAL_STARTUP_ALLOWANCE.entry.bytes +
@@ -1078,6 +1100,7 @@ const BUDGET = Object.freeze({
         MODERN_INTERFACE_ENTRY_ALLOWANCE.bytes +
         TIZEN_TV_VOLUME_ALLOWANCE.entry.bytes +
         TIZEN_LONG_PRESS_ALLOWANCE.entry.bytes +
+        TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE.entry.bytes +
         TIZEN_PACKAGE_BOOT_ALLOWANCE.bytes +
         CATEGORY_NAVIGATION_ENTRY_ALLOWANCE.bytes +
         STB_PLAYER_ENTRY_ALLOWANCE.bytes +
@@ -1105,6 +1128,7 @@ const BUDGET = Object.freeze({
         EMBED_INSTANCE_ENTRY_ALLOWANCE.bytes,
     gzipBytes:
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.gzipBytes +
+        M3U_DRM_METADATA_ALLOWANCE.gzipBytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.gzipBytes +
         SEEK_PREVIEW_ENTRY_ALLOWANCE.gzipBytes +
         TIMEZONE_LOCAL_STARTUP_ALLOWANCE.entry.gzipBytes +
@@ -1133,6 +1157,7 @@ const BUDGET = Object.freeze({
         MODERN_INTERFACE_ENTRY_ALLOWANCE.gzipBytes +
         TIZEN_TV_VOLUME_ALLOWANCE.entry.gzipBytes +
         TIZEN_LONG_PRESS_ALLOWANCE.entry.gzipBytes +
+        TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE.entry.gzipBytes +
         TIZEN_PACKAGE_BOOT_ALLOWANCE.gzipBytes +
         CATEGORY_NAVIGATION_ENTRY_ALLOWANCE.gzipBytes +
         STB_PLAYER_ENTRY_ALLOWANCE.gzipBytes +
@@ -1339,6 +1364,7 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
     // allocations exactly once, plus independent folder scans (+2560/+768).
     bytes:
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.bytes +
+        M3U_DRM_METADATA_ALLOWANCE.bytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.bytes +
         SEEK_PREVIEW_ENTRY_ALLOWANCE.bytes +
         TIMEZONE_LOCAL_STARTUP_ALLOWANCE.entry.bytes +
@@ -1376,6 +1402,7 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
         MODERN_INTERFACE_ENTRY_ALLOWANCE.bytes +
         TIZEN_TV_VOLUME_ALLOWANCE.entry.bytes +
         TIZEN_LONG_PRESS_ALLOWANCE.entry.bytes +
+        TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE.entry.bytes +
         TIZEN_PACKAGE_BOOT_ALLOWANCE.bytes +
         CATEGORY_NAVIGATION_ENTRY_ALLOWANCE.bytes +
         STB_PLAYER_ENTRY_ALLOWANCE.bytes +
@@ -1406,6 +1433,7 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
         PLAYER_PRESENCE_ENTRY_ALLOWANCE.bytes +
         EMBED_INSTANCE_ENTRY_ALLOWANCE.bytes,
     gzipBytes:
+        M3U_DRM_METADATA_ALLOWANCE.gzipBytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.gzipBytes +
         SEEK_PREVIEW_ENTRY_ALLOWANCE.gzipBytes +
         TIMEZONE_LOCAL_STARTUP_ALLOWANCE.entry.gzipBytes +
@@ -1445,6 +1473,7 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
         MODERN_INTERFACE_ENTRY_ALLOWANCE.gzipBytes +
         TIZEN_TV_VOLUME_ALLOWANCE.entry.gzipBytes +
         TIZEN_LONG_PRESS_ALLOWANCE.entry.gzipBytes +
+        TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE.entry.gzipBytes +
         TIZEN_PACKAGE_BOOT_ALLOWANCE.gzipBytes +
         CATEGORY_NAVIGATION_ENTRY_ALLOWANCE.gzipBytes +
         STB_PLAYER_ENTRY_ALLOWANCE.gzipBytes +
@@ -1664,6 +1693,7 @@ const OPTIONAL_BUDGETS = Object.freeze({
 const BASE_TOTAL_BUDGET = Object.freeze({
     bytes:
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.bytes +
+        M3U_DRM_METADATA_ALLOWANCE.bytes +
         MODERN_VPORTAL_ARTWORK_OPTIONAL_ALLOWANCE.bytes +
         MODERN_LG_PLAYBACK_OPTIONAL_ALLOWANCE.bytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.bytes +
@@ -1742,6 +1772,7 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         MODERN_INTERFACE_ENTRY_ALLOWANCE.bytes +
         TIZEN_TV_VOLUME_ALLOWANCE.entry.bytes +
         TIZEN_LONG_PRESS_ALLOWANCE.entry.bytes +
+        TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE.entry.bytes +
         TIZEN_PACKAGE_BOOT_ALLOWANCE.bytes +
         CATEGORY_NAVIGATION_ENTRY_ALLOWANCE.bytes +
         STB_PLAYER_ENTRY_ALLOWANCE.bytes +
@@ -1782,6 +1813,7 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE.entry.bytes,
     gzipBytes:
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.gzipBytes +
+        M3U_DRM_METADATA_ALLOWANCE.gzipBytes +
         MODERN_VPORTAL_ARTWORK_OPTIONAL_ALLOWANCE.gzipBytes +
         MODERN_LG_PLAYBACK_OPTIONAL_ALLOWANCE.gzipBytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.gzipBytes +
@@ -1862,6 +1894,7 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         MODERN_INTERFACE_ENTRY_ALLOWANCE.gzipBytes +
         TIZEN_TV_VOLUME_ALLOWANCE.entry.gzipBytes +
         TIZEN_LONG_PRESS_ALLOWANCE.entry.gzipBytes +
+        TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE.entry.gzipBytes +
         TIZEN_PACKAGE_BOOT_ALLOWANCE.gzipBytes +
         CATEGORY_NAVIGATION_ENTRY_ALLOWANCE.gzipBytes +
         STB_PLAYER_ENTRY_ALLOWANCE.gzipBytes +
