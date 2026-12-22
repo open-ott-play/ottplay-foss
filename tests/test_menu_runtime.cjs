@@ -161,7 +161,13 @@ console.log(
         source.showProviderSelection,
         source.optionsList,
     ];
-    source.popupArray = ["Media", "", "Playlist", "Change provider", "Settings"];
+    source.popupArray = [
+        "Media",
+        "",
+        "Playlist",
+        "Change provider",
+        "Settings",
+    ];
     source.popupDetail = source.popupArray.slice();
     let locked = true;
     source.__ottParental = {
@@ -177,7 +183,9 @@ console.log(
         },
     };
     const menu = host.__ottMenuRegistry.open(source);
-    const editor = menu.rows.find((row) => row.action === source.providerEditor);
+    const editor = menu.rows.find(
+        (row) => row.action === source.providerEditor
+    );
     menu.invoke(editor.id);
     assert.deepEqual(calls, ["pin"], "provider editors wait for the code");
     source.unlock();
