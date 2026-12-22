@@ -158,6 +158,8 @@ const latestOptionalBundles = CLASSIC_OPTIONAL_BUNDLES;
             "LIVE_PLAYLIST_RESET_ALLOWANCE",
             "TIZEN_LONG_PRESS_ALLOWANCE",
             "NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE",
+            "M3U_DRM_METADATA_ALLOWANCE",
+            "TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE",
         ],
         true
     );
@@ -241,6 +243,7 @@ function projectCapsWithoutAllowances(names, preserveDropPreferences = false) {
                             "LIVE_START_SINGLE_ALLOWANCE",
                             "LIVE_PLAYLIST_RESET_ALLOWANCE",
                             "NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE",
+                            "TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE",
                         ].includes(name)
                       ? "Object.freeze({entry:Object.freeze({bytes:0,gzipBytes:0})})"
                       : name === "TIZEN_TV_VOLUME_ALLOWANCE"
@@ -296,6 +299,9 @@ function capsWithoutAllowances(names) {
         "TIZEN_LONG_PRESS_ALLOWANCE",
         // Every receipt above predates the native editor media-save allowance.
         "NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE",
+        // Every receipt above predates the M3U DRM metadata allowance.
+        "M3U_DRM_METADATA_ALLOWANCE",
+        "TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE",
         ...names,
     ]);
 }
@@ -427,6 +433,8 @@ function capsWithoutAllowances(names) {
         "LIVE_START_SINGLE_ALLOWANCE",
         "LIVE_PLAYLIST_RESET_ALLOWANCE",
         "NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE",
+        "M3U_DRM_METADATA_ALLOWANCE",
+        "TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE",
     ];
     const actual = projectCapsWithoutAllowances(names);
     const before = capsWithoutAllowances(names);
@@ -606,6 +614,8 @@ function capsWithoutAllowances(names) {
             "LIVE_START_SINGLE_ALLOWANCE",
             "LIVE_PLAYLIST_RESET_ALLOWANCE",
             "NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE",
+            "M3U_DRM_METADATA_ALLOWANCE",
+            "TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE",
         ],
         true
     );
@@ -618,6 +628,8 @@ function capsWithoutAllowances(names) {
             "LIVE_START_SINGLE_ALLOWANCE",
             "LIVE_PLAYLIST_RESET_ALLOWANCE",
             "NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE",
+            "M3U_DRM_METADATA_ALLOWANCE",
+            "TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE",
         ],
         true
     );

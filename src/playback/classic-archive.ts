@@ -164,6 +164,15 @@ function classicArchiveRuntime(): any {
                 );
             info(1);
             if (!openCurrent()) return null;
+            // A growing playlist (tv.team timeshift_rel) runs from the
+            // requested moment up to live; without an explicit start the
+            // decoder joins at its live edge and a short rewind looks like
+            // live. Request the first instant of the playlist instead.
+            if (
+                !(offset > 0) &&
+                /\/timeshift_rel-\d+\.m3u8(?:[?#]|$)/.test(url)
+            )
+                offset = 0.01;
             if (model.paused !== undefined) {
                 // A remote archive seek replaces the source URL. Pass pause
                 // intent into the new lease before asynchronous preparation.
@@ -184,12 +193,20 @@ function classicArchiveRuntime(): any {
             context: ArchiveContext,
             model: ArchiveView
         ): ArchiveContext | null {
-            if (!enter(context, model)) return null;
+            // The live decoder handle is bound to the live playback generation.
+            // enter() opens an archive generation, after which the handle is
+            // stale and its pause() is ignored. Pause first, then re-target.
+            if (w.stbPause) w.stbPause();
+            // Never present a pause the decoder did not accept.
+            if (w.stbIsPlaying && w.stbIsPlaying()) return null;
+            if (!enter(context, model)) {
+                if (w.stbResume) w.stbResume();
+                return null;
+            }
             playback.command({ type: "pause" });
             info(2);
             if (typeof w.showShift === "function")
                 w.showShift(w._ ? w._("Pause") : "Pause");
-            if (typeof w.stbPause === "function") w.stbPause();
             return classicArchiveCapture();
         },
         publish: function (model: ArchiveView): any {

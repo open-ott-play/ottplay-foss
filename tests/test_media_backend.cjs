@@ -740,6 +740,7 @@ function coreBridge(f, kind = "vod") {
             },
         },
         _standby: false,
+        _coreArchiveEnded: 0,
         clearInterval: f.ports.clearInterval,
         coreLiveRecovery: null,
         coreMediaBackend: null,
@@ -780,6 +781,46 @@ test("actual core bridge commits stop before VOD completion and manual Stop canc
     );
     f.leases[0].event("ended");
     assert.equal(calls.filter((call) => call.startsWith("ended:")).length, 1);
+});
+function archiveContinuation(f, behind) {
+    const { state } = coreBridge(f, "archive");
+    const start = Math.floor(Date.now() / 1000) - behind - 90;
+    state.open(
+        {
+            archiveStart: start,
+            channelId: "episode",
+            kind: "archive",
+            sourceId: "series",
+        },
+        undefined,
+        90
+    );
+    const jobs = [],
+        resumed = [];
+    f.context.setTimeout = (callback) => jobs.push(callback);
+    f.context.fileArchive = false;
+    f.context.playArchive = (at) => resumed.push(at);
+    f.backend.open({ url: "archive" });
+    f.playing();
+    return { jobs, resumed, start, state };
+}
+for (const [name, behind, expected] of [
+    ["continues a finite archive stream from the instant it ended", 3600, true],
+    ["does not re-enter archive when the end is near live", 10, false],
+]) {
+    test("core bridge " + name, (f) => {
+        const { jobs, resumed, start } = archiveContinuation(f, behind);
+        f.leases[0].event("ended");
+        jobs.splice(0).forEach((job) => job());
+        assert.deepEqual(resumed, expected ? [start + 90] : []);
+    });
+}
+test("core bridge archive continuation ignores a viewer's newer playback", (f) => {
+    const { jobs, resumed, state } = archiveContinuation(f, 3600);
+    f.leases[0].event("ended");
+    state.open({ channelId: "other", kind: "live", sourceId: "series" });
+    jobs.splice(0).forEach((job) => job());
+    assert.deepEqual(resumed, []);
 });
 test("core completion bridge excludes live, archive, PiP and stale VOD", (f) => {
     const { calls, select } = coreBridge(f, "live");
@@ -1202,7 +1243,8 @@ test("synchronous link resolution, failures and resolver reentry release the cor
 });
 
 test("restart reopens the original URL and preserves measured VOD position", (f) => {
-    const old = f.backend.open({ url: "movie" });
+    const metadata = { headers: { "User-Agent": "Selected" } };
+    const old = f.backend.open({ metadata, url: "movie" });
     f.playing(0, 42.5);
     const result = f.backend.restart();
     assert.equal(result.dispatched, true);
@@ -1210,6 +1252,7 @@ test("restart reopens the original URL and preserves measured VOD position", (f)
     assert.equal(result.paused, false);
     assert.equal(f.leases[1].request.url, "movie");
     assert.equal(f.leases[1].request.position, 42.5);
+    assert.deepEqual(f.leases[1].request.metadata, metadata);
     assert.equal(f.leases[0].disposed, 1);
     assert.equal(old.active(), false);
     const before = f.commands.length;
@@ -1453,7 +1496,8 @@ test("diagnostic preview owns one decoder without emitting old channel position 
 });
 test("diagnostic preview restores a paused live channel after explicit finish", (f) => {
     f.domain({ generation: 1, kind: "live", position: 0 });
-    const old = f.backend.open({ url: "live-source" });
+    const metadata = { headers: { "User-Agent": "Selected" } };
+    const old = f.backend.open({ metadata, url: "live-source" });
     f.playing();
     old.pause();
     const preview = f.backend.preview("diagnostic.mp4");
@@ -1461,6 +1505,7 @@ test("diagnostic preview restores a paused live channel after explicit finish", 
     preview.finish();
     assert.equal(f.leases.length, 3);
     assert.equal(f.leases[2].request.paused, true);
+    assert.deepEqual(f.leases[2].request.metadata, metadata);
 });
 for (const reason of ["stop", "replacement", "source"])
     test("diagnostic preview never restores after " + reason, (f) => {
