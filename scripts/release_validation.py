@@ -116,16 +116,18 @@ def check_results(
 ) -> tuple[str, ...]:
     """Missing, canceled, failed and unexpected skipped checks all fail closed.
 
-    One shape does not, on beta only: a validator no runner was ever placed on
-    settled `cancelled` (or `timed_out`, or `abandoned` in the `needs` context) with
+    One shape does not, on beta only: a job no runner was ever placed on settled
+    `cancelled` (or `timed_out`, or `abandoned` in the `needs` context) with
     `runner_name: ""` and no step, so it evaluated nothing and refuses a release for
-    a runner that never arrived. `jobs` is this run's job list, and that shape is
-    returned as the unevaluated legs the release record has to name. Every other
-    channel keeps complete validation, so the same shape still fails on rc, stable
-    and nightly. Everything else still fails everywhere: a validator that took a
-    step before it settled, a `failure`, a skip nobody declared, and an evidence
-    that cannot be read - with `jobs` absent, a cancellation is unreadable and
-    refuses.
+    a runner that never arrived. The judgement is per job, because a validator is a
+    container of them: one that ran and failed still fails the validator, and one of
+    forty that starved is named while the other thirty-nine pass. `jobs` is this
+    run's job list, and those jobs are returned as the unevaluated legs the release
+    record has to name. Every other channel keeps complete validation, so the same
+    shape still fails on rc, stable and nightly. Everything else still fails
+    everywhere: a job that took a step before it settled, a `failure`, a skip nobody
+    declared, and an evidence that cannot be read - with `jobs` absent, a
+    cancellation is unreadable and refuses.
     """
     expected = expected_results(policy, channel)
     if set(results) != set(expected):
@@ -144,9 +146,9 @@ def check_results(
             and expected[name] == "success"
         ):
             reader = evidence()
-            never, why = reader.verdict(reader.matched(jobs, name))
-            if never:
-                unevaluated.append(name)
+            starved, why = reader.verdict(reader.matched(jobs, name), name)
+            if starved:
+                unevaluated.extend(name + ":" + label for label in starved)
                 continue
             failed[name] = {"actual": outcome, "expected": expected[name], "evidence": why}
             continue

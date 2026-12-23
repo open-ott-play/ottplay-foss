@@ -224,10 +224,12 @@ class ReleaseValidationTests(unittest.TestCase):
         jobs = [{"name": "check-0 / Core and iOS tests", "status": "completed",
                  "conclusion": "cancelled", "runner_name": "", "steps": []}]
         self.assertEqual(
-            validation.check_results(policy(), "beta", rows, jobs), ("check-0",))
+            validation.check_results(policy(), "beta", rows, jobs),
+            ("check-0:Core and iOS tests",))
         rows["check-0"]["result"] = "abandoned"
         self.assertEqual(
-            validation.check_results(policy(), "beta", rows, jobs), ("check-0",))
+            validation.check_results(policy(), "beta", rows, jobs),
+            ("check-0:Core and iOS tests",))
 
     def test_a_starved_validator_on_any_other_channel_is_refused(self):
         """Only beta may publish past a leg no runner was placed on."""
@@ -238,6 +240,41 @@ class ReleaseValidationTests(unittest.TestCase):
             rows["check-0"]["result"] = "cancelled"
             with self.subTest(channel=channel), self.assertRaises(ValueError):
                 validation.check_results(policy(), channel, rows, jobs)
+
+    def test_a_starved_job_of_a_landed_validator_is_named_by_its_own_name(self):
+        """A validator is a container: one worker without a runner is not all of them.
+
+        `victron-venus/venus-os-ci-toolkit`'s `check-2` settled `abandoned` while
+        thirty-eight of its forty jobs were placed and passed, because two hosted
+        `macos-26` workers were never given a machine. Judging the validator as a
+        whole published that as a failed leg.
+        """
+        rows = self.results("beta")
+        rows["check-0"]["result"] = "abandoned"
+        jobs = [
+            {"name": "check-0 / Core and iOS tests", "status": "completed",
+             "conclusion": "success", "runner_name": "GitHub Actions 1",
+             "steps": [{"name": "run"}]},
+            {"name": "check-0 / Secret recovery (macos-26, 3.14)", "status": "completed",
+             "conclusion": "cancelled", "runner_name": "", "steps": []},
+        ]
+        self.assertEqual(
+            validation.check_results(policy(), "beta", rows, jobs),
+            ("check-0:Secret recovery (macos-26, 3.14)",))
+
+    def test_a_job_that_ran_and_failed_refuses_beside_a_starved_sibling(self):
+        """`room-inventory-ios`'s sibling took eight steps: that is a verdict, not an absence."""
+        rows = self.results("beta")
+        rows["check-0"]["result"] = "cancelled"
+        jobs = [
+            {"name": "check-0 / Core and iOS tests", "status": "completed",
+             "conclusion": "cancelled", "runner_name": "", "steps": []},
+            {"name": "check-0 / Recovery journey", "status": "completed",
+             "conclusion": "cancelled", "runner_name": "GitHub Actions 1000196433",
+             "steps": [{"name": "run"}] * 8},
+        ]
+        with self.assertRaisesRegex(ValueError, "after 8 step"):
+            validation.check_results(policy(), "beta", rows, jobs)
 
     def test_every_other_unsettled_validator_still_refuses(self):
         for actual in ("failure", "cancelled", "timed_out", "skipped"):
@@ -323,7 +360,8 @@ class ReleaseValidationTests(unittest.TestCase):
         self.assertEqual(pipeline["jobs"]["gate"]["outputs"]["unevaluated"],
                          "${{ steps.unevaluated.outputs.unevaluated }}")
         self.assertEqual(pipeline["jobs"]["gate"]["steps"][-1]["env"]["LEGS"],
-                         "${{ needs.checks.outputs.unevaluated }}")
+                         "${{ needs.checks.outputs.unevaluated || "
+                         "steps.profile.outputs.unevaluated }}")
         for job in ("candidate", "final"):
             step = next(item for item in pipeline["jobs"][job]["steps"]
                         if "UNELEVALUATED_LEGS" in (item.get("env") or {}))

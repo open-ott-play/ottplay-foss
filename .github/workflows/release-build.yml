@@ -596,7 +596,7 @@ jobs:
 
   browser-release:
     needs: build
-    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/typescript-ci.yml@d0c37d907329cc53302471c778a37fd451941919
+    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/typescript-ci.yml@1a9316060d719513f613c6e32246c5923198afb1
     permissions:
       contents: read
       actions: read
