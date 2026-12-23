@@ -17,6 +17,7 @@ const {
     cases,
     cleanupOwnedDataDirectory,
     fixtureBrowserArguments,
+    isNativeRelayUrl,
     nativeChannelIds,
     nativeStartupUrl,
     nativeSourceAttached,
@@ -271,8 +272,48 @@ test("HLS readiness waits safely before the backend and engine attachment exist"
         diagnosticMedia: () => ({ hls: { url: expected } }),
     });
     assert.equal(ready(), true);
+    const relay =
+        "http://127.0.0.1:42873/hls/" +
+        "0123456789abcdef0123456789abcdef/" +
+        "fedcba9876543210fedcba9876543210.m3u8";
+    backend.current = () => ({
+        diagnosticEngine: () => "hls.js",
+        diagnosticMedia: () => ({ hls: { url: relay } }),
+    });
+    assert.equal(ready(), true);
+    for (const invalid of [
+        "http://127.0.0.1:42873/hls/not-a-session/not-a-resource.m3u8",
+        "https://127.0.0.1:42873/hls/0123456789abcdef0123456789abcdef/fedcba9876543210fedcba9876543210.m3u8",
+        "https://192.0.2.1:42873/hls/0123456789abcdef0123456789abcdef/fedcba9876543210fedcba9876543210.m3u8",
+    ]) {
+        backend.current = () => ({
+            diagnosticEngine: () => "hls.js",
+            diagnosticMedia: () => ({ hls: { url: invalid } }),
+        });
+        assert.equal(ready(), false);
+    }
     scope.args.expected += "-replacement";
     assert.equal(ready(), false);
+});
+
+test("native HLS relay URL validation accepts only loopback relay paths", () => {
+    const valid = [
+        "http://127.0.0.1:42873/hls/0123456789abcdef0123456789abcdef/fedcba9876543210fedcba9876543210.m3u8",
+        "http://127.0.0.1:1/hls/0123456789abcdef0123456789abcdef/fedcba9876543210fedcba9876543210",
+        "http://127.0.0.1:65535/hls/0123456789abcdef0123456789abcdef/fedcba9876543210fedcba9876543210.m3u8?_HLS_msn=1",
+    ];
+    for (const url of valid) assert.equal(isNativeRelayUrl(url), true, url);
+    for (const url of [
+        "http://127.0.0.1:0/hls/0123456789abcdef0123456789abcdef/fedcba9876543210fedcba9876543210.m3u8",
+        "http://127.0.0.1:65536/hls/0123456789abcdef0123456789abcdef/fedcba9876543210fedcba9876543210.m3u8",
+        "https://127.0.0.1:42873/hls/0123456789abcdef0123456789abcdef/fedcba9876543210fedcba9876543210.m3u8",
+        "http://localhost:42873/hls/0123456789abcdef0123456789abcdef/fedcba9876543210fedcba9876543210.m3u8",
+        "http://127.0.0.1:42873/__native_video_geometry/wide.mp4",
+        "http://127.0.0.1:42873/hls/0123456789abcdef0123456789abcdef/../../other",
+        null,
+        42,
+    ])
+        assert.equal(isNativeRelayUrl(url), false, String(url));
 });
 
 test("capture subprocess failures retain cleanup ownership and preserve preexisting files", () => {
@@ -683,6 +724,10 @@ test("media source alone cannot fake a channel selection or a new engine owner",
 test("HLS acceptance requires the current MSE owner, manifest URL and blob media", () => {
     const manifest =
         "http://127.0.0.1:8443/__native_video_geometry/hls/wide/index.m3u8?case=abcdef1234";
+    const relay =
+        "http://127.0.0.1:42873/hls/" +
+        "0123456789abcdef0123456789abcdef/" +
+        "fedcba9876543210fedcba9876543210.m3u8";
     const valid = {
         aspect: "fit",
         channelId: 11,
@@ -699,10 +744,24 @@ test("HLS acceptance requires the current MSE owner, manifest URL and blob media
         null,
         "cold"
     );
+    validateNativeSelection(
+        { ...valid, mediaHlsUrl: relay },
+        { channelId: 11, engine: "hls.js", mode: "fit", url: manifest },
+        null,
+        "cold"
+    );
     for (const invalid of [
         { ...valid, engine: "html5" },
         { ...valid, mediaMatchesRetained: false },
         { ...valid, mediaHlsUrl: manifest.replace("wide", "standard") },
+        { ...valid, mediaHlsUrl: "http://127.0.0.1:42873/other" },
+        {
+            ...valid,
+            mediaHlsUrl:
+                "https://127.0.0.1:42873/hls/" +
+                "0123456789abcdef0123456789abcdef/" +
+                "fedcba9876543210fedcba9876543210.m3u8",
+        },
         { ...valid, source: manifest },
         { ...valid, source: "blob:https://foreign.invalid/not-owned" },
     ])

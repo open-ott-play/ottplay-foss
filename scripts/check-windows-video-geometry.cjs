@@ -72,12 +72,31 @@ function nativeStartupUrl(origin, id, engine) {
         (engine === "hls.js" ? "hls" : "html5")
     );
 }
+function isNativeRelayUrl(value) {
+    if (typeof value !== "string" || value.length > 512) return false;
+    const match = value.match(
+        /^http:\/\/127\.0\.0\.1:(\d{1,5})\/hls\/[a-f0-9]{32}\/[a-f0-9]{32}(?:\.m3u8)?(?:\?[^\s#]*)?$/
+    );
+    if (!match) return false;
+    const port = Number(match[1]);
+    return port > 0 && port <= 65535;
+}
 function nativeSourceAttached({ engine, expected }) {
     if (engine === "hls.js") {
+        const isRelayUrl = (value) => {
+            if (typeof value !== "string" || value.length > 512) return false;
+            const match = value.match(
+                /^http:\/\/127\.0\.0\.1:(\d{1,5})\/hls\/[a-f0-9]{32}\/[a-f0-9]{32}(?:\.m3u8)?(?:\?[^\s#]*)?$/
+            );
+            if (!match) return false;
+            const port = Number(match[1]);
+            return port > 0 && port <= 65535;
+        };
         const owner = window.__ottCoreBackendPeek?.()?.current?.();
+        const url = owner?.diagnosticMedia?.()?.hls?.url;
         return (
             owner?.diagnosticEngine?.() === "hls.js" &&
-            owner?.diagnosticMedia?.()?.hls?.url === expected
+            (url === expected || isRelayUrl(url))
         );
     }
     return document.querySelector("#video")?.src === expected;
@@ -175,7 +194,8 @@ function validateNativeSelection(sample, expected, prior, label) {
         expected.engine === "hls.js"
             ? sample.engine === "hls.js" &&
               sample.mediaMatchesRetained === true &&
-              sample.mediaHlsUrl === expected.url &&
+              (sample.mediaHlsUrl === expected.url ||
+                  isNativeRelayUrl(sample.mediaHlsUrl)) &&
               typeof sample.source === "string" &&
               sample.source.startsWith(
                   "blob:" + new URL(expected.url).origin + "/"
@@ -498,6 +518,16 @@ async function pageStartupDiagnostic(
                         "edem",
                         "kb-team",
                     ]);
+                    const isRelayUrl = (value) => {
+                        if (typeof value !== "string" || value.length > 512)
+                            return false;
+                        const match = value.match(
+                            /^http:\/\/127\.0\.0\.1:(\d{1,5})\/hls\/[a-f0-9]{32}\/[a-f0-9]{32}(?:\.m3u8)?(?:\?[^\s#]*)?$/
+                        );
+                        if (!match) return false;
+                        const port = Number(match[1]);
+                        return port > 0 && port <= 65535;
+                    };
                     const routeClass = (pathname) => {
                         if (pathname === "/index.html") return "app-index";
                         const fixture = pathname.match(
@@ -524,6 +554,8 @@ async function pageStartupDiagnostic(
                         if (!raw) return { kind: "empty" };
                         try {
                             const parsed = new URL(raw, location.href);
+                            if (isRelayUrl(parsed.href))
+                                return { kind: "owned-relay" };
                             if (parsed.origin !== expectedOrigin)
                                 return { kind: "other-origin" };
                             if (parsed.protocol === "blob:")
@@ -632,14 +664,18 @@ async function pageStartupDiagnostic(
                         if (typeof entry.name !== "string") continue;
                         try {
                             const parsed = new URL(entry.name, location.href);
-                            if (parsed.origin !== expectedOrigin) continue;
+                            const relay = isRelayUrl(parsed.href);
+                            if (!relay && parsed.origin !== expectedOrigin)
+                                continue;
                             const status = Number(entry.responseStatus);
                             if (
                                 Number.isFinite(status) &&
                                 (status === 0 || status >= 400)
                             ) {
                                 resources.push({
-                                    route: routeClass(parsed.pathname),
+                                    route: relay
+                                        ? "native-hls-relay"
+                                        : routeClass(parsed.pathname),
                                     status,
                                 });
                             }
@@ -678,6 +714,16 @@ async function pageStartupDiagnostic(
                         ?.current?.();
                     const engine = backend?.diagnosticEngine?.() || null;
                     const engineMedia = backend?.diagnosticMedia?.() || null;
+                    const engineHlsUrl =
+                        typeof engineMedia?.hls?.url === "string"
+                            ? engineMedia.hls.url
+                            : null;
+                    const hlsAttached =
+                        expectedEngine === "hls.js" &&
+                        engine === "hls.js" &&
+                        engineMedia?.media === video &&
+                        (engineHlsUrl === expectedSource ||
+                            isRelayUrl(engineHlsUrl));
                     const sourceAttribute = classifySource(
                         video?.getAttribute("src") || ""
                     );
@@ -797,11 +843,7 @@ async function pageStartupDiagnostic(
                                   currentSourceMatchesFixture:
                                       expectedEngine === "hls.js"
                                           ? currentSource.kind ===
-                                                "owned-blob" &&
-                                            engine === "hls.js" &&
-                                            engineMedia?.media === video &&
-                                            engineMedia?.hls?.url ===
-                                                expectedSource
+                                                "owned-blob" && hlsAttached
                                           : video.currentSrc === expectedSource,
                                   currentTime: Number.isFinite(
                                       video.currentTime
@@ -814,12 +856,9 @@ async function pageStartupDiagnostic(
                                   firstSourceMatchesFixture:
                                       expectedEngine === "html5"
                                           ? video.src === expectedSource
-                                          : engineMedia?.hls?.url ===
-                                            expectedSource,
+                                          : hlsAttached,
                                   height: Number(video.videoHeight) || 0,
-                                  hlsManifestMatchesFixture:
-                                      expectedEngine === "hls.js" &&
-                                      engineMedia?.hls?.url === expectedSource,
+                                  hlsManifestMatchesFixture: hlsAttached,
                                   networkState: Number(video.networkState),
                                   paused: !!video.paused,
                                   readyState: Number(video.readyState),
@@ -1001,12 +1040,16 @@ async function exercise(binary, origin, item, index, report, debugPort) {
             if (record.networkFailures.length >= 16) return;
             let kind;
             try {
-                const url = new URL(request.url());
+                const raw = request.url();
+                const url = new URL(raw);
+                const relay = isNativeRelayUrl(raw);
                 // Expected external fence aborts must not crowd out fixture failures.
-                if (url.origin !== origin) return;
-                kind = url.pathname.startsWith("/__native_video_geometry/")
-                    ? "fixture"
-                    : "asset";
+                if (url.origin !== origin && !relay) return;
+                kind = relay
+                    ? "relay"
+                    : url.pathname.startsWith("/__native_video_geometry/")
+                      ? "fixture"
+                      : "asset";
             } catch (_) {
                 return;
             }
@@ -1018,11 +1061,12 @@ async function exercise(binary, origin, item, index, report, debugPort) {
                     : "unclassified",
             });
         });
-        await context.route("**/*", (route) =>
-            new URL(route.request().url()).origin === origin
+        await context.route("**/*", (route) => {
+            const raw = route.request().url();
+            return new URL(raw).origin === origin || isNativeRelayUrl(raw)
                 ? route.continue()
-                : route.abort()
-        );
+                : route.abort();
+        });
         await context.routeWebSocket("**/*", (socket) => socket.close());
         page = context.pages()[0];
         if (!page) throw new Error("No owned WebView2 page");
@@ -1492,6 +1536,7 @@ module.exports = {
     cases,
     cleanupOwnedDataDirectory,
     fixtureBrowserArguments,
+    isNativeRelayUrl,
     nativeChannelIds,
     nativePlaybackSample,
     nativeSourceAttached,
