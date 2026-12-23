@@ -254,7 +254,7 @@ test("HLS readiness waits safely before the backend and engine attachment exist"
     const expected = "http://127.0.0.1:8443/owned.m3u8";
     const token = "0123456789abcdef0123456789abcdef";
     const resource = "fedcba9876543210fedcba9876543210";
-    const relayed = "http://127.0.0.1:54321/hls/" + token + "/" + resource;
+    const relayed = new URL(expected).origin + "/hls/" + token + "/" + resource;
     let backend;
     const scope = {
         args: {
@@ -286,10 +286,13 @@ test("HLS readiness waits safely before the backend and engine attachment exist"
     });
     assert.equal(ready(), true, "the native relay serves an HTTP playlist");
     for (const foreign of [
-        "http://127.0.0.1:8443/__native_video_geometry/hls/standard/index.m3u8",
-        "http://127.0.0.1:54321/hls/not-a-session/resource.m3u8",
-        "https://127.0.0.1:54321/hls/" + token + "/" + resource,
-        "http://10.0.0.5:54321/hls/" + token + "/" + resource,
+        expected.replace(
+            "/owned.m3u8",
+            "/__native_video_geometry/hls/standard/index.m3u8"
+        ),
+        expected.replace("/owned.m3u8", "/hls/not-a-session/resource.m3u8"),
+        relayed.replace(/^http:/, "https:"),
+        relayed.replace("127.0.0.1", "fixture.invalid"),
     ]) {
         backend.current = () => ({
             diagnosticEngine: () => "hls.js",
@@ -715,7 +718,8 @@ test("HLS acceptance requires the current MSE owner, manifest URL and blob media
         "http://127.0.0.1:8443/__native_video_geometry/hls/wide/index.m3u8?case=abcdef1234";
     const relayedSession = "0123456789abcdef0123456789abcdef";
     const relayedManifest =
-        "http://127.0.0.1:54321/hls/" +
+        new URL(manifest).origin +
+        "/hls/" +
         relayedSession +
         "/fedcba9876543210fedcba9876543210.m3u8";
     const valid = {
@@ -746,7 +750,10 @@ test("HLS acceptance requires the current MSE owner, manifest URL and blob media
         { ...valid, mediaHlsUrl: manifest.replace("wide", "standard") },
         {
             ...valid,
-            mediaHlsUrl: relayedManifest.replace("127.0.0.1", "10.0.0.5"),
+            mediaHlsUrl: relayedManifest.replace(
+                "127.0.0.1",
+                "fixture.invalid"
+            ),
         },
         {
             ...valid,

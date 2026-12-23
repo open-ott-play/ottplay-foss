@@ -1341,6 +1341,7 @@ async function exercise(binary, origin, item, index, report, debugPort) {
                 "The owned fixture HLS manifest was never fetched upstream; the attached hls.js source is not this fixture"
             );
         record.status = "pass";
+        return record;
     } catch (error) {
         record.error = redactDiagnosticText(error.stack || String(error), 1600);
         record.processExitCode = child?.exitCode;
@@ -1590,7 +1591,7 @@ async function main() {
             throw new Error("Debug policy was not confirmed installed");
         const total = cases().length;
         for (const [index, item] of cases().entries()) {
-            await exercise(
+            const accepted = await exercise(
                 fixtureBinary,
                 origin,
                 item,
@@ -1598,7 +1599,6 @@ async function main() {
                 report,
                 debugPort
             );
-            const accepted = report.cases.at(-1);
             console.log(
                 `case ${index + 1}/${total} ${item.engine} ${item.width}x${item.height} aspect-lock=${item.lock ? "on" : "off"} pass transport=${accepted.mediaTransport}`
             );
