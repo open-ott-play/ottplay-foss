@@ -11,6 +11,7 @@ const {
     CLASSIC_OPTIONAL_BUNDLES,
 } = require("../scripts/classic-bundle.cjs");
 const {
+    NATIVE_RELAY_MEDIA_URL,
     advanceNativePlayback,
     admitNativeBoot,
     captureOwnedImage,
@@ -256,7 +257,11 @@ test("HLS readiness waits safely before the backend and engine attachment exist"
     const relayed = "http://127.0.0.1:54321/hls/" + token + "/" + resource;
     let backend;
     const scope = {
-        args: { engine: "hls.js", expected },
+        args: {
+            engine: "hls.js",
+            expected,
+            relay: NATIVE_RELAY_MEDIA_URL.source,
+        },
         window: { __ottCoreBackendPeek: () => backend },
     };
     const ready = () =>

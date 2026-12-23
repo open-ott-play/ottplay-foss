@@ -95,6 +95,9 @@ function mediaUrl(origin, engine, source, id) {
         id
     );
 }
+// A relayed playlist is fetched by the app, never by the page, so the owned
+// fixture server is the only place that can confirm the upstream media served
+// was this fixture. It logs route classes and never request queries.
 function fixtureHlsManifestFetches() {
     let log;
     try {
@@ -105,16 +108,15 @@ function fixtureHlsManifestFetches() {
     return (log.match(/Native fixture route: hls-manifest -> 200/g) || [])
         .length;
 }
-function nativeSourceAttached({ engine, expected }) {
+// Page functions are serialized into the page, so the accepted relay shape
+// travels as the one source of truth in `NATIVE_RELAY_MEDIA_URL`.
+function nativeSourceAttached({ engine, expected, relay }) {
     if (engine === "hls.js") {
         const owner = window.__ottCoreBackendPeek?.()?.current?.();
         const attached = owner?.diagnosticMedia?.()?.hls?.url;
         return (
             owner?.diagnosticEngine?.() === "hls.js" &&
-            (attached === expected ||
-                /^http:\/\/127\.0\.0\.1:\d{2,5}\/hls\/[0-9a-f]{32}\/[0-9a-f]{32}(?:\.m3u8)?(?:\?[!-~]*)?$/.test(
-                    String(attached)
-                ))
+            (attached === expected || new RegExp(relay).test(String(attached)))
         );
     }
     return document.querySelector("#video")?.src === expected;
@@ -491,7 +493,12 @@ async function pageStartupDiagnostic(
     try {
         return await Promise.race([
             page.evaluate(
-                async ({ expectedEngine, expectedOrigin, expectedCaseId }) => {
+                async ({
+                    expectedCaseId,
+                    expectedEngine,
+                    expectedOrigin,
+                    relayMediaPattern,
+                }) => {
                     const text = (value, limit) =>
                         String(value || "")
                             .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, "[URL]")
@@ -715,9 +722,7 @@ async function pageStartupDiagnostic(
                     // native relay, never by the page.
                     const isRelayUrl = (raw) =>
                         typeof raw === "string" &&
-                        /^http:\/\/127\.0\.0\.1:\d{2,5}\/hls\/[0-9a-f]{32}\/[0-9a-f]{32}(?:\.m3u8)?(?:\?[!-~]*)?$/.test(
-                            raw
-                        );
+                        new RegExp(relayMediaPattern).test(raw);
                     const backend = window
                         .__ottCoreBackendPeek?.()
                         ?.current?.();
@@ -913,6 +918,7 @@ async function pageStartupDiagnostic(
                     expectedCaseId: expectedCase,
                     expectedEngine: engine,
                     expectedOrigin: origin,
+                    relayMediaPattern: NATIVE_RELAY_MEDIA_URL.source,
                 }
             ),
             new Promise((resolve) => {
@@ -1143,6 +1149,7 @@ async function exercise(binary, origin, item, index, report, debugPort) {
             {
                 engine: item.engine,
                 expected: mediaUrl(origin, item.engine, "wide", id),
+                relay: NATIVE_RELAY_MEDIA_URL.source,
             },
             { timeout: 30000 }
         );
@@ -1661,6 +1668,7 @@ async function main() {
     }
 }
 module.exports = {
+    NATIVE_RELAY_MEDIA_URL,
     admitNativeBoot,
     advanceNativePlayback,
     captureOwnedImage,
