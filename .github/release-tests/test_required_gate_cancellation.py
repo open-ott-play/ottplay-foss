@@ -25,7 +25,11 @@ class RequiredGateCancellationTests(unittest.TestCase):
         }
         if not always_workflows <= validators.keys():
             raise AssertionError("Required policy validators are missing from the workflow")
-        cls.documentation_required = {"scope", "workflow-contracts"} | {
+        # The attribution and agent-config jobs are always on in this tree too:
+        # a documentation-only change still owes both of them a verdict.
+        cls.documentation_required = {
+            "scope", "workflow-contracts", "attribution", "agent-config",
+        } | {
             validators[reference] for reference in always_workflows
         }
         cls.code_job = validators[f"./.github/workflows/{policy['validation_workflows'][0]}"]

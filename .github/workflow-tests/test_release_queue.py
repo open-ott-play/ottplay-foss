@@ -27,13 +27,10 @@ class ReleaseQueueTest(unittest.TestCase):
             },
         )
 
-    def test_superseded_pull_request_validation_still_cancels(self):
-        """Release queue retention must not preserve obsolete pull-request runs."""
+    def test_a_gate_with_a_macos_lane_keeps_its_queued_run(self):
+        """A composed macOS leg keeps its queue position; release queue stays separate."""
         concurrency = workflow("quality-gate.yml")["concurrency"]
-        self.assertEqual(
-            concurrency["cancel-in-progress"],
-            "${{ github.event_name == 'pull_request' }}",
-        )
+        self.assertIs(concurrency["cancel-in-progress"], False)
         self.assertNotIn("queue", concurrency)
         self.assertNotEqual(
             concurrency["group"], "release-${{ github.repository }}"
