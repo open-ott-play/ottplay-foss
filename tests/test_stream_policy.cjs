@@ -395,6 +395,93 @@ for (const cancel of ["dispose", "source", "session"]) {
     assert.equal(f.timers.size, 0);
     assert.equal(f.messages.pop(), "No stream meets the quality limits");
 }
+{
+    const f = fixture(),
+        attempts = [],
+        listeners = {};
+    f.w._corePlaybackMode = 0;
+    f.w.video = {
+        addEventListener: (type, fn) => {
+            listeners[type] = fn;
+        },
+        currentTime: 0,
+        readyState: 1,
+    };
+    const run = f.w.createCoreStreamAttempt(1, "primary", (url) =>
+        attempts.push(url)
+    );
+    // A native live decode error re-attaches at the live edge through the
+    // bounded live-reset budget instead of showing the terminal error.
+    run.fail("decode", 0);
+    assert.equal(f.timers.size, 1, "native live decode must reconnect");
+    assert.equal(f.messages.pop(), "Reconnecting…");
+    assert.equal(f.policy.snapshot().state, "waiting");
+    f.tick();
+    assert.deepEqual(attempts, ["primary"]);
+    // Exhausted budget without a healthy played window is terminal.
+    for (let i = 0; i < 2; i++) {
+        run.fail("decode", 0);
+        assert.equal(f.timers.size, 1);
+        f.tick();
+    }
+    run.fail("decode", 0);
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.messages.pop(), "Stream could not be played");
+    assert.equal(f.w.coreAttemptCounters.streamRetries, 3);
+    void run;
+}
+{
+    const f = fixture(),
+        listeners = {};
+    f.w._corePlaybackMode = 0;
+    f.w.video = {
+        addEventListener: (type, fn) => {
+            listeners[type] = fn;
+        },
+        currentTime: 0,
+        readyState: 1,
+    };
+    const run = f.w.createCoreStreamAttempt(1, "primary", () => {});
+    for (let i = 0; i < 3; i++) {
+        run.fail("decode", 0);
+        f.tick();
+    }
+    // Thirty seconds of advancing live playback renew the reset budget.
+    for (let i = 1; i <= 31; i++) {
+        f.w.video.currentTime = i;
+        listeners.timeupdate();
+    }
+    run.fail("decode", 0);
+    assert.equal(f.timers.size, 1, "played live time renews the budget");
+    f.tick();
+    assert.equal(f.w.coreAttemptCounters.streamRetries, 4);
+}
+for (const mode of [1, 2]) {
+    const f = fixture();
+    f.w._corePlaybackMode = mode;
+    const run = f.w.createCoreStreamAttempt(1, "primary", () => {});
+    run.fail("decode", 0);
+    assert.equal(
+        f.timers.size,
+        0,
+        "MSE engines keep their existing decode behavior"
+    );
+    assert.equal(f.messages.pop(), "Stream could not be played");
+}
+{
+    const f = fixture();
+    f.setKind("vod");
+    f.w._corePlaybackMode = 0;
+    const run = f.w.createCoreStreamAttempt(1, "movie", () => ({}));
+    run.fail("decode", 0);
+    assert.equal(f.timers.size, 1, "VOD keeps its single decode retry");
+    f.tick();
+    run.fail("decode", 0);
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.messages.pop(), "Stream could not be played");
+    assert.equal(f.w.coreAttemptCounters.streamRetries, 1);
+    void run;
+}
 console.log(
     "PASS stream policy: quality ceilings, scoped editable backups, bounded retries, cancellation and credential-safe errors"
 );

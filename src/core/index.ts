@@ -1618,7 +1618,12 @@ function createCoreStreamAttempt(
             if (ended || !loading()) return;
             var denied = status === 401 || status === 403 || kind === "auth";
             var parsing = kind === "parse";
-            var liveReset = kind === "live-reset";
+            var liveReset =
+                kind === "live-reset" ||
+                (kind === "decode" &&
+                    !!owner &&
+                    owner.live &&
+                    _corePlaybackMode === 0);
             var recoverable =
                 kind === "network" || kind === "decode" || parsing || liveReset;
             // Parallel requests may report denial/DRM after a transient failure.
