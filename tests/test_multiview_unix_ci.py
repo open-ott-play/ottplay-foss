@@ -2175,46 +2175,27 @@ class ProductionRetryContracts(unittest.TestCase):
                 # A skipped retry never moves the reviewed deadline.
                 assert_reviewed_budget_deadlines(self, attempt.driver.budget, system)
 
-    def test_linux_unrelated_failure_keeps_one_strict_attempt(self):
-        with Attempt(system='Linux') as attempt:
-            original = ci.require_one_pass
-            fired = []
+    def test_failure_outside_the_signature_keeps_one_attempt(self):
+        for system in ('Darwin', 'Linux'):
+            with self.subTest(system=system), Attempt(system=system) as attempt:
+                original = ci.require_one_pass
+                fired = []
 
-            def strict(text, name):
-                if name == EXPECTED_PRODUCTION_TEST and not fired:
-                    fired.append(name)
-                    raise RuntimeError('Synthetic production command exited nonzero')
-                return original(text, name)
+                def strict(text, name):
+                    if name == EXPECTED_PRODUCTION_TEST and not fired:
+                        fired.append(name)
+                        raise RuntimeError('Synthetic production command exited nonzero')
+                    return original(text, name)
 
-            with mock.patch.object(ci, 'require_one_pass', side_effect=strict), \
-                    self.assertRaises(RuntimeError):
-                attempt.run()
-            self.assertEqual(fired, [EXPECTED_PRODUCTION_TEST])
-            self.assertEqual(self.production_commands(attempt), ['production-normal-server'])
-            retry = attempt.terminal()['production_flaky_retry']
-            self.assertIs(retry['qualified_after_retry'], False)
-            self.assertEqual((retry['max_retries'], retry['final_attempt']), (2, 1))
-            self.assertEqual(retry['attempts'][0]['reason'], 'signature-absent')
-
-    def test_macos_failure_outside_the_signature_keeps_one_attempt(self):
-        with Attempt(system='Darwin') as attempt:
-            original = ci.require_one_pass
-            fired = []
-
-            def strict(text, name):
-                if name == EXPECTED_PRODUCTION_TEST and not fired:
-                    fired.append(name)
-                    raise RuntimeError('Synthetic production command exited nonzero')
-                return original(text, name)
-
-            with mock.patch.object(ci, 'require_one_pass', side_effect=strict), \
-                    self.assertRaises(RuntimeError):
-                attempt.run()
-            self.assertEqual(fired, [EXPECTED_PRODUCTION_TEST])
-            self.assertEqual(self.production_commands(attempt), ['production-normal-server'])
-            retry = attempt.terminal()['production_flaky_retry']
-            self.assertIs(retry['qualified_after_retry'], False)
-            self.assertEqual(retry['attempts'][0]['reason'], 'signature-absent')
+                with mock.patch.object(ci, 'require_one_pass', side_effect=strict), \
+                        self.assertRaises(RuntimeError):
+                    attempt.run()
+                self.assertEqual(fired, [EXPECTED_PRODUCTION_TEST])
+                self.assertEqual(self.production_commands(attempt), ['production-normal-server'])
+                retry = attempt.terminal()['production_flaky_retry']
+                self.assertIs(retry['qualified_after_retry'], False)
+                self.assertEqual((retry['max_retries'], retry['final_attempt']), (2, 1))
+                self.assertEqual(retry['attempts'][0]['reason'], 'signature-absent')
 
     def test_two_signature_failures_still_fail_the_qualification(self):
         for system in ('Darwin', 'Linux'):
