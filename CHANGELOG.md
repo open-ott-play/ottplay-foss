@@ -68,11 +68,12 @@
 
 ### Upgrade
 
-TODO(release-owner)
+- No settings or storage migration is required. The vendored shared core is refreshed from ottplay-core v0.1.7, which carries the canonical app contracts and shared-core domains; existing playlists, provider settings and archives keep their format.
 
 ### Security
 
-TODO(release-owner)
+- Protect Settings now requires the parental code before opening the provider playlist and account editors (m3u, Stalker, Xtream, Plex, VPortal, Torrent, Edem and others), which previously opened from the main menu without it.
+- No new external service or credential storage is introduced. Playlist request headers declared in a playlist are applied by the native loopback relay to that session's upstream requests only; the relay keeps its reviewed header set and its own cookie jar.
 
 ## [1.1.80] - 2026-12-20
 
