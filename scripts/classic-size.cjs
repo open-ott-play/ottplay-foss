@@ -537,11 +537,12 @@ const HLS_RELAY_ENTRY_ALLOWANCE = Object.freeze({
     bytes: 768,
     gzipBytes: 80,
 });
-// Native live decode recovery measured 50 raw bytes over the entry cap and
-// stays inside every gzip cap. Allocate 64 raw bytes once in each aggregate.
+// Native live decode recovery measured 50 raw bytes over the entry cap. Beta
+// release identity pushed the gzip entry 4 bytes over, so allocate 64 raw and
+// 32 gzip bytes once in each aggregate with release identity room.
 const LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE = Object.freeze({
     bytes: 64,
-    gzipBytes: 0,
+    gzipBytes: 32,
 });
 // Optional visibility of the two virtual category rows adds 1505 raw / 415 gzip
 // bytes in paired Node22.23.4 entry builds. Preserve the previous headroom;
@@ -1207,6 +1208,7 @@ const BUDGET = Object.freeze({
         EMBED_INSTANCE_ENTRY_ALLOWANCE.gzipBytes +
         SHARED_CORE_APP_DOMAIN_ALLOWANCE.gzipBytes +
         HLS_RELAY_ENTRY_ALLOWANCE.gzipBytes +
+        LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE.gzipBytes +
         EDEM_PROVIDER_SETTINGS_ALLOWANCE.entry.gzipBytes +
         LIVE_START_SINGLE_ALLOWANCE.entry.gzipBytes +
         LIVE_PLAYLIST_RESET_ALLOWANCE.entry.gzipBytes +
@@ -1532,6 +1534,7 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
         EMBED_INSTANCE_ENTRY_ALLOWANCE.gzipBytes +
         SHARED_CORE_APP_DOMAIN_ALLOWANCE.gzipBytes +
         HLS_RELAY_ENTRY_ALLOWANCE.gzipBytes +
+        LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE.gzipBytes +
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.gzipBytes +
         EDEM_PROVIDER_SETTINGS_ALLOWANCE.entry.gzipBytes +
         LIVE_START_SINGLE_ALLOWANCE.entry.gzipBytes +
@@ -1966,6 +1969,7 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         EMBED_INSTANCE_ENTRY_ALLOWANCE.gzipBytes +
         SHARED_CORE_APP_DOMAIN_ALLOWANCE.gzipBytes +
         HLS_RELAY_ENTRY_ALLOWANCE.gzipBytes +
+        LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE.gzipBytes +
         PLAYER_PRESENCE_TRANSPORT_ALLOWANCE.gzipBytes +
         EDEM_PROVIDER_SETTINGS_ALLOWANCE.entry.gzipBytes +
         LIVE_START_SINGLE_ALLOWANCE.entry.gzipBytes +
