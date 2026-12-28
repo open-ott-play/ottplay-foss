@@ -4460,7 +4460,7 @@ test("a new stream hides the previous video frame until its first frame arrives"
         "",
         "the playing stream is visible after its first frame"
     );
-    w.stbPlay("http://192.168.1.10:1984/api/stream");
+    w.stbPlay("https://camera.invalid/api/stream");
     assert.equal(
         w.video.style.visibility,
         "hidden",

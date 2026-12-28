@@ -815,9 +815,10 @@ const NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE = Object.freeze({
 // loads and reveal it on the first frame, so a webOS video plane cannot show
 // the previous channel (or the pre-update session) during the live start gate.
 // Measured entry 1254625/383432 -> 1255221/383573 raw/gzip on Node 24.24.0
-// zlib level 9 (delta 596/141); allocate bounded headroom.
+// zlib level 9 (delta 596/141); the gzip delta fits the existing headroom, so
+// only the raw entry cap needs the bounded allowance.
 const STALE_FRAME_GUARD_ALLOWANCE = Object.freeze({
-    entry: Object.freeze({ bytes: 768, gzipBytes: 256 }),
+    entry: Object.freeze({ bytes: 768, gzipBytes: 0 }),
 });
 // M3U ClearKey DRM metadata and per-entry HTTP headers keep bounded parsing
 // and playback wiring in the shared entry. Entry-aligned chunk scanning for
