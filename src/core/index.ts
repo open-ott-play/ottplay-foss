@@ -415,6 +415,20 @@ function coreBufferedAhead(media: HTMLVideoElement): number {
     return ahead;
 }
 
+/** Whether the buffered range containing the cursor has playable data ahead. */
+function coreBufferedAtCursor(media: HTMLVideoElement): boolean {
+    try {
+        var ranges = media.buffered;
+        for (var i = 0; i < ranges.length; i++)
+            if (
+                ranges.start(i) <= media.currentTime &&
+                ranges.end(i) > media.currentTime
+            )
+                return true;
+    } catch (_) {}
+    return false;
+}
+
 /** Pending first-frame start gate; window fields keep partial harnesses valid. */
 function cancelCoreStartGate(): void {
     var gate = (window as any).__ottCoreStartGate;
@@ -2775,7 +2789,7 @@ function startCorePlayback(
                             !video.paused &&
                             video.readyState < 3 &&
                             video.currentTime > 0 &&
-                            coreBufferedAhead(video) <= 0)
+                            !coreBufferedAtCursor(video))
                     ) {
                         clearLivePlaylistWait();
                         failHls("live-reset");
@@ -2818,16 +2832,11 @@ function startCorePlayback(
                 if (gateCheck) gateCheck();
             });
             hlsInstance.on(
-                Hls.Events.LEVEL_LOADED,
+                Hls.Events.LEVEL_UPDATED,
                 function (_event: any, data: any) {
                     if (!currentHls()) return;
                     var details = data && data.details;
-                    if (
-                        details &&
-                        (details.advanced ||
-                            details.updated ||
-                            details.misses === 0)
-                    )
+                    if (details && details.misses === 0)
                         clearLivePlaylistWait();
                 }
             );
