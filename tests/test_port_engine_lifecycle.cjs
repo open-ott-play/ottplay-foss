@@ -4320,6 +4320,46 @@ test("live HLS playlistUnchangedError does not replay the first segment on a tra
     assert.equal(w.video.currentTime, 12);
     w.stbStop();
 });
+test("live HLS playlistUnchangedError tolerates a late engine start on an extensionless URL", () => {
+    const { w, players, timers } = liveResetFixture();
+    w.stbPlay("https://source.invalid/live/stream");
+    liveResetError(players, "playlistUnchangedError", false);
+    assert.equal(players.length, 1);
+    assert.equal(players[0].destroyCalls, 0);
+    assert.equal(timers.size, 1);
+    nextRetry(timers)();
+    assert.deepEqual(
+        players[0].startLoads,
+        [-1],
+        "an unstarted engine re-applies the live sync position"
+    );
+    assert.equal(players[0].destroyCalls, 0);
+    livePlaylistAdvanced(players);
+    assert.equal(timers.size, 0);
+    assert.equal(players.length, 1);
+    assert.equal(players[0].destroyCalls, 0);
+    w.stbStop();
+});
+test("live HLS without an .m3u8 suffix still gates the first frame on webOS", () => {
+    const { w, players } = fixture();
+    w.ott_device = "lg/webos";
+    w.playerMode = 1;
+    w.stbPlay("https://source.invalid/live/stream");
+    players[0].events.manifest();
+    assert.equal(
+        w.video.playCalls,
+        0,
+        "the live start gate waits for buffered media"
+    );
+    w.video.buffered = { end: () => 3, length: 1, start: () => 0 };
+    for (const callback of w.video.listeners.progress || []) callback();
+    assert.equal(
+        w.video.playCalls,
+        1,
+        "the gate starts once two seconds are buffered"
+    );
+    w.stbStop();
+});
 test("live reset budget renews after a healthy window", () => {
     const { w, players, timers } = liveResetFixture();
     w.stbPlay("https://source.invalid/live.m3u8");

@@ -2668,7 +2668,9 @@ function startCorePlayback(
     // A stream is live unless the caller asked for a positive archive offset.
     var coreLive = owner ? !!owner.live : !(position && position > 0);
     // Only HLS live streams gate the first frame; MP4/MPD keep immediate play().
-    var coreLiveHls = coreLive && /\.m3u8(?:[?#]|$)/i.test(url) && !nativeFile;
+    // The hls.js engine already proves HLS, including proxy URLs without an
+    // .m3u8 suffix or MAG gateways that carry it in the query string.
+    var coreLiveHls = coreLive && useHls && !nativeFile;
     var bufferPolicy = coreBufferPolicy(
         window,
         url,
@@ -2769,7 +2771,7 @@ function startCorePlayback(
                     livePlaylistTimer = null;
                     if (!currentHls() || livePlaylistNudges < 0) return;
                     if (
-                        livePlaylistNudges >= 8 ||
+                        livePlaylistNudges >= 6 ||
                         (video &&
                             !video.paused &&
                             video.readyState < 3 &&
@@ -2793,7 +2795,7 @@ function startCorePlayback(
                         return;
                     }
                     scheduleLivePlaylistNudge();
-                }, 1000);
+                }, 2000);
             };
             var bitrateMeter = createCoreHlsBitrateMeter();
             _coreHlsBitrate = bitrateMeter;

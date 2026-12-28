@@ -795,8 +795,8 @@ const LIVE_START_SINGLE_ALLOWANCE = Object.freeze({
 // momentarily unchanged playlist keeps the engine and buffer playing while a
 // bounded grace nudges the playlist reload from the current position; a reset
 // after shown playback starts one target duration behind the live edge.
-// Measured entry 1253760/383205 -> 1254294/383373 raw/gzip on Node 24.24.0
-// zlib level 9 (delta 534/168).
+// Measured entry 1253760/383205 -> 1254268/383378 raw/gzip on Node 24.24.0
+// zlib level 9 (delta 508/173).
 const LIVE_PLAYLIST_RESET_ALLOWANCE = Object.freeze({
     entry: Object.freeze({ bytes: 1024, gzipBytes: 200 }),
 });
