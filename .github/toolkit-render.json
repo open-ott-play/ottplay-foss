@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": "venus-os-ci-toolkit/scripts/install_release.py",
-  "revision": "785e348627ddb5a70c51c3e7aa84c2d59051a5b0",
+  "revision": "571834aa0b22f702ce683ac6d2cf3ceb8070a8a1",
   "channel": "stable",
   "files": {
     ".githooks/commit-msg": "be8170622f15f3fac8f63f93bfb11ba07e69e7499dd8e55dcff05aec9c0828c7",
@@ -46,7 +46,7 @@
     ".github/release-tests/test_version_plan.py": "b862e47af5f3d36ed4d04b0f8f9f4eabf98b901d6805cb74cd0f6c59d4c2b7e7",
     ".github/release-tests/test_version_receipt.py": "df59be8ddc9b0def6036e6e1b76f1aecbcee2a98e64e76ffd71aadcecbe469bb",
     ".github/release-tests/test_version_state.py": "4442f9a3b15000c280344e6fd2ebfc4b4b77a7f6ac8d0ba85764e4098142c3e6",
-    ".github/release-tests/test_versioned_release.py": "d42cf132ab4599571fa3576f1eed244660bb3a1a4ee2305c5a75300d662c00f9",
+    ".github/release-tests/test_versioned_release.py": "fe51489e76f17f25b99de1373224bda273ebe4813b9361d2e8cb02946ade367c",
     ".github/requirements-workflow-contracts.txt": "e703144716a72ea91b993b49f9741535dab4c90ee55a69009852da4f70477506",
     ".github/workflow-tests/test_merger_transport_pairing.py": "f51486ca1fe2bba780294aa733baef2ec5663a854dfcdede40ebb79a9585bac2",
     ".github/workflow-tests/test_workflow_yaml_contracts.py": "28cf5d9aad6d6a2850b027b0e2e1ee0c773208265c3784e256ed648cee8e2928",
