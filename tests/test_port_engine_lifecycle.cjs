@@ -125,6 +125,8 @@ function fixture() {
     Hls.Events = {
         AUDIO_TRACKS_UPDATED: "audio",
         ERROR: "error",
+        FRAG_BUFFERED: "fragBuffered",
+        LEVEL_LOADED: "levelLoaded",
         MANIFEST_PARSED: "manifest",
         SUBTITLE_TRACKS_UPDATED: "subtitles",
     };
@@ -4137,6 +4139,11 @@ function liveResetFixture() {
     };
     w.clearTimeout = (id) => timers.delete(id);
     w.playerMode = 1;
+    w.__ottStreamPolicy.capture = () => ({
+        active: () => true,
+        id: "live",
+        live: true,
+    });
     return { players, timers, w };
 }
 function liveResetError(players, details, fatal = true, parent) {
@@ -4153,11 +4160,7 @@ function nextRetry(timers) {
     timers.delete(id);
     return retry;
 }
-for (const detail of [
-    "levelParsingError",
-    "playlistUnchangedError",
-    "levelEmptyError",
-]) {
+for (const detail of ["levelParsingError", "levelEmptyError"]) {
     test(
         "live HLS " +
             detail +
@@ -4165,12 +4168,9 @@ for (const detail of [
         () => {
             const { w, players, timers } = liveResetFixture();
             w.stbPlay("https://source.invalid/live.m3u8");
-            // hls.js never promotes an unchanged live playlist to fatal; the
-            // reset must also run for the real event.
-            const fatal = detail !== "playlistUnchangedError";
             for (let attempt = 0; attempt < 3; attempt++) {
                 const player = players.at(-1);
-                liveResetError(players, detail, fatal);
+                liveResetError(players, detail);
                 assert.equal(player.destroyCalls, 1);
                 assert.equal(
                     player.startLoads.length,
@@ -4193,7 +4193,7 @@ for (const detail of [
                 assert.equal(w.__ottStreamPolicy.snapshot().state, "retrying");
             }
             const exhausted = players.at(-1);
-            liveResetError(players, detail, fatal);
+            liveResetError(players, detail);
             assert.equal(exhausted.destroyCalls, 1);
             assert.equal(timers.size, 0, "the live reset budget is finite");
             assert.equal(w.__ottStreamPolicy.snapshot().state, "failed");
@@ -4201,6 +4201,125 @@ for (const detail of [
         }
     );
 }
+function livePlaylistAdvanced(players, details = {}) {
+    players.at(-1).events.levelLoaded(null, {
+        details: { advanced: true, updated: true, misses: 0, ...details },
+    });
+}
+test("live HLS playlistUnchangedError keeps the engine and waits for the playlist to advance", () => {
+    const { w, players, timers } = liveResetFixture();
+    w.stbPlay("https://source.invalid/live.m3u8");
+    w.video.readyState = 4;
+    w.video.currentTime = 12;
+    liveResetError(players, "playlistUnchangedError", false);
+    assert.equal(players[0].destroyCalls, 0);
+    assert.equal(players.length, 1);
+    assert.equal(timers.size, 1, "a bounded playlist nudge is scheduled");
+    players[0].events.levelLoaded(null, {
+        details: { advanced: false, updated: false, misses: 4 },
+    });
+    assert.equal(
+        timers.size,
+        1,
+        "an unchanged playlist load keeps the grace wait"
+    );
+    liveResetError(players, "playlistUnchangedError", false);
+    assert.equal(timers.size, 1, "a repeated freeze keeps one grace wait");
+    nextRetry(timers)();
+    assert.deepEqual(
+        players[0].startLoads,
+        [12],
+        "the engine reloads the playlist from the current position"
+    );
+    assert.equal(players[0].destroyCalls, 0);
+    assert.equal(w.video.currentTime, 12);
+    livePlaylistAdvanced(players);
+    assert.equal(timers.size, 0, "an advancing playlist ends the grace wait");
+    assert.equal(players.length, 1);
+    assert.equal(players[0].destroyCalls, 0);
+    w.stbStop();
+});
+test("live HLS playlistUnchangedError resets only after the playlist stays frozen past the grace", () => {
+    const { w, players, timers } = liveResetFixture();
+    w.stbPlay("https://source.invalid/live.m3u8");
+    w.video.readyState = 4;
+    w.video.currentTime = 12;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const player = players.at(-1);
+        liveResetError(players, "playlistUnchangedError", false);
+        assert.equal(player.destroyCalls, 0);
+        assert.equal(timers.size, 1);
+        let guard = 0;
+        while (player.destroyCalls === 0 && guard++ < 50) {
+            assert.equal(timers.size, 1);
+            nextRetry(timers)();
+        }
+        assert.equal(player.destroyCalls, 1, "a frozen playlist resets");
+        assert.equal(timers.size, 1, "the reset schedules a retry");
+        nextRetry(timers)();
+        const replacement = players.at(-1);
+        assert.equal(players.length, attempt + 2);
+        assert.equal(replacement.url, "https://source.invalid/live.m3u8");
+        assert.ok(
+            !(replacement.config.startPosition > 0),
+            "the new engine starts from the live edge"
+        );
+        assert.equal(
+            replacement.config.liveSyncDurationCount,
+            1,
+            "a reset after shown playback starts one duration behind the edge"
+        );
+        assert.equal(w.__ottStreamPolicy.snapshot().state, "retrying");
+        w.video.readyState = 4;
+        w.video.currentTime = 12;
+    }
+    const exhausted = players.at(-1);
+    liveResetError(players, "playlistUnchangedError", false);
+    let guard = 0;
+    while (exhausted.destroyCalls === 0 && guard++ < 50) nextRetry(timers)();
+    assert.equal(exhausted.destroyCalls, 1);
+    assert.equal(timers.size, 0, "the live reset budget is finite");
+    assert.equal(w.__ottStreamPolicy.snapshot().state, "failed");
+    w.stbStop();
+});
+test("live HLS playlistUnchangedError resets when the buffer is exhausted", () => {
+    const { w, players, timers } = liveResetFixture();
+    w.stbPlay("https://source.invalid/live.m3u8");
+    w.video.readyState = 2;
+    w.video.currentTime = 12;
+    w.video.paused = false;
+    liveResetError(players, "playlistUnchangedError", false);
+    assert.equal(players[0].destroyCalls, 0);
+    assert.equal(timers.size, 1);
+    nextRetry(timers)();
+    assert.equal(players[0].destroyCalls, 1);
+    assert.equal(players[0].startLoads.length, 0);
+    assert.equal(timers.size, 1, "the reset schedules a retry");
+    nextRetry(timers)();
+    assert.equal(players.length, 2);
+    assert.ok(!(players[1].config.startPosition > 0));
+    assert.equal(players[1].config.liveSyncDurationCount, 1);
+    w.stbStop();
+});
+test("live HLS playlistUnchangedError does not replay the first segment on a transient freeze", () => {
+    const { w, players, timers } = liveResetFixture();
+    w.stbPlay("https://source.invalid/live.m3u8");
+    w.video.readyState = 4;
+    w.video.currentTime = 12;
+    liveResetError(players, "playlistUnchangedError", false);
+    assert.equal(players.length, 1);
+    assert.equal(players[0].destroyCalls, 0);
+    nextRetry(timers)();
+    assert.deepEqual(players[0].startLoads, [12]);
+    assert.equal(players[0].destroyCalls, 0);
+    assert.equal(w.video.currentTime, 12);
+    livePlaylistAdvanced(players);
+    assert.equal(timers.size, 0);
+    assert.equal(players.length, 1);
+    assert.equal(players[0].destroyCalls, 0);
+    assert.equal(w.video.currentTime, 12);
+    w.stbStop();
+});
 test("live reset budget renews after a healthy window", () => {
     const { w, players, timers } = liveResetFixture();
     w.stbPlay("https://source.invalid/live.m3u8");

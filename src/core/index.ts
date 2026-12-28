@@ -1861,6 +1861,7 @@ function startCoreEngine(
     }
     // Shaka detach is asynchronous and may otherwise clear the next engine's src.
     var revision = 0;
+    var liveShownHint = 0;
     var droppedHttp = transient
         ? undefined
         : (coreCall(
@@ -2067,9 +2068,10 @@ function startCoreEngine(
                         (transient || plexHint === "file" || localFile)),
                 (!transient && plexHint === "mse") || !!coreCompat(url),
                 false,
-                0,
+                liveShownHint,
                 metadata
             );
+            liveShownHint = 0;
             if (
                 localFile &&
                 !transient &&
@@ -2211,6 +2213,8 @@ function startCoreEngine(
                               resumePosition !== undefined
                                   ? resumePosition
                                   : position;
+                      else if (resumePosition && resumePosition > 0)
+                          liveShownHint = resumePosition;
                       video.pause();
                       // Shaka must finish its own pending MediaSource transition.
                       if (!_coreShakaTeardown) video.removeAttribute("src");
@@ -2609,7 +2613,7 @@ function startCorePlayback(
                     nativeFile,
                     forceMse,
                     requestedPreference === playerMode,
-                    0,
+                    liveShown,
                     playbackMeta
                 );
             });
@@ -2735,8 +2739,20 @@ function startCorePlayback(
             var currentHls = function (): boolean {
                 return session === _playSession && hlsInstance === playbackHls;
             };
+            var livePlaylistTimer: any = null;
+            var livePlaylistNudges = 0;
+            var livePlaylistFrozen = false;
+            var clearLivePlaylistWait = function (): void {
+                if (livePlaylistTimer !== null) {
+                    clearTimeout(livePlaylistTimer);
+                    livePlaylistTimer = null;
+                }
+                livePlaylistFrozen = false;
+                livePlaylistNudges = 0;
+            };
             var detachHls = function (): void {
                 if (!currentHls()) return;
+                clearLivePlaylistWait();
                 if (_r) _r.cancel();
                 _r = null;
                 hlsInstance = null;
@@ -2752,6 +2768,54 @@ function startCorePlayback(
                 coreStreamFailure(kind, status, position);
                 detachHls();
             };
+            var LIVE_PLAYLIST_NUDGE_MS = 1000;
+            var LIVE_PLAYLIST_MAX_NUDGES = 8;
+            var livePlaylistBufferExhausted = function (): boolean {
+                if (
+                    !video ||
+                    video.paused ||
+                    video.readyState >= 3 ||
+                    !(video.currentTime > 0)
+                )
+                    return false;
+                return coreBufferedAhead(video) <= 0;
+            };
+            var resetLivePlaylist = function (): void {
+                clearLivePlaylistWait();
+                failHls("live-reset");
+            };
+            var scheduleLivePlaylistNudge = function (): void {
+                if (livePlaylistTimer !== null) clearTimeout(livePlaylistTimer);
+                livePlaylistTimer = setTimeout(function (): void {
+                    livePlaylistTimer = null;
+                    if (!currentHls() || !livePlaylistFrozen) return;
+                    if (
+                        livePlaylistBufferExhausted() ||
+                        livePlaylistNudges >= LIVE_PLAYLIST_MAX_NUDGES
+                    ) {
+                        resetLivePlaylist();
+                        return;
+                    }
+                    livePlaylistNudges++;
+                    try {
+                        playbackHls.startLoad(
+                            coreRecoveryStartPosition(
+                                video ? video.currentTime : 0
+                            )
+                        );
+                    } catch (_) {
+                        resetLivePlaylist();
+                        return;
+                    }
+                    scheduleLivePlaylistNudge();
+                }, LIVE_PLAYLIST_NUDGE_MS);
+            };
+            var waitForLivePlaylist = function (): void {
+                if (livePlaylistFrozen) return;
+                livePlaylistFrozen = true;
+                livePlaylistNudges = 0;
+                scheduleLivePlaylistNudge();
+            };
             var bitrateMeter = createCoreHlsBitrateMeter();
             _coreHlsBitrate = bitrateMeter;
             hlsInstance.on(
@@ -2766,6 +2830,20 @@ function startCorePlayback(
                 var gateCheck = (window as any).__ottCoreStartGateCheck;
                 if (gateCheck) gateCheck();
             });
+            hlsInstance.on(
+                Hls.Events.LEVEL_LOADED,
+                function (_event: any, data: any) {
+                    if (!currentHls()) return;
+                    var details = data && data.details;
+                    if (
+                        details &&
+                        (details.advanced ||
+                            details.updated ||
+                            details.misses === 0)
+                    )
+                        clearLivePlaylistWait();
+                }
+            );
             if (
                 window.__ottDebug &&
                 window.__ottDebug.enabled &&
@@ -2795,7 +2873,11 @@ function startCorePlayback(
                     !_isArchive &&
                     !trackPlaylist
                 ) {
-                    failHls("live-reset");
+                    // A momentarily unchanged live playlist is not an encoder
+                    // restart: keep the current engine and its buffer playing
+                    // while nudging hls.js to reload the playlist. Reset only
+                    // after a bounded grace or when the buffer runs dry.
+                    waitForLivePlaylist();
                     return;
                 }
                 if (data.fatal) {
