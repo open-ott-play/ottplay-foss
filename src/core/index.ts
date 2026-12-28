@@ -2740,15 +2740,11 @@ function startCorePlayback(
                 return session === _playSession && hlsInstance === playbackHls;
             };
             var livePlaylistTimer: any = null;
-            var livePlaylistNudges = 0;
-            var livePlaylistFrozen = false;
+            var livePlaylistNudges = -1;
             var clearLivePlaylistWait = function (): void {
-                if (livePlaylistTimer !== null) {
-                    clearTimeout(livePlaylistTimer);
-                    livePlaylistTimer = null;
-                }
-                livePlaylistFrozen = false;
-                livePlaylistNudges = 0;
+                if (livePlaylistTimer !== null) clearTimeout(livePlaylistTimer);
+                livePlaylistTimer = null;
+                livePlaylistNudges = -1;
             };
             var detachHls = function (): void {
                 if (!currentHls()) return;
@@ -2768,32 +2764,20 @@ function startCorePlayback(
                 coreStreamFailure(kind, status, position);
                 detachHls();
             };
-            var LIVE_PLAYLIST_NUDGE_MS = 1000;
-            var LIVE_PLAYLIST_MAX_NUDGES = 8;
-            var livePlaylistBufferExhausted = function (): boolean {
-                if (
-                    !video ||
-                    video.paused ||
-                    video.readyState >= 3 ||
-                    !(video.currentTime > 0)
-                )
-                    return false;
-                return coreBufferedAhead(video) <= 0;
-            };
-            var resetLivePlaylist = function (): void {
-                clearLivePlaylistWait();
-                failHls("live-reset");
-            };
             var scheduleLivePlaylistNudge = function (): void {
-                if (livePlaylistTimer !== null) clearTimeout(livePlaylistTimer);
                 livePlaylistTimer = setTimeout(function (): void {
                     livePlaylistTimer = null;
-                    if (!currentHls() || !livePlaylistFrozen) return;
+                    if (!currentHls() || livePlaylistNudges < 0) return;
                     if (
-                        livePlaylistBufferExhausted() ||
-                        livePlaylistNudges >= LIVE_PLAYLIST_MAX_NUDGES
+                        livePlaylistNudges >= 8 ||
+                        (video &&
+                            !video.paused &&
+                            video.readyState < 3 &&
+                            video.currentTime > 0 &&
+                            coreBufferedAhead(video) <= 0)
                     ) {
-                        resetLivePlaylist();
+                        clearLivePlaylistWait();
+                        failHls("live-reset");
                         return;
                     }
                     livePlaylistNudges++;
@@ -2804,17 +2788,12 @@ function startCorePlayback(
                             )
                         );
                     } catch (_) {
-                        resetLivePlaylist();
+                        clearLivePlaylistWait();
+                        failHls("live-reset");
                         return;
                     }
                     scheduleLivePlaylistNudge();
-                }, LIVE_PLAYLIST_NUDGE_MS);
-            };
-            var waitForLivePlaylist = function (): void {
-                if (livePlaylistFrozen) return;
-                livePlaylistFrozen = true;
-                livePlaylistNudges = 0;
-                scheduleLivePlaylistNudge();
+                }, 1000);
             };
             var bitrateMeter = createCoreHlsBitrateMeter();
             _coreHlsBitrate = bitrateMeter;
@@ -2877,7 +2856,10 @@ function startCorePlayback(
                     // restart: keep the current engine and its buffer playing
                     // while nudging hls.js to reload the playlist. Reset only
                     // after a bounded grace or when the buffer runs dry.
-                    waitForLivePlaylist();
+                    if (livePlaylistNudges < 0) {
+                        livePlaylistNudges = 0;
+                        scheduleLivePlaylistNudge();
+                    }
                     return;
                 }
                 if (data.fatal) {

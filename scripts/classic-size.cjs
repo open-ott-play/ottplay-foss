@@ -791,10 +791,14 @@ const LIVE_START_SINGLE_ALLOWANCE = Object.freeze({
 // freezes or empties the live playlist, and hls.js cannot merge the new
 // timeline. Recreate the live engine at the live edge within a bounded budget,
 // including the non-fatal unchanged-playlist report hls.js never promotes,
-// the track-playlist guard and the playback-observed reset budget.
-// Measured entry 1237794/378289 raw/gzip with the reset routing in place.
+// the track-playlist guard and the playback-observed reset budget. A
+// momentarily unchanged playlist keeps the engine and buffer playing while a
+// bounded grace nudges the playlist reload from the current position; a reset
+// after shown playback starts one target duration behind the live edge.
+// Measured entry 1253760/383205 -> 1254294/383373 raw/gzip on Node 24.24.0
+// zlib level 9 (delta 534/168).
 const LIVE_PLAYLIST_RESET_ALLOWANCE = Object.freeze({
-    entry: Object.freeze({ bytes: 480, gzipBytes: 32 }),
+    entry: Object.freeze({ bytes: 1024, gzipBytes: 200 }),
 });
 // Native text editor: Play/Pause/PlayPause saves like Enter on the Set control,
 // the key handler lets those media keys through a focused input without
