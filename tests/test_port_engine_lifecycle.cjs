@@ -120,6 +120,12 @@ function fixture() {
         this.audioTrack = 0;
         this.destroyCalls = 0;
         this.startLoads = [];
+        this.levelController = {
+            startLoadCalls: 0,
+            startLoad() {
+                this.startLoadCalls++;
+            },
+        };
         players.push(this);
     }
     Hls.Events = {
@@ -4226,10 +4232,15 @@ test("live HLS playlistUnchangedError keeps the engine and waits for the playlis
     liveResetError(players, "playlistUnchangedError", false);
     assert.equal(timers.size, 1, "a repeated freeze keeps one grace wait");
     nextRetry(timers)();
-    assert.deepEqual(
-        players[0].startLoads,
-        [12],
-        "the engine reloads the playlist from the current position"
+    assert.equal(
+        players[0].levelController.startLoadCalls,
+        1,
+        "the engine reloads only the playlist"
+    );
+    assert.equal(
+        players[0].startLoads.length,
+        0,
+        "the nudge does not restart the stream controller and abort fragments"
     );
     assert.equal(players[0].destroyCalls, 0);
     assert.equal(w.video.currentTime, 12);
@@ -4310,7 +4321,8 @@ test("live HLS playlistUnchangedError does not replay the first segment on a tra
     assert.equal(players.length, 1);
     assert.equal(players[0].destroyCalls, 0);
     nextRetry(timers)();
-    assert.deepEqual(players[0].startLoads, [12]);
+    assert.equal(players[0].levelController.startLoadCalls, 1);
+    assert.equal(players[0].startLoads.length, 0);
     assert.equal(players[0].destroyCalls, 0);
     assert.equal(w.video.currentTime, 12);
     livePlaylistAdvanced(players);
@@ -4328,16 +4340,47 @@ test("live HLS playlistUnchangedError tolerates a late engine start on an extens
     assert.equal(players[0].destroyCalls, 0);
     assert.equal(timers.size, 1);
     nextRetry(timers)();
-    assert.deepEqual(
-        players[0].startLoads,
-        [-1],
-        "an unstarted engine re-applies the live sync position"
-    );
+    assert.equal(players[0].levelController.startLoadCalls, 1);
+    assert.equal(players[0].startLoads.length, 0);
     assert.equal(players[0].destroyCalls, 0);
     livePlaylistAdvanced(players);
     assert.equal(timers.size, 0);
     assert.equal(players.length, 1);
     assert.equal(players[0].destroyCalls, 0);
+    w.stbStop();
+});
+test("live HLS playlistUnchangedError falls back to startLoad without a level controller", () => {
+    const { w, players, timers } = liveResetFixture();
+    w.stbPlay("https://source.invalid/live.m3u8");
+    w.video.readyState = 4;
+    w.video.currentTime = 12;
+    delete players[0].levelController;
+    liveResetError(players, "playlistUnchangedError", false);
+    nextRetry(timers)();
+    assert.deepEqual(players[0].startLoads, [12]);
+    assert.equal(players[0].destroyCalls, 0);
+    w.stbStop();
+});
+test("live reset keeps the shown-playback hint when a replacement fails before a frame", () => {
+    const { w, players, timers } = liveResetFixture();
+    w.stbPlay("https://source.invalid/live.m3u8");
+    w.video.readyState = 4;
+    w.video.currentTime = 12;
+    function freezeUntilReset(player) {
+        liveResetError(players, "playlistUnchangedError", false);
+        let guard = 0;
+        while (player.destroyCalls === 0 && guard++ < 50) nextRetry(timers)();
+        assert.equal(player.destroyCalls, 1);
+        nextRetry(timers)();
+    }
+    freezeUntilReset(players[0]);
+    assert.equal(players.length, 2);
+    assert.equal(players[1].config.liveSyncDurationCount, 1);
+    w.video.readyState = 0;
+    w.video.currentTime = 0;
+    freezeUntilReset(players[1]);
+    assert.equal(players.length, 3);
+    assert.equal(players[2].config.liveSyncDurationCount, 1);
     w.stbStop();
 });
 test("live HLS without an .m3u8 suffix still gates the first frame on webOS", () => {

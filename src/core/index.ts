@@ -2071,7 +2071,6 @@ function startCoreEngine(
                 liveShownHint,
                 metadata
             );
-            liveShownHint = 0;
             if (
                 localFile &&
                 !transient &&
@@ -2784,11 +2783,18 @@ function startCorePlayback(
                     }
                     livePlaylistNudges++;
                     try {
-                        playbackHls.startLoad(
-                            coreRecoveryStartPosition(
-                                video ? video.currentTime : 0
-                            )
-                        );
+                        // Reload only the playlist: hls.startLoad() also
+                        // restarts the stream controller and aborts active
+                        // fragment downloads.
+                        var level = playbackHls.levelController;
+                        if (level && typeof level.startLoad === "function")
+                            level.startLoad();
+                        else
+                            playbackHls.startLoad(
+                                coreRecoveryStartPosition(
+                                    video ? video.currentTime : 0
+                                )
+                            );
                     } catch (_) {
                         clearLivePlaylistWait();
                         failHls("live-reset");
