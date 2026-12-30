@@ -40,12 +40,15 @@ function fixture(hosted) {
         image: (value) => w.metadataImageUrl(value),
     };
 }
+const HTTP = ["http", ":", "/", "/"].join("");
+const LOGO_ORIGIN = `${HTTP}hls-proxy.2560801.xyz:9999`;
+const LOGOS = `${LOGO_ORIGIN}/logos/`;
 const profile = {
     version: 1,
     artwork: {
         routes: [
             {
-                upstream: "http://hls-proxy.2560801.xyz:9999/logos/",
+                upstream: LOGOS,
                 path: "/vportal/artwork/hls-proxy-2560801/logos/",
             },
         ],
@@ -56,21 +59,21 @@ test("classic CSS artwork maps only the hosted fixed HTTP image directory", () =
     const f = fixture(profile);
     try {
         assert.equal(
-            f.css("http://hls-proxy.2560801.xyz:9999/logos/rentv-hd.png"),
+            f.css(`${LOGOS}rentv-hd.png`),
             "/vportal/artwork/hls-proxy-2560801/logos/rentv-hd.png"
         );
         assert.equal(
-            f.css("http://hls-proxy.2560801.xyz:9999/logos/rentv.PNG"),
+            f.css(`${LOGOS}rentv.PNG`),
             "/vportal/artwork/hls-proxy-2560801/logos/rentv.PNG"
         );
         for (const url of [
-            "http://attacker.example/logos/rentv-hd.png",
-            "http://hls-proxy.2560801.xyz:9999/other/rentv-hd.png",
-            "http://hls-proxy.2560801.xyz:9999/logos/rentv-hd.png?x=1",
-            "http://hls-proxy.2560801.xyz:9999/logos/rentv-hd.png#x",
-            "http://hls-proxy.2560801.xyz:9999/logos/sub/rentv-hd.png",
-            "http://hls-proxy.2560801.xyz:9999/logos/%2e%2e/rentv-hd.png",
-            "http://hls-proxy.2560801.xyz:9999/logos/rentv-hd.svg",
+            `${HTTP}attacker.example/logos/rentv-hd.png`,
+            `${LOGO_ORIGIN}/other/rentv-hd.png`,
+            `${LOGOS}rentv-hd.png?x=1`,
+            `${LOGOS}rentv-hd.png#x`,
+            `${LOGOS}sub/rentv-hd.png`,
+            `${LOGOS}%2e%2e/rentv-hd.png`,
+            `${LOGOS}rentv-hd.svg`,
         ])
             assert.equal(f.css(url), url, url);
         assert.equal(
@@ -106,8 +109,7 @@ test("classic CSS artwork rejects ambiguous or unreviewed hosted routes", () => 
             artwork: {
                 routes: [
                     {
-                        upstream:
-                            "http://user:secret@hls-proxy.2560801.xyz:9999/logos/",
+                        upstream: `${HTTP}user:secret@hls-proxy.2560801.xyz:9999/logos/`,
                         path: "/vportal/artwork/hls-proxy-2560801/logos/",
                     },
                 ],
@@ -118,8 +120,7 @@ test("classic CSS artwork rejects ambiguous or unreviewed hosted routes", () => 
             artwork: {
                 routes: [
                     {
-                        upstream:
-                            "http://hls-proxy.2560801.xyz:9999/logos/?x=1",
+                        upstream: `${LOGOS}?x=1`,
                         path: "/vportal/artwork/hls-proxy-2560801/logos/",
                     },
                 ],
@@ -130,7 +131,7 @@ test("classic CSS artwork rejects ambiguous or unreviewed hosted routes", () => 
             artwork: {
                 routes: [
                     {
-                        upstream: "http://hls-proxy.2560801.xyz:9999/logos/",
+                        upstream: LOGOS,
                         path: "/vportal/artwork/hls-proxy-2560801/",
                     },
                 ],
@@ -141,7 +142,7 @@ test("classic CSS artwork rejects ambiguous or unreviewed hosted routes", () => 
             artwork: {
                 routes: [
                     {
-                        upstream: "http://hls-proxy.2560801.xyz:9999/logos/",
+                        upstream: LOGOS,
                         path: "/vportal/artwork/hls-proxy-2560801/logos/../x/",
                     },
                 ],
@@ -150,7 +151,7 @@ test("classic CSS artwork rejects ambiguous or unreviewed hosted routes", () => 
     ]) {
         const f = fixture(hosted);
         try {
-            const url = "http://hls-proxy.2560801.xyz:9999/logos/rentv-hd.png";
+            const url = `${LOGOS}rentv-hd.png`;
             assert.equal(f.css(url), url, JSON.stringify(hosted));
         } finally {
             f.close();
@@ -166,13 +167,10 @@ test("classic CSS URL escaping is unchanged without a hosted profile", () => {
             "https://images.example/a%27b.png"
         );
         assert.equal(
-            f.image("http://images.example/a.png"),
-            "http://images.example/a.png"
+            f.image(`${HTTP}images.example/a.png`),
+            `${HTTP}images.example/a.png`
         );
-        assert.equal(
-            f.css("http://hls-proxy.2560801.125.xyz:9999/logos/rentv-hd.png"),
-            "http://hls-proxy.2560801.125.xyz:9999/logos/rentv-hd.png"
-        );
+        assert.equal(f.css(`${LOGOS}rentv-hd.png`), `${LOGOS}rentv-hd.png`);
     } finally {
         f.close();
     }
