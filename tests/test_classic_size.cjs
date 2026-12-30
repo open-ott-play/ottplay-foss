@@ -7803,7 +7803,7 @@ try {
         "x".repeat(BUDGET.bytes + 1 - Buffer.byteLength(iconSource));
     const iconPrefix = iconSource.repeat(4096);
     const densePayload = Buffer.concat(
-        Array.from({ length: 12000 }, (_, index) =>
+        Array.from({ length: 20000 }, (_, index) =>
             crypto.createHash("sha256").update(String(index)).digest()
         )
     ).toString("base64");
