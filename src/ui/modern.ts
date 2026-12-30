@@ -586,7 +586,9 @@ function createModernInterface(w: any) {
     }
     function providerRailAvailable(): boolean {
         var catalog = providerCatalog;
-        return !!(catalog && catalog.active().length);
+        // A single provider needs no switcher; keeping the rail out of the
+        // focus path preserves the existing first-row Up navigation.
+        return !!(catalog && catalog.active().length > 1);
     }
     function activeProviderIndex(): number {
         if (!providerRailAvailable()) return -1;
@@ -640,7 +642,7 @@ function createModernInterface(w: any) {
             return;
         }
         var folders = catalog.active();
-        if (!folders.length) {
+        if (folders.length <= 1) {
             nav.hidden = true;
             nav.textContent = "";
             providerRailFocus = -1;
