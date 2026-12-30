@@ -284,7 +284,7 @@ test("successful mode changes only repaint and keep one renderer instance", () =
     }
 });
 
-function rendererFixture() {
+function rendererFixture(extra = {}) {
     const dom = new JSDOM(
         '<div id="listIn"></div><div id="listDetail"></div>',
         {
@@ -313,6 +313,7 @@ function rendererFixture() {
         selIndex: 3450,
         settings: { interfaceMode: 1 },
         sUiFontScale: 100,
+        ...extra,
     });
     w.eval(compile("src/ui/modern-artwork.ts"));
     w.eval(compile("src/ui/modern.ts"));
@@ -543,8 +544,8 @@ test("live artwork comes from the same provider projection as the Classic list",
     }
 });
 
-function shellFixture() {
-    const f = rendererFixture();
+function shellFixture(extra = {}) {
+    const f = rendererFixture(extra);
     const doc = f.w.document;
     const list = doc.createElement("section");
     list.id = "list";
@@ -1778,8 +1779,13 @@ test("Modern fallback summary keeps quoted untrusted text and its text node acro
     }
 });
 
-function categoryShelfFixture(large = false, normal = false, options = {}) {
-    const f = shellFixture();
+function categoryShelfFixture(
+    large = false,
+    normal = false,
+    options = {},
+    extra = {}
+) {
+    const f = shellFixture(extra);
     const groups = [
         {
             id: "first",
@@ -2784,8 +2790,35 @@ test("Modern provider rail lists folders, navigates lazily and opens through the
     }
 });
 
+test("Modern favorite toggle delegates when no provider preview is focused", () => {
+    const calls = [];
+    const f = shellFixture({
+        __ottToggleKeyboardFavorite: () => {
+            calls.push("toggle");
+            return true;
+        },
+    });
+    try {
+        assert.equal(f.w.__ottToggleKeyboardFavorite(), true);
+        assert.deepEqual(calls, ["toggle"]);
+    } finally {
+        f.dom.window.close();
+    }
+});
+
 test("Modern home renders provider preview shelves beside active categories with focus memory and canonical play", () => {
-    const f = categoryShelfFixture();
+    let favoriteToggles = 0;
+    const f = categoryShelfFixture(
+        false,
+        false,
+        {},
+        {
+            __ottToggleKeyboardFavorite: () => {
+                favoriteToggles++;
+                return true;
+            },
+        }
+    );
     const shelf = (providerId, providerLabel, categoryId, items) => ({
         categoryId,
         id: `${providerId}/${categoryId}`,
@@ -2900,6 +2933,23 @@ test("Modern home renders provider preview shelves beside active categories with
             "third",
             "host catalogue selection is untouched"
         );
+        for (const id of [
+            "info",
+            "picture-in-picture",
+            "stop",
+            "pause",
+            "guide",
+            "red",
+            "blue",
+            "yellow",
+            "tools",
+            "favorites",
+        ])
+            assert.equal(f.key(id), true);
+        assert.equal(hookCalls.length, 0);
+        assert.equal(played.length, 0);
+        assert.equal(f.w.__ottToggleKeyboardFavorite(), true);
+        assert.equal(favoriteToggles, 0);
         const heroPlay = f.doc.querySelector(
             '.modern-hero-action[data-modern-hero-action="play"]'
         );
@@ -2967,6 +3017,10 @@ test("Modern home renders provider preview shelves beside active categories with
         assert.notEqual(f.state.layout, before);
         assert.equal(f.key("down"), true);
         assert.equal(heroTitle(), "Portal Series");
+        assert.equal(f.key("play"), true);
+        assert.equal(hookCalls.length, 4);
+        assert.equal(hookCalls[3].itemId, "v3");
+        assert.deepEqual(played[3], ["vportal", "v3", "media"]);
         f.api.hide();
         assert(cancelCalls > 0);
     } finally {

@@ -649,6 +649,48 @@ test("provider play switches provider, waits for readiness and aborts stale load
         f.dom.window.close();
     }
 });
+test("provider play accepts the catalogue load published after asynchronous provider initialization", () => {
+    const f = playFixture(
+        {},
+        {
+            select() {
+                f.w.__ottActiveProviderDriver = null;
+                f.w.__ottCommandChannelLoad = {};
+                f.w.commandChannelsReady = false;
+                return true;
+            },
+        }
+    );
+    try {
+        f.w.channels = { c1: liveRow("a1") };
+        f.w.cats = { News: ["c1"] };
+        f.w.catsArray = ["News"];
+        assert.equal(
+            f.instance({ providerId: "b", itemId: "b1", kind: "live" }),
+            true
+        );
+        assert.deepEqual(f.calls.select, [1]);
+        // The async asset load mounts the driver, then providerReady starts
+        // loadChannels with a fresh token before readiness.
+        f.advance(40);
+        f.w.__ottActiveProviderDriver = { id: "b" };
+        f.w.__ottCommandChannelLoad = {};
+        f.w.channels = { c2: liveRow("b1") };
+        f.w.cats = { Films: ["c2"] };
+        f.w.catsArray = ["Films"];
+        f.advance(40);
+        assert.equal(f.calls.playChannel.length, 0);
+        assert.deepEqual(f.calls.settled, []);
+        f.w.commandChannelsReady = true;
+        f.advance(40);
+        assert.equal(f.calls.playChannel.length, 1);
+        assert.equal(f.calls.playChannel[0][0], 0);
+        assert.equal(f.calls.playChannel[0][1], 0);
+        assert.deepEqual(f.calls.settled, [true]);
+    } finally {
+        f.dom.window.close();
+    }
+});
 test("provider play waits for a parental PIN route, times out boundedly and falls back to browsing folders", () => {
     const f = playFixture(
         {

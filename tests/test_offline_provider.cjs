@@ -47,6 +47,37 @@ test("local driver reloads through the playback catalogue port without reading t
     assert.equal(reads, 2);
 });
 
+test("offline provider preview does not consume pending imports, cancel playback or scan the live library", async () => {
+    const f = fixture();
+    const effects = [];
+    f.host.__ottLocalMedia = {
+        cancelPlayback() {
+            effects.push("cancel");
+        },
+        list() {
+            effects.push("list");
+            return Promise.reject(new Error("live list must not run"));
+        },
+        peek: async () => ({
+            items: [{ id: "saved", name: "Saved.mp4", url: "blob:saved" }],
+        }),
+        playbackList() {
+            effects.push("playbackList");
+            return Promise.reject(new Error("live playbackList must not run"));
+        },
+        takeImportSelection() {
+            effects.push("import");
+            return "pending-file";
+        },
+    };
+    const result = await new Promise((resolve) => {
+        f.host.__ottProviderDrivers.previewCatalog(f.host, "offline", resolve);
+    });
+    assert.equal(result.error, undefined);
+    assert.deepEqual(Array.from(result.catalog.ids), ["local-saved"]);
+    assert.deepEqual(effects, []);
+});
+
 test("restored local folder leaves the boot splash before its catalog resolves", async () => {
     const f = integrationFixture("offline");
     let resolveCatalog;

@@ -6181,23 +6181,11 @@ var modernProviderPlay: ((item: any) => boolean) | null = null;
         )
             return false;
         modernProviderPlay = modernProviders.createPlay(window, {
-            channelsList: function (catIdx: number, chIdx: number) {
-                var fn = (window as any).channelsList;
-                if (typeof fn === "function") fn(catIdx, chIdx);
-            },
+            channelsList: channelsList,
             isProviderAllowed: isProviderAllowed,
             loadChannels: loadChannels,
             loadProv: loadProv,
-            playChannel: function (
-                catIdx: number,
-                chIdx: number,
-                _fullscreen: boolean,
-                admit: () => boolean
-            ) {
-                var fn = (window as any).playChannel;
-                if (typeof fn !== "function") return false;
-                return fn(catIdx, chIdx, true, admit);
-            },
+            playChannel: playChannel,
             providerIds: function () {
                 return providerIds;
             },

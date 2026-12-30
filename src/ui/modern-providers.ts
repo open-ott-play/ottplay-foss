@@ -901,9 +901,13 @@ function createModernProviderPlay(host: any, ports: any) {
             return;
         }
         if (expectedLoad && host.__ottCommandChannelLoad !== expectedLoad) {
-            clear();
-            settle(false);
-            return;
+            if (!pending.initializing || host.commandChannelsReady !== false) {
+                clear();
+                settle(false);
+                return;
+            }
+            pending.initializing = false;
+            expectedLoad = host.__ottCommandChannelLoad;
         }
         if (host.commandChannelsReady !== true) {
             schedule(target, expectedLoad, deadline, guard);
@@ -926,7 +930,7 @@ function createModernProviderPlay(host: any, ports: any) {
             if (locate(target)) return playLocated(target, guard);
             if (host.commandChannelsReady === true || !host.setTimeout)
                 return false;
-            pending = { cancelled: false, timer: null };
+            pending = { cancelled: false, initializing: false, timer: null };
             schedule(
                 target,
                 host.__ottCommandChannelLoad,
@@ -966,7 +970,14 @@ function createModernProviderPlay(host: any, ports: any) {
                 expectedLoad = host.__ottCommandChannelLoad;
             }
         }
-        pending = { cancelled: false, timer: null };
+        pending = {
+            cancelled: false,
+            initializing:
+                switched &&
+                (!host.__ottActiveProviderDriver ||
+                    host.__ottActiveProviderDriver.id !== target.providerId),
+            timer: null,
+        };
         schedule(
             target,
             expectedLoad,

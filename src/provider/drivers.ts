@@ -76,6 +76,7 @@ interface ProviderDriverPorts {
     };
     murmur?(value: string, seed: number): number;
     now(): number;
+    preview?: boolean;
     progress(message: string): void;
     relay: string;
     replaceLocation?: (value: string) => void;
@@ -265,6 +266,7 @@ function createOfflineDriver(
     var loadingOwner: any = null;
     var playbackCancels: Array<() => void> = [];
     var preview: any = null;
+    var isolated = !!ports.preview;
     function discardPreview(): void {
         var previous = preview;
         preview = null;
@@ -338,7 +340,8 @@ function createOfflineDriver(
             });
             playbackCancels = [];
             var media = (window as any).__ottLocalMedia;
-            if (driverField(media, localMessage0)) media.cancelPlayback();
+            if (!isolated && driverField(media, localMessage0))
+                media.cancelPlayback();
             clearLoadTimer();
             closeLoading();
         },
@@ -383,9 +386,10 @@ function createOfflineDriver(
             var savedPosition = 0;
             var restoreSource = "";
             try {
-                var imported = media.takeImportSelection
-                    ? media.takeImportSelection()
-                    : "";
+                var imported =
+                    !isolated && media.takeImportSelection
+                        ? media.takeImportSelection()
+                        : "";
                 var host = window as any;
                 var source =
                     host.__ottSourceIdentity &&
@@ -628,7 +632,7 @@ function createOfflineDriver(
             ): void {
                 if (!current()) return;
                 clearLoadTimer();
-                if (media.queueProgress) media.queueProgress(null);
+                if (!isolated && media.queueProgress) media.queueProgress(null);
                 if (preview) preview.waiting = false;
                 revision++;
                 closeLoading();
@@ -638,6 +642,7 @@ function createOfflineDriver(
                         offerRecovery &&
                         active() &&
                         request + 1 === revision &&
+                        !isolated &&
                         typeof media.resume === "function"
                     )
                         media.resume(true, error);
@@ -851,7 +856,8 @@ function createOfflineDriver(
                     snapshot.selectedId = catalog.ids[0];
                 done(snapshot, undefined, incremental);
                 if (!current()) return false;
-                if (media.queueProgress) media.queueProgress(value);
+                if (!isolated && media.queueProgress)
+                    media.queueProgress(value);
                 if (preview && !incremental) {
                     preview.dispatching = false;
                     preview.playbackGeneration =
@@ -871,6 +877,7 @@ function createOfflineDriver(
                 if (
                     final &&
                     !catalog.ids.length &&
+                    !isolated &&
                     typeof media.open === "function"
                 ) {
                     if (
@@ -950,7 +957,7 @@ function createOfflineDriver(
             ensureLoadingControls();
             heartbeat();
             try {
-                (media.playbackList || media.list)
+                (isolated ? media.peek : media.playbackList || media.list)
                     .call(
                         media,
                         function (value: any) {
@@ -3295,6 +3302,7 @@ function previewProviderCatalog(
             store,
             previewStorage
         );
+        ports.preview = true;
         driver = providerDriverRegistry.create(id, ports, session);
         wrapper.__ottActiveProviderDriver = driver;
     } catch (_) {

@@ -2404,15 +2404,22 @@ function createModernInterface(w: any) {
         var selected = Math.max(0, Number(w.selIndex) || 0);
         if (shelfCurrent(owner)) {
             var shelfRow = shelfGroups[shelfIndex()];
-            if (
-                command.id === "accept" &&
-                shelfRow &&
-                shelfRow.kind === "provider"
-            ) {
-                // Provider preview rows own their activation because the host
-                // selection still points at the active catalogue occurrence.
-                activateProviderItem(shelfRow, shelfPosition(shelfRow, true));
-                return true;
+            if (shelfRow && shelfRow.kind === "provider") {
+                if (command.id === "accept" || command.id === "play") {
+                    // Provider preview rows own their activation because the host
+                    // selection still points at the active catalogue occurrence.
+                    activateProviderItem(
+                        shelfRow,
+                        shelfPosition(shelfRow, true)
+                    );
+                    return true;
+                }
+                if (
+                    /^(info|picture-in-picture|stop|pause|guide|red|blue|yellow|tools|favorites)$/.test(
+                        command.id
+                    )
+                )
+                    return true;
             }
             if (command.id === "up" && shelfIndex() === 0) {
                 if (providerRailAvailable()) {
@@ -2510,6 +2517,15 @@ function createModernInterface(w: any) {
         }
         reflowDetail();
     }
+    var previousFavoriteToggle = (w as any).__ottToggleKeyboardFavorite;
+    if (typeof previousFavoriteToggle === "function")
+        (w as any).__ottToggleKeyboardFavorite = function (): boolean {
+            var owner = foreground();
+            return (
+                (shelfCurrent(owner) && !!focusedProviderShelf()) ||
+                previousFavoriteToggle()
+            );
+        };
     return {
         beforeDetail: beforeDetail,
         decorate: decorate,

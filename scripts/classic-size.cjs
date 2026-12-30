@@ -738,14 +738,17 @@ const MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE = Object.freeze({
 // renderer at 91596/28656 against 83429/26534 (+8167 raw / +2122 gzip), and
 // the complete payload at +8288 raw. Allocate bounded headroom once in the
 // entry, legacy, Modern optional and complete caps; Classic providers keep
-// their fixed caps.
+// their fixed caps. Provider preview command routing and asynchronous provider
+// start measure 92037/28801 locally and 28922 gzip on Windows CI; extend the
+// optional allowance by 128 raw / 256 gzip to 8832/2560, keeping bounded
+// cross-runner headroom while entry and Classic caps stay fixed.
 const MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE = Object.freeze({
     bytes: 512,
     gzipBytes: 64,
 });
 const MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE = Object.freeze({
-    bytes: 8704,
-    gzipBytes: 2304,
+    bytes: 8832,
+    gzipBytes: 2560,
 });
 // Optional Modern playback overlay: responsive bottom panel, action rail and
 // shared scrubber presentation. It ships in the same lazy asset as the Modern
