@@ -2622,7 +2622,6 @@ body.interface-modern #listIn.modern-shelves {
 body.interface-modern .modern-shelf {
     flex: 0 0 auto;
     min-width: 0;
-    padding-top: var(--modern-shelf-gap);
 }
 body.interface-modern .modern-shelf-heading {
     display: flex;
@@ -2642,6 +2641,7 @@ body.interface-modern .modern-shelf-heading {
 }
 body.interface-modern .modern-shelf-heading > span {
     flex-shrink: 0;
+    margin-left: var(--modern-shelf-gap);
     font-size: var(--modern-type-shelf-count);
     font-weight: 400;
     color: var(--modern-muted);

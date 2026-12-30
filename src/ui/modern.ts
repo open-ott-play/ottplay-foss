@@ -621,7 +621,9 @@ function createModernInterface(w: any) {
     }
     function providerRailAvailable(): boolean {
         var catalog = providerCatalog;
-        return !!(catalog && catalog.active().length);
+        // A single provider needs no switcher; keeping the rail out of the
+        // focus path preserves the existing first-row Up navigation.
+        return !!(catalog && catalog.active().length > 1);
     }
     function activeProviderIndex(): number {
         if (!providerRailAvailable()) return -1;
@@ -716,7 +718,7 @@ function createModernInterface(w: any) {
             return;
         }
         var folders = catalog.active();
-        if (!folders.length) {
+        if (folders.length <= 1) {
             nav.hidden = true;
             nav.textContent = "";
             providerRailFocus = -1;
@@ -1987,7 +1989,7 @@ function createModernInterface(w: any) {
         // padding. Reserve that shared height for media and channel cards
         // rather than stretching a row over the remaining viewport.
         var captionHeight = grid
-            ? Math.max(52 * scale, (parseFloat(style?.fontSize) || 0) * 4.4)
+            ? Math.max(52 * scale, (parseFloat(style?.fontSize) || 0) * 4.6)
             : 52 * scale;
         var preferredHeight = grid
             ? (cellWidth - (home ? 0 : 2)) * (home ? 0.5625 : 1.5) +
@@ -2016,12 +2018,9 @@ function createModernInterface(w: any) {
         if (grid && !home)
             cellHeight = Math.min(cellHeight, Math.ceil(preferredHeight));
         var shelfHeadingHeight = 32 * scale;
-        // Home shelves use the same landscape artwork and two-line caption
-        // budget as the library cards above.
-        var shelfCardHeight = Math.max(
-            110 * scale,
-            cellWidth * 0.5625 + captionHeight
-        );
+        // Keep the shared home-shelf height budget: one landscape card and
+        // its heading must still let two category shelves share a 720p home.
+        var shelfCardHeight = 110 * scale;
         // The shared category heading still names this single visible shelf.
         // Give a short viewport to its cards instead of clipping them below a
         // duplicate heading, especially at the largest interface text scale.
