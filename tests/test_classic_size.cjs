@@ -164,6 +164,7 @@ const latestOptionalBundles = CLASSIC_OPTIONAL_BUNDLES;
             "HLS_RELAY_ENTRY_ALLOWANCE",
             "SHARED_CORE_APP_DOMAIN_ALLOWANCE",
             "LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE",
+            "MODERN_UNIFIED_DESIGN_ALLOWANCE",
         ],
         true
     );
@@ -312,6 +313,7 @@ function capsWithoutAllowances(names) {
         // Every receipt above predates the shared-core app domain allowance.
         "SHARED_CORE_APP_DOMAIN_ALLOWANCE",
         "LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE",
+        "MODERN_UNIFIED_DESIGN_ALLOWANCE",
         ...names,
     ]);
 }
@@ -449,6 +451,7 @@ function capsWithoutAllowances(names) {
         "HLS_RELAY_ENTRY_ALLOWANCE",
         "SHARED_CORE_APP_DOMAIN_ALLOWANCE",
         "LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE",
+        "MODERN_UNIFIED_DESIGN_ALLOWANCE",
     ];
     const actual = projectCapsWithoutAllowances(names);
     const before = capsWithoutAllowances(names);
@@ -634,6 +637,7 @@ function capsWithoutAllowances(names) {
             "HLS_RELAY_ENTRY_ALLOWANCE",
             "SHARED_CORE_APP_DOMAIN_ALLOWANCE",
             "LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE",
+            "MODERN_UNIFIED_DESIGN_ALLOWANCE",
         ],
         true
     );
@@ -652,6 +656,7 @@ function capsWithoutAllowances(names) {
             "HLS_RELAY_ENTRY_ALLOWANCE",
             "SHARED_CORE_APP_DOMAIN_ALLOWANCE",
             "LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE",
+            "MODERN_UNIFIED_DESIGN_ALLOWANCE",
         ],
         true
     );
@@ -7778,7 +7783,7 @@ try {
         "x".repeat(BUDGET.bytes + 1 - Buffer.byteLength(iconSource));
     const iconPrefix = iconSource.repeat(4096);
     const densePayload = Buffer.concat(
-        Array.from({ length: 12000 }, (_, index) =>
+        Array.from({ length: 20000 }, (_, index) =>
             crypto.createHash("sha256").update(String(index)).digest()
         )
     ).toString("base64");

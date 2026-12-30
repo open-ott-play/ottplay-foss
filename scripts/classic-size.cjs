@@ -703,6 +703,16 @@ const MODERN_INTERFACE_OPTIONAL_ALLOWANCE = Object.freeze({
     bytes: 6200,
     gzipBytes: 2650,
 });
+// Unified Modern design: one Plex-referenced type scale, shared card anatomy
+// and hero progress for media and live channels. Node 24.13.0 / zlib level 9
+// measures the lazy renderer at 70265/22254 against the prior 70117/22278 cap;
+// allocate 512 raw bytes and 160 gzip bytes once in the Modern and complete
+// caps, retaining bounded cross-runner headroom. Classic entry, providers,
+// legacy totals and other optional caps stay fixed.
+const MODERN_UNIFIED_DESIGN_ALLOWANCE = Object.freeze({
+    bytes: 512,
+    gzipBytes: 160,
+});
 // Optional Modern playback overlay: responsive bottom panel, action rail and
 // shared scrubber presentation. It ships in the same lazy asset as the Modern
 // catalogue; Classic entry, providers and legacy totals are unchanged.
@@ -1646,6 +1656,7 @@ const OPTIONAL_BUDGETS = Object.freeze({
             MODERN_LG_PLAYBACK_OPTIONAL_ALLOWANCE.bytes +
             MODERN_NATIVE_SHELL_OPTIONAL_ALLOWANCE.bytes +
             MODERN_INFO_INTERACTION_ALLOWANCE.renderer.bytes +
+            MODERN_UNIFIED_DESIGN_ALLOWANCE.bytes +
             MODERN_INTERFACE_OPTIONAL_ALLOWANCE.bytes +
             MODERN_PLAYER_OPTIONAL_ALLOWANCE.bytes +
             TIZEN_TV_VOLUME_ALLOWANCE.modernInterface.bytes +
@@ -1656,6 +1667,7 @@ const OPTIONAL_BUDGETS = Object.freeze({
             MODERN_REPAINT_OPTIONAL_ALLOWANCE.gzipBytes +
             MODERN_NATIVE_SHELL_OPTIONAL_ALLOWANCE.gzipBytes +
             MODERN_INFO_INTERACTION_ALLOWANCE.renderer.gzipBytes +
+            MODERN_UNIFIED_DESIGN_ALLOWANCE.gzipBytes +
             MODERN_INTERFACE_OPTIONAL_ALLOWANCE.gzipBytes +
             MODERN_PLAYER_OPTIONAL_ALLOWANCE.gzipBytes +
             TIZEN_TV_VOLUME_ALLOWANCE.modernInterface.gzipBytes +
@@ -1817,6 +1829,7 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         MEDIA_COMPANION_OPTIONAL_ALLOWANCE.bytes +
         MEDIA_COMPANION_TRANSPORT_ALLOWANCE.bytes +
         MEDIA_COMPANION_SETTINGS_ALLOWANCE.bytes +
+        MODERN_UNIFIED_DESIGN_ALLOWANCE.bytes +
         MODERN_INTERFACE_OPTIONAL_ALLOWANCE.bytes +
         MODERN_PLAYER_OPTIONAL_ALLOWANCE.bytes +
         TIZEN_TV_VOLUME_ALLOWANCE.modernInterface.bytes +
@@ -1943,6 +1956,7 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         MEDIA_COMPANION_OPTIONAL_ALLOWANCE.gzipBytes +
         MEDIA_COMPANION_TRANSPORT_ALLOWANCE.gzipBytes +
         MEDIA_COMPANION_SETTINGS_ALLOWANCE.gzipBytes +
+        MODERN_UNIFIED_DESIGN_ALLOWANCE.gzipBytes +
         MODERN_INTERFACE_OPTIONAL_ALLOWANCE.gzipBytes +
         MODERN_PLAYER_OPTIONAL_ALLOWANCE.gzipBytes +
         TIZEN_TV_VOLUME_ALLOWANCE.modernInterface.gzipBytes +
@@ -2223,6 +2237,7 @@ function saveBundleReport(root, optimizer, modules, measured, sets) {
         modernNativeShellOptionalAllowance:
             MODERN_NATIVE_SHELL_OPTIONAL_ALLOWANCE,
         modernPlayerOptionalAllowance: MODERN_PLAYER_OPTIONAL_ALLOWANCE,
+        modernUnifiedDesignAllowance: MODERN_UNIFIED_DESIGN_ALLOWANCE,
         modernVportalArtworkOptionalAllowance:
             MODERN_VPORTAL_ARTWORK_OPTIONAL_ALLOWANCE,
         modules,
@@ -2605,6 +2620,7 @@ function writeBuildBundleReport(
                 stagedExpectedSha256: expectedSha256,
             },
             optionalBudgets: OPTIONAL_BUDGETS,
+            modernUnifiedDesignAllowance: MODERN_UNIFIED_DESIGN_ALLOWANCE,
             hlsRelayEntryAllowance: HLS_RELAY_ENTRY_ALLOWANCE,
             liveDecodeRecoveryEntryAllowance:
                 LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE,
@@ -2753,6 +2769,7 @@ module.exports = {
     MODERN_NATIVE_SHELL_OPTIONAL_ALLOWANCE,
     MODERN_PLAYER_OPTIONAL_ALLOWANCE,
     MODERN_REPAINT_OPTIONAL_ALLOWANCE,
+    MODERN_UNIFIED_DESIGN_ALLOWANCE,
     MODERN_VPORTAL_ARTWORK_OPTIONAL_ALLOWANCE,
     measureBundle,
     NATIVE_WINDOW_CONTROLS_ENTRY_ALLOWANCE,
