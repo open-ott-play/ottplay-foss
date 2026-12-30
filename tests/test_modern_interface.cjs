@@ -2786,92 +2786,35 @@ test("Modern provider rail lists folders, navigates lazily and opens through the
 
 test("Modern home renders provider preview shelves beside active categories with focus memory and canonical play", () => {
     const f = categoryShelfFixture();
+    const shelf = (providerId, providerLabel, categoryId, items) => ({
+        categoryId,
+        id: `${providerId}/${categoryId}`,
+        items: items.map(([itemId, kind, title]) => ({
+            categoryId,
+            itemId,
+            kind,
+            logo: "",
+            providerId,
+            title,
+        })),
+        label: categoryId,
+        providerId,
+        providerLabel,
+    });
+    const heroTitle = () =>
+        f.doc.querySelector(".modern-hero-title").textContent;
     try {
         const liveShelves = [
-            {
-                categoryId: "Movies",
-                id: "plex/Movies",
-                items: [
-                    {
-                        categoryId: "Movies",
-                        itemId: "p1",
-                        kind: "media",
-                        logo: "",
-                        providerId: "plex",
-                        title: "Plex Film",
-                    },
-                ],
-                label: "Movies",
-                providerId: "plex",
-                providerLabel: "Plex",
-            },
-            {
-                categoryId: "News",
-                id: "m3u/News",
-                items: [
-                    {
-                        categoryId: "News",
-                        itemId: "m1",
-                        kind: "live",
-                        logo: "",
-                        providerId: "m3u",
-                        title: "M1 TV",
-                    },
-                    {
-                        categoryId: "News",
-                        itemId: "m2",
-                        kind: "live",
-                        logo: "",
-                        providerId: "m3u",
-                        title: "M2 TV",
-                    },
-                ],
-                label: "News",
-                providerId: "m3u",
-                providerLabel: "M3U",
-            },
-            {
-                categoryId: "Sport",
-                id: "m3u/Sport",
-                items: [
-                    {
-                        categoryId: "Sport",
-                        itemId: "m3",
-                        kind: "live",
-                        logo: "",
-                        providerId: "m3u",
-                        title: "M3 Sport",
-                    },
-                ],
-                label: "Sport",
-                providerId: "m3u",
-                providerLabel: "M3U",
-            },
-            {
-                categoryId: "Films",
-                id: "vportal/Films",
-                items: [
-                    {
-                        categoryId: "Films",
-                        itemId: "v1",
-                        kind: "media",
-                        logo: "",
-                        providerId: "vportal",
-                        title: "Portal Film 1",
-                    },
-                    {
-                        categoryId: "Films",
-                        itemId: "v2",
-                        kind: "media",
-                        logo: "",
-                        providerId: "vportal",
-                        title: "Portal Film 2",
-                    },
-                ],
-                label: "Films",
-                providerId: "vportal",
-                providerLabel: "VPortal",
-            },
+            shelf("plex", "Plex", "Movies", [["p1", "media", "Plex Film"]]),
+            shelf("m3u", "M3U", "News", [
+                ["m1", "live", "M1 TV"],
+                ["m2", "live", "M2 TV"],
+            ]),
+            shelf("m3u", "M3U", "Sport", [["m3", "live", "M3 Sport"]]),
+            shelf("vportal", "VPortal", "Films", [
+                ["v1", "media", "Portal Film 1"],
+                ["v2", "media", "Portal Film 2"],
+            ]),
         ];
         const folders = [
             { enabled: true, id: "plex", label: "Plex", visible: true },
@@ -2902,8 +2845,8 @@ test("Modern home renders provider preview shelves beside active categories with
                     play(providerId, itemId, kind) {
                         played.push([providerId, itemId, kind]);
                         let found = null;
-                        liveShelves.forEach((shelf) =>
-                            shelf.items.forEach((item) => {
+                        liveShelves.forEach((entry) =>
+                            entry.items.forEach((item) => {
                                 if (
                                     item.providerId === providerId &&
                                     item.itemId === itemId &&
@@ -2947,10 +2890,7 @@ test("Modern home renders provider preview shelves beside active categories with
         assert.equal(selected.getAttribute("data-modern-provider"), "m3u");
         assert.equal(selected.getAttribute("data-modern-shelf"), "m3u/News");
         assert.equal(selected.getAttribute("data-modern-position"), "0");
-        assert.equal(
-            f.doc.querySelector(".modern-hero-title").textContent,
-            "M1 TV"
-        );
+        assert.equal(heroTitle(), "M1 TV");
         assert.equal(
             f.doc.querySelector(".modern-hero-meta").textContent,
             "M3U"
@@ -2970,38 +2910,20 @@ test("Modern home renders provider preview shelves beside active categories with
         assert.equal(f.key("right"), true);
         selected = f.container.querySelector(".modern-card.ott-selected");
         assert.equal(selected.getAttribute("data-modern-position"), "1");
-        assert.equal(
-            f.doc.querySelector(".modern-hero-title").textContent,
-            "M2 TV"
-        );
+        assert.equal(heroTitle(), "M2 TV");
         assert.equal(f.key("down"), true);
         selected = f.container.querySelector(".modern-card.ott-selected");
         assert.equal(selected.getAttribute("data-modern-shelf"), "m3u/Sport");
-        assert.equal(
-            f.doc.querySelector(".modern-hero-title").textContent,
-            "M3 Sport"
-        );
+        assert.equal(heroTitle(), "M3 Sport");
         assert.equal(f.key("down"), true);
-        assert.equal(
-            f.doc.querySelector(".modern-hero-title").textContent,
-            "Portal Film 1"
-        );
+        assert.equal(heroTitle(), "Portal Film 1");
         assert.equal(f.key("right"), true);
-        assert.equal(
-            f.doc.querySelector(".modern-hero-title").textContent,
-            "Portal Film 2"
-        );
+        assert.equal(heroTitle(), "Portal Film 2");
         // Returning up restores each row's own cursor.
         assert.equal(f.key("up"), true);
-        assert.equal(
-            f.doc.querySelector(".modern-hero-title").textContent,
-            "M3 Sport"
-        );
+        assert.equal(heroTitle(), "M3 Sport");
         assert.equal(f.key("up"), true);
-        assert.equal(
-            f.doc.querySelector(".modern-hero-title").textContent,
-            "M2 TV"
-        );
+        assert.equal(heroTitle(), "M2 TV");
 
         // Enter/OK hands the canonical item to the host without switching through Folders.
         assert.equal(f.key("accept"), true);
@@ -3026,10 +2948,7 @@ test("Modern home renders provider preview shelves beside active categories with
         assert.equal(f.key("down"), true);
         assert.equal(f.key("down"), true);
         f.pointer("vportal/Films", 0, false);
-        assert.equal(
-            f.doc.querySelector(".modern-hero-title").textContent,
-            "Portal Film 1"
-        );
+        assert.equal(heroTitle(), "Portal Film 1");
         f.pointer("vportal/Films", 0, true);
         assert.equal(hookCalls.length, 3);
         assert.equal(hookCalls[2].providerId, "vportal");
@@ -3039,30 +2958,15 @@ test("Modern home renders provider preview shelves beside active categories with
 
         // Late preview updates repaint shelves only when the shelf projection changes.
         const before = f.state.layout;
-        liveShelves.push({
-            categoryId: "Series",
-            id: "vportal/Series",
-            items: [
-                {
-                    categoryId: "Series",
-                    itemId: "v3",
-                    kind: "media",
-                    logo: "",
-                    providerId: "vportal",
-                    title: "Portal Series",
-                },
-            ],
-            label: "Series",
-            providerId: "vportal",
-            providerLabel: "VPortal",
-        });
+        liveShelves.push(
+            shelf("vportal", "VPortal", "Series", [
+                ["v3", "media", "Portal Series"],
+            ])
+        );
         options.onChange();
         assert.notEqual(f.state.layout, before);
         assert.equal(f.key("down"), true);
-        assert.equal(
-            f.doc.querySelector(".modern-hero-title").textContent,
-            "Portal Series"
-        );
+        assert.equal(heroTitle(), "Portal Series");
         f.api.hide();
         assert(cancelCalls > 0);
     } finally {
