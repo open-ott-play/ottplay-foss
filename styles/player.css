@@ -1678,6 +1678,98 @@ body.interface-modern .modern-rail-action:disabled {
     cursor: default;
     opacity: 0.4;
 }
+body.interface-modern #modernProviderRail {
+    position: absolute;
+    top: calc(4vh + 56px);
+    right: var(--modern-gutter);
+    left: var(--modern-gutter);
+    z-index: 7;
+    box-sizing: border-box;
+    display: flex;
+    gap: 0.5em;
+    align-items: center;
+    padding: 0.15em 0;
+    overflow: auto hidden;
+    pointer-events: auto;
+    scrollbar-width: none;
+}
+body.interface-modern #modernProviderRail[hidden] {
+    display: none;
+}
+body.interface-modern .modern-provider-folder {
+    box-sizing: border-box;
+    display: inline-flex;
+    flex: 0 0 auto;
+    gap: 0.6em;
+    align-items: center;
+    min-width: 44px;
+    max-width: 22vw;
+    min-height: 44px;
+    padding: 0.45em 0.9em;
+    font: inherit;
+    font-family: var(--modern-font-family);
+    font-size: var(--modern-type-action);
+    color: var(--modern-text);
+    text-align: left;
+    cursor: pointer;
+    background: var(--modern-card-surface);
+    border: 1px solid var(--modern-card-border);
+    border-radius: var(--modern-card-radius);
+    transition:
+        background-color 160ms ease,
+        color 160ms ease,
+        box-shadow 160ms ease;
+}
+body.interface-modern .modern-provider-folder[aria-selected="true"] {
+    border-color: var(--modern-accent);
+}
+body.interface-modern .modern-provider-folder:focus,
+body.interface-modern .modern-provider-folder.modern-provider-selected {
+    color: #17191f;
+    outline: 0;
+    background: var(--modern-text);
+    border-color: var(--modern-text);
+    box-shadow: var(--modern-card-shadow-selected);
+}
+body.interface-modern .modern-provider-icon {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+}
+body.interface-modern .modern-provider-icon svg {
+    width: 1.3em;
+    height: 1.3em;
+}
+body.interface-modern .modern-provider-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1em;
+    min-width: 0;
+}
+body.interface-modern .modern-provider-name,
+body.interface-modern .modern-provider-state {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+body.interface-modern .modern-provider-state {
+    font-size: var(--modern-type-card-meta);
+    color: var(--modern-muted);
+}
+body.interface-modern .modern-provider-folder:focus .modern-provider-state,
+body.interface-modern
+    .modern-provider-folder.modern-provider-selected
+    .modern-provider-state {
+    color: inherit;
+    opacity: 0.72;
+}
+body.interface-modern .modern-provider-folder[data-provider-state="error"],
+body.interface-modern
+    .modern-provider-folder[data-provider-state="auth_required"],
+body.interface-modern .modern-provider-folder[data-provider-state="offline"] {
+    border-color: rgba(234, 181, 45, 0.45);
+}
 body.interface-modern #modernHero {
     position: absolute;
     top: var(--modern-header-height);

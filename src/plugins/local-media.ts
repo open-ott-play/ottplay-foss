@@ -1655,6 +1655,9 @@ export function installLocalMedia(w: any): any {
         },
         list: list,
         open: open,
+        peek: function (): Promise<any> {
+            return Promise.resolve(last || { items: [] });
+        },
         playbackFilter: function (value: any): any {
             var drop = currentDrop();
             return drop && drop.catalog === value

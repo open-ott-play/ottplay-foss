@@ -713,6 +713,43 @@ const MODERN_UNIFIED_DESIGN_ALLOWANCE = Object.freeze({
     bytes: 512,
     gzipBytes: 160,
 });
+
+// Modern provider folder rail and lazy provider preview model: detection,
+// ordering, per-provider states, bounded concurrent previews and canonical item
+// references are shared by the entry and the lazy Modern renderer. Node 24.13.0
+// / zlib level 9 measures the entry at 1256865 raw against the previous
+// 1255393 cap (+1472), the lazy renderer at 82987/26273 against 70629/22438
+// (+12358 raw / +3835 gzip), and the complete payload at +13458 raw / +1121
+// gzip. Allocate bounded headroom once in the entry, legacy, Modern optional
+// and complete caps; Classic providers keep their fixed caps.
+const MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE = Object.freeze({
+    bytes: 1600,
+    gzipBytes: 128,
+});
+const MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE = Object.freeze({
+    bytes: 12800,
+    gzipBytes: 4096,
+});
+
+// Modern all-provider shelves and canonical play: shelf rows and catalog
+// grouping from every enabled provider are rendered lazily in the Modern
+// interface and shared with the entry. Node 24.13.0 / zlib level 9 measures
+// the entry at 1257486 raw against the previous 1256993 cap (+493), the lazy
+// renderer at 91596/28656 against 83429/26534 (+8167 raw / +2122 gzip), and
+// the complete payload at +8288 raw. Allocate bounded headroom once in the
+// entry, legacy, Modern optional and complete caps; Classic providers keep
+// their fixed caps. Provider preview command routing and asynchronous provider
+// start measure 92037/28801 locally and 28922 gzip on Windows CI; extend the
+// optional allowance by 128 raw / 256 gzip to 8832/2560, keeping bounded
+// cross-runner headroom while entry and Classic caps stay fixed.
+const MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE = Object.freeze({
+    bytes: 512,
+    gzipBytes: 64,
+});
+const MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE = Object.freeze({
+    bytes: 8832,
+    gzipBytes: 2560,
+});
 // Optional Modern playback overlay: responsive bottom panel, action rail and
 // shared scrubber presentation. It ships in the same lazy asset as the Modern
 // catalogue; Classic entry, providers and legacy totals are unchanged.
@@ -1148,6 +1185,8 @@ const BUDGET = Object.freeze({
         MEDIA_COMPANION_ENTRY_ALLOWANCE.bytes +
         MEDIA_COMPANION_PREPARATION_ALLOWANCE.bytes +
         MODERN_INTERFACE_ENTRY_ALLOWANCE.bytes +
+        MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE.bytes +
+        MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE.bytes +
         TIZEN_TV_VOLUME_ALLOWANCE.entry.bytes +
         TIZEN_LONG_PRESS_ALLOWANCE.entry.bytes +
         TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE.entry.bytes +
@@ -1209,6 +1248,8 @@ const BUDGET = Object.freeze({
         MEDIA_COMPANION_ENTRY_ALLOWANCE.gzipBytes +
         MEDIA_COMPANION_PREPARATION_ALLOWANCE.gzipBytes +
         MODERN_INTERFACE_ENTRY_ALLOWANCE.gzipBytes +
+        MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE.gzipBytes +
+        MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE.gzipBytes +
         TIZEN_TV_VOLUME_ALLOWANCE.entry.gzipBytes +
         TIZEN_LONG_PRESS_ALLOWANCE.entry.gzipBytes +
         TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE.entry.gzipBytes +
@@ -1458,6 +1499,8 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
         MEDIA_COMPANION_ENTRY_ALLOWANCE.bytes +
         MEDIA_COMPANION_PREPARATION_ALLOWANCE.bytes +
         MODERN_INTERFACE_ENTRY_ALLOWANCE.bytes +
+        MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE.bytes +
+        MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE.bytes +
         TIZEN_TV_VOLUME_ALLOWANCE.entry.bytes +
         TIZEN_LONG_PRESS_ALLOWANCE.entry.bytes +
         TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE.entry.bytes +
@@ -1533,6 +1576,8 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
         MEDIA_COMPANION_ENTRY_ALLOWANCE.gzipBytes +
         MEDIA_COMPANION_PREPARATION_ALLOWANCE.gzipBytes +
         MODERN_INTERFACE_ENTRY_ALLOWANCE.gzipBytes +
+        MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE.gzipBytes +
+        MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE.gzipBytes +
         TIZEN_TV_VOLUME_ALLOWANCE.entry.gzipBytes +
         TIZEN_LONG_PRESS_ALLOWANCE.entry.gzipBytes +
         TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE.entry.gzipBytes +
@@ -1657,6 +1702,8 @@ const OPTIONAL_BUDGETS = Object.freeze({
             MODERN_NATIVE_SHELL_OPTIONAL_ALLOWANCE.bytes +
             MODERN_INFO_INTERACTION_ALLOWANCE.renderer.bytes +
             MODERN_UNIFIED_DESIGN_ALLOWANCE.bytes +
+            MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.bytes +
+            MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE.bytes +
             MODERN_INTERFACE_OPTIONAL_ALLOWANCE.bytes +
             MODERN_PLAYER_OPTIONAL_ALLOWANCE.bytes +
             TIZEN_TV_VOLUME_ALLOWANCE.modernInterface.bytes +
@@ -1668,6 +1715,8 @@ const OPTIONAL_BUDGETS = Object.freeze({
             MODERN_NATIVE_SHELL_OPTIONAL_ALLOWANCE.gzipBytes +
             MODERN_INFO_INTERACTION_ALLOWANCE.renderer.gzipBytes +
             MODERN_UNIFIED_DESIGN_ALLOWANCE.gzipBytes +
+            MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.gzipBytes +
+            MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE.gzipBytes +
             MODERN_INTERFACE_OPTIONAL_ALLOWANCE.gzipBytes +
             MODERN_PLAYER_OPTIONAL_ALLOWANCE.gzipBytes +
             TIZEN_TV_VOLUME_ALLOWANCE.modernInterface.gzipBytes +
@@ -1830,6 +1879,8 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         MEDIA_COMPANION_TRANSPORT_ALLOWANCE.bytes +
         MEDIA_COMPANION_SETTINGS_ALLOWANCE.bytes +
         MODERN_UNIFIED_DESIGN_ALLOWANCE.bytes +
+        MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.bytes +
+        MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE.bytes +
         MODERN_INTERFACE_OPTIONAL_ALLOWANCE.bytes +
         MODERN_PLAYER_OPTIONAL_ALLOWANCE.bytes +
         TIZEN_TV_VOLUME_ALLOWANCE.modernInterface.bytes +
@@ -1839,6 +1890,8 @@ const BASE_TOTAL_BUDGET = Object.freeze({
             0
         ) +
         MODERN_INTERFACE_ENTRY_ALLOWANCE.bytes +
+        MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE.bytes +
+        MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE.bytes +
         TIZEN_TV_VOLUME_ALLOWANCE.entry.bytes +
         TIZEN_LONG_PRESS_ALLOWANCE.entry.bytes +
         TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE.entry.bytes +
@@ -1957,6 +2010,8 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         MEDIA_COMPANION_TRANSPORT_ALLOWANCE.gzipBytes +
         MEDIA_COMPANION_SETTINGS_ALLOWANCE.gzipBytes +
         MODERN_UNIFIED_DESIGN_ALLOWANCE.gzipBytes +
+        MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.gzipBytes +
+        MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE.gzipBytes +
         MODERN_INTERFACE_OPTIONAL_ALLOWANCE.gzipBytes +
         MODERN_PLAYER_OPTIONAL_ALLOWANCE.gzipBytes +
         TIZEN_TV_VOLUME_ALLOWANCE.modernInterface.gzipBytes +
@@ -1966,6 +2021,8 @@ const BASE_TOTAL_BUDGET = Object.freeze({
             0
         ) +
         MODERN_INTERFACE_ENTRY_ALLOWANCE.gzipBytes +
+        MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE.gzipBytes +
+        MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE.gzipBytes +
         TIZEN_TV_VOLUME_ALLOWANCE.entry.gzipBytes +
         TIZEN_LONG_PRESS_ALLOWANCE.entry.gzipBytes +
         TVTEAM_ARCHIVE_RELATIVE_ALLOWANCE.entry.gzipBytes +
@@ -2237,6 +2294,14 @@ function saveBundleReport(root, optimizer, modules, measured, sets) {
         modernNativeShellOptionalAllowance:
             MODERN_NATIVE_SHELL_OPTIONAL_ALLOWANCE,
         modernPlayerOptionalAllowance: MODERN_PLAYER_OPTIONAL_ALLOWANCE,
+        modernProviderFoldersEntryAllowance:
+            MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE,
+        modernProviderFoldersOptionalAllowance:
+            MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
+        modernProviderShelvesEntryAllowance:
+            MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE,
+        modernProviderShelvesOptionalAllowance:
+            MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE,
         modernUnifiedDesignAllowance: MODERN_UNIFIED_DESIGN_ALLOWANCE,
         modernVportalArtworkOptionalAllowance:
             MODERN_VPORTAL_ARTWORK_OPTIONAL_ALLOWANCE,
@@ -2620,6 +2685,14 @@ function writeBuildBundleReport(
                 stagedExpectedSha256: expectedSha256,
             },
             optionalBudgets: OPTIONAL_BUDGETS,
+            modernProviderFoldersEntryAllowance:
+                MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE,
+            modernProviderFoldersOptionalAllowance:
+                MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
+            modernProviderShelvesEntryAllowance:
+                MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE,
+            modernProviderShelvesOptionalAllowance:
+                MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE,
             modernUnifiedDesignAllowance: MODERN_UNIFIED_DESIGN_ALLOWANCE,
             hlsRelayEntryAllowance: HLS_RELAY_ENTRY_ALLOWANCE,
             liveDecodeRecoveryEntryAllowance:
@@ -2769,6 +2842,10 @@ module.exports = {
     MODERN_NATIVE_SHELL_OPTIONAL_ALLOWANCE,
     MODERN_PLAYER_OPTIONAL_ALLOWANCE,
     MODERN_REPAINT_OPTIONAL_ALLOWANCE,
+    MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE,
+    MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
+    MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE,
+    MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE,
     MODERN_UNIFIED_DESIGN_ALLOWANCE,
     MODERN_VPORTAL_ARTWORK_OPTIONAL_ALLOWANCE,
     measureBundle,

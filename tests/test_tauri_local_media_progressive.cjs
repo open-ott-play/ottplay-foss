@@ -1156,6 +1156,38 @@ async function flush() {
             "OK: optional Local UI keeps cold picker synchronous, latest intent, owner/cancel fences and load retry"
         );
     }
+    {
+        let activeRequestId = "";
+        const cancelled = [];
+        let emitProgress = null;
+        const native = {
+            addListener: async (name, callback) => {
+                assert.equal(name, "localMediaProgress");
+                emitProgress = callback;
+                return { remove: async () => {} };
+            },
+            cancelList: async (args) => {
+                cancelled.push(args.requestId);
+            },
+            list: (args) => {
+                activeRequestId = args.requestId;
+                return new Promise(() => {});
+            },
+        };
+        const f = fixture([], { mode: "native", native });
+        const active = f.api.list();
+        await flush();
+        assert.ok(activeRequestId);
+        emitProgress({
+            catalog: catalog(1, 1, true),
+            requestId: activeRequestId,
+        });
+        const preview = await f.api.peek();
+        assert.equal(preview.items.length, 1);
+        assert.deepEqual(cancelled, []);
+        assert.equal(f.api.settingsRevision(), 1);
+        void active;
+    }
     console.log(
         "OK: Tauri catalog polling starts early, reports real progress, cancels stale reads, and bounds stalled scans"
     );

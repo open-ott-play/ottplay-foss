@@ -369,10 +369,13 @@ import {
     edit_dealer,
     edit_dealer_remote,
     isPlayDistribution,
+    isProviderAllowed,
     loadChannels,
     loadProv,
     optionsList,
+    providerIds,
     restart,
+    selectProviderByIndex,
     showProviderSelection,
     toggleProviderSelectionVisibility,
     toggleProviderSettingsVisibility,
@@ -6157,6 +6160,40 @@ window.optionsList = optionsList;
     },
     settings: optionsList,
 });
+// The Modern provider rail opens a folder through the same policy-checked
+// provider selection route as Classic; it does not write provider storage
+// itself or bypass parental/kiosk checks.
+(window as any).__ottModernOpenProvider = function (id: string): boolean {
+    var index = providerIds.indexOf(id);
+    return index >= 0 ? selectProviderByIndex(index) : false;
+};
+// Playing a preview item from an inactive provider hands off to the same
+// policy-checked selection route and canonical channel list. The play helper
+// polls for provider ownership and catalog readiness with bounded timeouts and
+// stale-load guards, then starts playback without a manual Folders step.
+var modernProviderPlay: ((item: any) => boolean) | null = null;
+(window as any).__ottModernPlayItem = function (item: any): boolean {
+    if (!modernProviderPlay) {
+        var modernProviders = (window as any).__ottModernProviders;
+        if (
+            !modernProviders ||
+            typeof modernProviders.createPlay !== "function"
+        )
+            return false;
+        modernProviderPlay = modernProviders.createPlay(window, {
+            channelsList: channelsList,
+            isProviderAllowed: isProviderAllowed,
+            loadChannels: loadChannels,
+            loadProv: loadProv,
+            playChannel: playChannel,
+            providerIds: function () {
+                return providerIds;
+            },
+            selectProviderByIndex: selectProviderByIndex,
+        });
+    }
+    return modernProviderPlay ? modernProviderPlay(item) === true : false;
+};
 window.restart = restart;
 window.formatSeekOffset = formatSeekOffset;
 window.noop = noop;

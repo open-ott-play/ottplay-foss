@@ -76,6 +76,7 @@ interface ProviderDriverPorts {
     };
     murmur?(value: string, seed: number): number;
     now(): number;
+    preview?: boolean;
     progress(message: string): void;
     relay: string;
     replaceLocation?: (value: string) => void;
@@ -265,6 +266,7 @@ function createOfflineDriver(
     var loadingOwner: any = null;
     var playbackCancels: Array<() => void> = [];
     var preview: any = null;
+    var isolated = !!ports.preview;
     function discardPreview(): void {
         var previous = preview;
         preview = null;
@@ -338,7 +340,8 @@ function createOfflineDriver(
             });
             playbackCancels = [];
             var media = (window as any).__ottLocalMedia;
-            if (driverField(media, localMessage0)) media.cancelPlayback();
+            if (!isolated && driverField(media, localMessage0))
+                media.cancelPlayback();
             clearLoadTimer();
             closeLoading();
         },
@@ -383,9 +386,10 @@ function createOfflineDriver(
             var savedPosition = 0;
             var restoreSource = "";
             try {
-                var imported = media.takeImportSelection
-                    ? media.takeImportSelection()
-                    : "";
+                var imported =
+                    !isolated && media.takeImportSelection
+                        ? media.takeImportSelection()
+                        : "";
                 var host = window as any;
                 var source =
                     host.__ottSourceIdentity &&
@@ -628,7 +632,7 @@ function createOfflineDriver(
             ): void {
                 if (!current()) return;
                 clearLoadTimer();
-                if (media.queueProgress) media.queueProgress(null);
+                if (!isolated && media.queueProgress) media.queueProgress(null);
                 if (preview) preview.waiting = false;
                 revision++;
                 closeLoading();
@@ -638,6 +642,7 @@ function createOfflineDriver(
                         offerRecovery &&
                         active() &&
                         request + 1 === revision &&
+                        !isolated &&
                         typeof media.resume === "function"
                     )
                         media.resume(true, error);
@@ -851,7 +856,8 @@ function createOfflineDriver(
                     snapshot.selectedId = catalog.ids[0];
                 done(snapshot, undefined, incremental);
                 if (!current()) return false;
-                if (media.queueProgress) media.queueProgress(value);
+                if (!isolated && media.queueProgress)
+                    media.queueProgress(value);
                 if (preview && !incremental) {
                     preview.dispatching = false;
                     preview.playbackGeneration =
@@ -871,6 +877,7 @@ function createOfflineDriver(
                 if (
                     final &&
                     !catalog.ids.length &&
+                    !isolated &&
                     typeof media.open === "function"
                 ) {
                     if (
@@ -950,7 +957,7 @@ function createOfflineDriver(
             ensureLoadingControls();
             heartbeat();
             try {
-                (media.playbackList || media.list)
+                (isolated ? media.peek : media.playbackList || media.list)
                     .call(
                         media,
                         function (value: any) {
@@ -2512,6 +2519,266 @@ function mountNamedProviderSettings(
     }
 }
 // OTTPLAY_FULL_ONLY_END
+function createProviderDriverPorts(
+    host: any,
+    profile: ProviderDriverProfile,
+    owner: DriverLifetime,
+    store: DriverStorage,
+    storageFor: (prefix: string) => DriverStorage
+): ProviderDriverPorts {
+    function loadingProgress(message: string): void {
+        var translated = host._(message);
+        var doc = host.document;
+        var panel =
+            doc && doc.querySelector && doc.querySelector(host.launch_id);
+        var heading =
+            panel &&
+            panel.querySelector &&
+            panel.querySelector("[data-load-phase]");
+        if (heading) {
+            if (translated) heading.textContent = translated;
+        } else {
+            host.$(host.launch_id).append(translated);
+        }
+    }
+    return {
+        catalogProgress: function (scanned, items, total) {
+            var doc = host.document;
+            var panel = doc && doc.getElementById("dialogbox");
+            if (!panel || !panel.querySelector || !doc.createElement) return;
+            if (!panel.querySelector(".ott-spinner")) return;
+            var counter = panel.querySelector("[data-catalog-progress]");
+            if (!counter) {
+                counter = doc.createElement("div");
+                counter.setAttribute("data-catalog-progress", "");
+                panel.appendChild(counter);
+            }
+            var hasHeading = panel.querySelector("[data-load-phase]");
+            counter.textContent =
+                (hasHeading ? "" : host._("Loading. Please wait...") + " ") +
+                scanned +
+                (total !== undefined && total >= scanned ? " / " + total : "") +
+                " · " +
+                profile.title +
+                ": " +
+                items;
+            counter.setAttribute("data-catalog-scanned", String(scanned));
+            counter.setAttribute("data-catalog-items", String(items));
+        },
+        channelCatalog: function (rows, hash, profile) {
+            return host.__ottChannelCatalog.project(rows, hash, profile);
+        },
+        commit: function (writes, current, rollbackAllowed) {
+            var read = host.stbGetItem,
+                writeValue = host.stbSetItem,
+                remove = host.stbDelItem;
+            var batch = writes.map(function (write) {
+                var key =
+                    (write.prefix === undefined
+                        ? profile.prefix
+                        : write.prefix) + write.key;
+                return {
+                    after: write.after,
+                    before: write.before,
+                    storage: {
+                        key: key,
+                        read: function () {
+                            return read.call(host, key);
+                        },
+                        remove: function () {
+                            remove.call(host, key);
+                        },
+                        transaction:
+                            host.ottpStorage &&
+                            read === host.ottpStorage.get &&
+                            writeValue === host.ottpStorage.set &&
+                            remove === host.ottpStorage.del
+                                ? host.ottpStorage.transaction
+                                : undefined,
+                        write: function (value: string) {
+                            writeValue.call(host, key, value);
+                        },
+                    },
+                };
+            });
+            try {
+                host.commitSettingsWrites(batch, current, rollbackAllowed);
+            } catch (error) {
+                if (
+                    current() ||
+                    (owner.active() &&
+                        batch.some(function (write) {
+                            return write.storage.read() !== write.before;
+                        }))
+                )
+                    throw error;
+                return false;
+            }
+            return true;
+        },
+        core: host.OttPlayCore,
+        createLifetime: host.__ottProviderRuntime.createRegistry,
+        decodeXml: function (text, format) {
+            return host.__ottCatalogXml.decode(host, text, format);
+        },
+        deviceMac: function () {
+            // Keep the persisted KBC fallback without modifying the device adapter.
+            if (
+                host.AndroidInterface &&
+                typeof host.AndroidInterface.getMac === "function" &&
+                host.AndroidInterface.getMac() === "02:00:00:00:00:00"
+            ) {
+                var saved = host.stbGetItem("mac");
+                if (saved) return saved;
+                var generated = "44:5c:e9:XX:XX:XX".replace(/X/g, function () {
+                    return "0123456789abcdef".charAt(
+                        Math.floor(Math.random() * 16)
+                    );
+                });
+                if (owner.active()) host.stbSetItem("mac", generated);
+                return generated;
+            }
+            return host.stb && typeof host.stb.getMacAddress === "function"
+                ? String(host.stb.getMacAddress() || "")
+                : "";
+        },
+        guideNext: function () {
+            return typeof host.sNextCount === "number" ? host.sNextCount : -1;
+        },
+        hash: function (name) {
+            return host.xxHash32S(name, true);
+        },
+        hostedStalkerRoute:
+            !host.Capacitor &&
+            !host.__TAURI__ &&
+            host.__OTTPLAY_HOSTED__ !== undefined
+                ? function (endpoint) {
+                      var deployment = host.__OTTPLAY_HOSTED__;
+                      var routes =
+                          deployment &&
+                          deployment.version === 1 &&
+                          deployment.stalker &&
+                          deployment.stalker.routes;
+                      if (
+                          !Array.isArray(routes) ||
+                          !routes.length ||
+                          routes.length > 32
+                      )
+                          return null;
+                      var selected: string | null = null;
+                      for (var index = 0; index < routes.length; index++) {
+                          var route = routes[index];
+                          if (
+                              !route ||
+                              typeof route.upstream !== "string" ||
+                              typeof route.path !== "string" ||
+                              route.path.length > 73 ||
+                              route.path === "/stalker/api" ||
+                              route.path.trim() !== route.path ||
+                              !/^\/stalker\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(
+                                  route.path
+                              )
+                          )
+                              return null;
+                          if (route.upstream !== endpoint) continue;
+                          if (selected !== null) return null;
+                          selected = route.path;
+                      }
+                      return selected;
+                  }
+                : undefined,
+        intercept:
+            typeof host.stbInterceptRequest === "function"
+                ? function (url) {
+                      host.stbInterceptRequest(url);
+                  }
+                : undefined,
+        isDune: function () {
+            return host.browserName() === "dune";
+        },
+        language: function () {
+            var element = host.document && host.document.documentElement;
+            var tag = element && element.lang;
+            return typeof tag === "string" && /^[a-z]{2,3}(?:-|$)/i.test(tag)
+                ? tag.split("-")[0].toLowerCase()
+                : "en";
+        },
+        location: function () {
+            return host.location ? host.location.href : "";
+        },
+        m3u: {
+            crossOrigin: function () {
+                return !!(host.client_can && host.client_can.crossxhr);
+            },
+            hashText: function (value) {
+                return host.xxHash32Si(value);
+            },
+            hashUrl: function (value) {
+                return host.murmurhash3_32_gc(value, 10);
+            },
+            native: function () {
+                return !!(host.Capacitor || host.__TAURI__);
+            },
+            originHost: function () {
+                return host.location ? host.location.host : "";
+            },
+            readFile:
+                typeof host.readFile === "function"
+                    ? function (path) {
+                          return host.readFile(path);
+                      }
+                    : undefined,
+            scopedKeys: function () {
+                return host.providerScopedStorageKeys
+                    ? host.providerScopedStorageKeys.slice()
+                    : [];
+            },
+            stripHttp: function (value) {
+                return host.stripHttpScheme(value);
+            },
+        },
+        murmur: function (value, seed) {
+            return host.murmurhash3_32_gc(value, seed);
+        },
+        now: function () {
+            return Date.now() / 1000;
+        },
+        progress: loadingProgress,
+        relay: host.host || "",
+        replaceLocation: function (value) {
+            host.location.href = value;
+        },
+        request: function (options, done, fail) {
+            var pending = host.$.ajax(options);
+            pending.done(done).fail(fail);
+            return function () {
+                if (typeof pending.abort === "function") pending.abort();
+            };
+        },
+        scheme: function () {
+            if (typeof host.scheme === "string" && host.scheme)
+                return host.scheme;
+            var protocol = host.location && host.location.protocol;
+            return protocol && protocol.indexOf("http") === 0
+                ? protocol + "//"
+                : "https://";
+        },
+        sourceIdentity: function () {
+            return host.__ottSourceIdentity.media(host);
+        },
+        storage: store,
+        storageFor: storageFor,
+        translate: function (value) {
+            return host._(value);
+        },
+        userAgent: function () {
+            return host.navigator ? host.navigator.userAgent || "" : "";
+        },
+        validateUrl: function (value) {
+            return host.checkProviderUrl(value);
+        },
+    };
+}
 /** Retained UI/storage wire codec. No executable provider script enters this boundary. */
 function mountProviderDriver(
     host: any,
@@ -2560,254 +2827,7 @@ function mountProviderDriver(
 
     var driver = providerDriverRegistry.create(
         id,
-        {
-            catalogProgress: function (scanned, items, total) {
-                var doc = host.document;
-                var panel = doc && doc.getElementById("dialogbox");
-                if (!panel || !panel.querySelector || !doc.createElement)
-                    return;
-                if (!panel.querySelector(".ott-spinner")) return;
-                var counter = panel.querySelector("[data-catalog-progress]");
-                if (!counter) {
-                    counter = doc.createElement("div");
-                    counter.setAttribute("data-catalog-progress", "");
-                    panel.appendChild(counter);
-                }
-                var hasHeading = panel.querySelector("[data-load-phase]");
-                counter.textContent =
-                    (hasHeading
-                        ? ""
-                        : host._("Loading. Please wait...") + " ") +
-                    scanned +
-                    (total !== undefined && total >= scanned
-                        ? " / " + total
-                        : "") +
-                    " · " +
-                    profile.title +
-                    ": " +
-                    items;
-                counter.setAttribute("data-catalog-scanned", String(scanned));
-                counter.setAttribute("data-catalog-items", String(items));
-            },
-            channelCatalog: function (rows, hash, profile) {
-                return host.__ottChannelCatalog.project(rows, hash, profile);
-            },
-            commit: function (writes, current, rollbackAllowed) {
-                var read = host.stbGetItem,
-                    writeValue = host.stbSetItem,
-                    remove = host.stbDelItem;
-                var batch = writes.map(function (write) {
-                    var key =
-                        (write.prefix === undefined
-                            ? profile.prefix
-                            : write.prefix) + write.key;
-                    return {
-                        after: write.after,
-                        before: write.before,
-                        storage: {
-                            key: key,
-                            read: function () {
-                                return read.call(host, key);
-                            },
-                            remove: function () {
-                                remove.call(host, key);
-                            },
-                            transaction:
-                                host.ottpStorage &&
-                                read === host.ottpStorage.get &&
-                                writeValue === host.ottpStorage.set &&
-                                remove === host.ottpStorage.del
-                                    ? host.ottpStorage.transaction
-                                    : undefined,
-                            write: function (value: string) {
-                                writeValue.call(host, key, value);
-                            },
-                        },
-                    };
-                });
-                try {
-                    host.commitSettingsWrites(batch, current, rollbackAllowed);
-                } catch (error) {
-                    if (
-                        current() ||
-                        (owner.active() &&
-                            batch.some(function (write) {
-                                return write.storage.read() !== write.before;
-                            }))
-                    )
-                        throw error;
-                    return false;
-                }
-                return true;
-            },
-            core: host.OttPlayCore,
-            createLifetime: host.__ottProviderRuntime.createRegistry,
-            decodeXml: function (text, format) {
-                return host.__ottCatalogXml.decode(host, text, format);
-            },
-            deviceMac: function () {
-                // Keep the persisted KBC fallback without modifying the device adapter.
-                if (
-                    host.AndroidInterface &&
-                    typeof host.AndroidInterface.getMac === "function" &&
-                    host.AndroidInterface.getMac() === "02:00:00:00:00:00"
-                ) {
-                    var saved = host.stbGetItem("mac");
-                    if (saved) return saved;
-                    var generated = "44:5c:e9:XX:XX:XX".replace(
-                        /X/g,
-                        function () {
-                            return "0123456789abcdef".charAt(
-                                Math.floor(Math.random() * 16)
-                            );
-                        }
-                    );
-                    if (owner.active()) host.stbSetItem("mac", generated);
-                    return generated;
-                }
-                return host.stb && typeof host.stb.getMacAddress === "function"
-                    ? String(host.stb.getMacAddress() || "")
-                    : "";
-            },
-            guideNext: function () {
-                return typeof host.sNextCount === "number"
-                    ? host.sNextCount
-                    : -1;
-            },
-            hash: function (name) {
-                return host.xxHash32S(name, true);
-            },
-            hostedStalkerRoute:
-                !host.Capacitor &&
-                !host.__TAURI__ &&
-                host.__OTTPLAY_HOSTED__ !== undefined
-                    ? function (endpoint) {
-                          var deployment = host.__OTTPLAY_HOSTED__;
-                          var routes =
-                              deployment &&
-                              deployment.version === 1 &&
-                              deployment.stalker &&
-                              deployment.stalker.routes;
-                          if (
-                              !Array.isArray(routes) ||
-                              !routes.length ||
-                              routes.length > 32
-                          )
-                              return null;
-                          var selected: string | null = null;
-                          for (var index = 0; index < routes.length; index++) {
-                              var route = routes[index];
-                              if (
-                                  !route ||
-                                  typeof route.upstream !== "string" ||
-                                  typeof route.path !== "string" ||
-                                  route.path.length > 73 ||
-                                  route.path === "/stalker/api" ||
-                                  route.path.trim() !== route.path ||
-                                  !/^\/stalker\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(
-                                      route.path
-                                  )
-                              )
-                                  return null;
-                              if (route.upstream !== endpoint) continue;
-                              if (selected !== null) return null;
-                              selected = route.path;
-                          }
-                          return selected;
-                      }
-                    : undefined,
-            intercept:
-                typeof host.stbInterceptRequest === "function"
-                    ? function (url) {
-                          host.stbInterceptRequest(url);
-                      }
-                    : undefined,
-            isDune: function () {
-                return host.browserName() === "dune";
-            },
-            language: function () {
-                var element = host.document && host.document.documentElement;
-                var tag = element && element.lang;
-                return typeof tag === "string" &&
-                    /^[a-z]{2,3}(?:-|$)/i.test(tag)
-                    ? tag.split("-")[0].toLowerCase()
-                    : "en";
-            },
-            location: function () {
-                return host.location ? host.location.href : "";
-            },
-            m3u: {
-                crossOrigin: function () {
-                    return !!(host.client_can && host.client_can.crossxhr);
-                },
-                hashText: function (value) {
-                    return host.xxHash32Si(value);
-                },
-                hashUrl: function (value) {
-                    return host.murmurhash3_32_gc(value, 10);
-                },
-                native: function () {
-                    return !!(host.Capacitor || host.__TAURI__);
-                },
-                originHost: function () {
-                    return host.location ? host.location.host : "";
-                },
-                readFile:
-                    typeof host.readFile === "function"
-                        ? function (path) {
-                              return host.readFile(path);
-                          }
-                        : undefined,
-                scopedKeys: function () {
-                    return host.providerScopedStorageKeys
-                        ? host.providerScopedStorageKeys.slice()
-                        : [];
-                },
-                stripHttp: function (value) {
-                    return host.stripHttpScheme(value);
-                },
-            },
-            murmur: function (value, seed) {
-                return host.murmurhash3_32_gc(value, seed);
-            },
-            now: function () {
-                return Date.now() / 1000;
-            },
-            progress: loadingProgress,
-            relay: host.host || "",
-            replaceLocation: function (value) {
-                host.location.href = value;
-            },
-            request: function (options, done, fail) {
-                var pending = host.$.ajax(options);
-                pending.done(done).fail(fail);
-                return function () {
-                    if (typeof pending.abort === "function") pending.abort();
-                };
-            },
-            scheme: function () {
-                if (typeof host.scheme === "string" && host.scheme)
-                    return host.scheme;
-                var protocol = host.location && host.location.protocol;
-                return protocol && protocol.indexOf("http") === 0
-                    ? protocol + "//"
-                    : "https://";
-            },
-            sourceIdentity: function () {
-                return host.__ottSourceIdentity.media(host);
-            },
-            storage: store,
-            storageFor: storageFor,
-            translate: function (value) {
-                return host._(value);
-            },
-            userAgent: function () {
-                return host.navigator ? host.navigator.userAgent || "" : "";
-            },
-            validateUrl: function (value) {
-                return host.checkProviderUrl(value);
-            },
-        },
+        createProviderDriverPorts(host, profile, owner, store, storageFor),
         owner
     );
     if (!owner.active()) {
@@ -3219,9 +3239,125 @@ function mountProviderDriver(
     if (specialized) specialized.mount(host, driver, owner, store);
     return driver;
 }
+/** Read one provider catalogue without replacing the active provider session.
+ * All writes stay in an in-memory overlay; cancelling or leaving the screen disposes the
+ * temporary driver and any requests it owns. */
+function previewProviderCatalog(
+    host: any,
+    id: string,
+    done: (result: any) => void
+): () => void {
+    var profile = providerDriverProfiles.filter(function (value) {
+        return value.id === id;
+    })[0];
+    if (!profile || !host.__ottProviderRuntime) {
+        done({ error: "unsupported" });
+        return function () {};
+    }
+    var registry = host.__ottProviderRuntime.createRegistry();
+    var session = registry.activate("preview");
+    var overlay: any = Object.create(null);
+    var removed: any = Object.create(null);
+    function readKey(key: string): any {
+        if (Object.prototype.hasOwnProperty.call(overlay, key))
+            return overlay[key];
+        if (removed[key]) return null;
+        return host.stbGetItem(key);
+    }
+    function writeKey(key: string, value: any): void {
+        overlay[key] = String(value);
+        removed[key] = false;
+    }
+    function removeKey(key: string): void {
+        delete overlay[key];
+        removed[key] = true;
+    }
+    var wrapper = Object.create(host);
+    wrapper.__ottActiveProviderDriver = null;
+    wrapper.launch_id = "#__ottProviderPreview";
+    wrapper.p_pref = profile.prefix;
+    wrapper.stbDelItem = removeKey;
+    wrapper.stbGetItem = readKey;
+    wrapper.stbSetItem = writeKey;
+    function previewStorage(prefix: string): DriverStorage {
+        return {
+            get: function (key) {
+                return readKey(prefix + key);
+            },
+            remove: function (key) {
+                if (session.active()) removeKey(prefix + key);
+            },
+            set: function (key, value) {
+                if (session.active()) writeKey(prefix + key, value);
+            },
+        };
+    }
+    var store = previewStorage(profile.prefix);
+    var driver: ProviderDriver;
+    try {
+        var ports = createProviderDriverPorts(
+            wrapper,
+            profile,
+            session,
+            store,
+            previewStorage
+        );
+        ports.preview = true;
+        driver = providerDriverRegistry.create(id, ports, session);
+        wrapper.__ottActiveProviderDriver = driver;
+    } catch (_) {
+        registry.dispose();
+        done({ error: "load-failed" });
+        return function () {};
+    }
+    var settled = false;
+    function release(): void {
+        try {
+            driver.dispose();
+        } catch (_) {}
+        try {
+            registry.dispose();
+        } catch (_) {}
+    }
+    function finish(result: any): void {
+        if (settled) return;
+        settled = true;
+        release();
+        done(result);
+    }
+    try {
+        driver.load(function (catalog: any, error?: string, pending?: boolean) {
+            if (settled || !session.active()) return;
+            if (!catalog) {
+                if (error) finish({ error: error });
+                return;
+            }
+            if (catalog.ids && catalog.ids.length) {
+                finish({
+                    catalog: {
+                        channels: catalog.channels,
+                        groupOrder: catalog.groupOrder || [],
+                        groups: catalog.groups || {},
+                        ids: catalog.ids,
+                    },
+                });
+                return;
+            }
+            if (!pending) finish({ error: error || "empty" });
+        });
+    } catch (_) {
+        finish({ error: "load-failed" });
+    }
+    return function () {
+        if (settled) return;
+        settled = true;
+        release();
+    };
+}
 (window as any).__ottProviderDrivers = {
     createRegistry: createDriverRegistry,
     mount: mountProviderDriver,
+    previewCatalog: previewProviderCatalog,
     registry: providerDriverRegistry,
 };
 
