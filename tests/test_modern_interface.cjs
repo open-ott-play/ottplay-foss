@@ -2783,3 +2783,289 @@ test("Modern provider rail lists folders, navigates lazily and opens through the
         f.dom.window.close();
     }
 });
+
+test("Modern home renders provider preview shelves beside active categories with focus memory and canonical play", () => {
+    const f = categoryShelfFixture();
+    try {
+        const liveShelves = [
+            {
+                categoryId: "Movies",
+                id: "plex/Movies",
+                items: [
+                    {
+                        categoryId: "Movies",
+                        itemId: "p1",
+                        kind: "media",
+                        logo: "",
+                        providerId: "plex",
+                        title: "Plex Film",
+                    },
+                ],
+                label: "Movies",
+                providerId: "plex",
+                providerLabel: "Plex",
+            },
+            {
+                categoryId: "News",
+                id: "m3u/News",
+                items: [
+                    {
+                        categoryId: "News",
+                        itemId: "m1",
+                        kind: "live",
+                        logo: "",
+                        providerId: "m3u",
+                        title: "M1 TV",
+                    },
+                    {
+                        categoryId: "News",
+                        itemId: "m2",
+                        kind: "live",
+                        logo: "",
+                        providerId: "m3u",
+                        title: "M2 TV",
+                    },
+                ],
+                label: "News",
+                providerId: "m3u",
+                providerLabel: "M3U",
+            },
+            {
+                categoryId: "Sport",
+                id: "m3u/Sport",
+                items: [
+                    {
+                        categoryId: "Sport",
+                        itemId: "m3",
+                        kind: "live",
+                        logo: "",
+                        providerId: "m3u",
+                        title: "M3 Sport",
+                    },
+                ],
+                label: "Sport",
+                providerId: "m3u",
+                providerLabel: "M3U",
+            },
+            {
+                categoryId: "Films",
+                id: "vportal/Films",
+                items: [
+                    {
+                        categoryId: "Films",
+                        itemId: "v1",
+                        kind: "media",
+                        logo: "",
+                        providerId: "vportal",
+                        title: "Portal Film 1",
+                    },
+                    {
+                        categoryId: "Films",
+                        itemId: "v2",
+                        kind: "media",
+                        logo: "",
+                        providerId: "vportal",
+                        title: "Portal Film 2",
+                    },
+                ],
+                label: "Films",
+                providerId: "vportal",
+                providerLabel: "VPortal",
+            },
+        ];
+        const folders = [
+            { enabled: true, id: "plex", label: "Plex", visible: true },
+            { enabled: true, id: "m3u", label: "M3U", visible: true },
+            { enabled: true, id: "vportal", label: "VPortal", visible: true },
+        ];
+        const hookCalls = [];
+        const opened = [];
+        const played = [];
+        let cancelCalls = 0;
+        let options = null;
+        f.w.__ottActiveProviderDriver = { id: "plex" };
+        f.w.__ottModernOpenProvider = (id) => opened.push(id);
+        f.w.__ottModernPlayItem = (item) => {
+            hookCalls.push(item);
+            return true;
+        };
+        f.w.__ottModernProviders = {
+            create(_host, next) {
+                options = next;
+                return {
+                    active: () => folders,
+                    cancelPending: () => {
+                        cancelCalls++;
+                    },
+                    loadProvider: () => true,
+                    loadVisible: () => [],
+                    play(providerId, itemId, kind) {
+                        played.push([providerId, itemId, kind]);
+                        let found = null;
+                        liveShelves.forEach((shelf) =>
+                            shelf.items.forEach((item) => {
+                                if (
+                                    item.providerId === providerId &&
+                                    item.itemId === itemId &&
+                                    (item.kind === "media"
+                                        ? "media"
+                                        : "live") ===
+                                        (kind === "media" ? "media" : "live")
+                                )
+                                    found = item;
+                            })
+                        );
+                        return !!(
+                            found &&
+                            typeof options.play === "function" &&
+                            options.play(found) !== false
+                        );
+                    },
+                    shelves: () => liveShelves,
+                    status: () => ({ itemCount: 0, state: "ready" }),
+                };
+            },
+            stateLabel: (state, count) =>
+                state === "ready" ? String(count) : state,
+        };
+
+        f.mount("first", 0);
+        assert.equal(f.state.layout.shelves, true);
+        const headings = () =>
+            [...f.container.querySelectorAll(".modern-shelf-heading")].map(
+                (node) => node.textContent
+            );
+        assert(headings().some((text) => text.includes("First category")));
+        // After the catalog rows come the preview shelves of every other provider.
+        for (let step = 0; step < 3; step++) assert.equal(f.key("down"), true);
+        assert(headings().some((text) => text.includes("M3U · News")));
+        assert(
+            !headings().some((text) => text.includes("Plex · Movies")),
+            "the active provider catalogue is not duplicated as a preview"
+        );
+        let selected = f.container.querySelector(".modern-card.ott-selected");
+        assert.equal(selected.getAttribute("data-modern-provider"), "m3u");
+        assert.equal(selected.getAttribute("data-modern-shelf"), "m3u/News");
+        assert.equal(selected.getAttribute("data-modern-position"), "0");
+        assert.equal(
+            f.doc.querySelector(".modern-hero-title").textContent,
+            "M1 TV"
+        );
+        assert.equal(
+            f.doc.querySelector(".modern-hero-meta").textContent,
+            "M3U"
+        );
+        assert.equal(
+            f.state.selected,
+            "third",
+            "host catalogue selection is untouched"
+        );
+        const heroPlay = f.doc.querySelector(
+            '.modern-hero-action[data-modern-hero-action="play"]'
+        );
+        assert(heroPlay, "preview hero exposes its Play action");
+
+        // Left/Right move within the focused provider shelf and remember positions.
+        assert.equal(f.key("right"), true);
+        assert.equal(f.key("right"), true);
+        selected = f.container.querySelector(".modern-card.ott-selected");
+        assert.equal(selected.getAttribute("data-modern-position"), "1");
+        assert.equal(
+            f.doc.querySelector(".modern-hero-title").textContent,
+            "M2 TV"
+        );
+        assert.equal(f.key("down"), true);
+        selected = f.container.querySelector(".modern-card.ott-selected");
+        assert.equal(selected.getAttribute("data-modern-shelf"), "m3u/Sport");
+        assert.equal(
+            f.doc.querySelector(".modern-hero-title").textContent,
+            "M3 Sport"
+        );
+        assert.equal(f.key("down"), true);
+        assert.equal(
+            f.doc.querySelector(".modern-hero-title").textContent,
+            "Portal Film 1"
+        );
+        assert.equal(f.key("right"), true);
+        assert.equal(
+            f.doc.querySelector(".modern-hero-title").textContent,
+            "Portal Film 2"
+        );
+        // Returning up restores each row's own cursor.
+        assert.equal(f.key("up"), true);
+        assert.equal(
+            f.doc.querySelector(".modern-hero-title").textContent,
+            "M3 Sport"
+        );
+        assert.equal(f.key("up"), true);
+        assert.equal(
+            f.doc.querySelector(".modern-hero-title").textContent,
+            "M2 TV"
+        );
+
+        // Enter/OK hands the canonical item to the host without switching through Folders.
+        assert.equal(f.key("accept"), true);
+        assert.deepEqual(played, [["m3u", "m2", "live"]]);
+        assert.equal(hookCalls.length, 1);
+        assert.equal(hookCalls[0].providerId, "m3u");
+        assert.equal(hookCalls[0].itemId, "m2");
+        assert.equal(hookCalls[0].kind, "live");
+        assert.deepEqual(opened, []);
+        assert.deepEqual(f.effects, []);
+        // The hero Play button activates the same focused preview item.
+        f.doc
+            .querySelector(
+                '.modern-hero-action[data-modern-hero-action="play"]'
+            )
+            .click();
+        assert.equal(hookCalls.length, 2);
+        assert.equal(hookCalls[1].itemId, "m2");
+        assert.equal(f.state.selected, "third");
+
+        // Pointer selection moves focus; clicking the selected card activates it.
+        assert.equal(f.key("down"), true);
+        assert.equal(f.key("down"), true);
+        f.pointer("vportal/Films", 0, false);
+        assert.equal(
+            f.doc.querySelector(".modern-hero-title").textContent,
+            "Portal Film 1"
+        );
+        f.pointer("vportal/Films", 0, true);
+        assert.equal(hookCalls.length, 3);
+        assert.equal(hookCalls[2].providerId, "vportal");
+        assert.equal(hookCalls[2].itemId, "v1");
+        assert.equal(hookCalls[2].kind, "media");
+        assert.deepEqual(opened, []);
+
+        // Late preview updates repaint shelves only when the shelf projection changes.
+        const before = f.state.layout;
+        liveShelves.push({
+            categoryId: "Series",
+            id: "vportal/Series",
+            items: [
+                {
+                    categoryId: "Series",
+                    itemId: "v3",
+                    kind: "media",
+                    logo: "",
+                    providerId: "vportal",
+                    title: "Portal Series",
+                },
+            ],
+            label: "Series",
+            providerId: "vportal",
+            providerLabel: "VPortal",
+        });
+        options.onChange();
+        assert.notEqual(f.state.layout, before);
+        assert.equal(f.key("down"), true);
+        assert.equal(
+            f.doc.querySelector(".modern-hero-title").textContent,
+            "Portal Series"
+        );
+        f.api.hide();
+        assert(cancelCalls > 0);
+    } finally {
+        f.dom.window.close();
+    }
+});
