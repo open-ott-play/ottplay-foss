@@ -492,3 +492,273 @@ test("provider navigation moves between folders, shelves and items and activates
         f.dom.window.close();
     }
 });
+
+function playFixture(host = {}, ports = {}) {
+    let now = 1000;
+    let nextTimer = 0;
+    const timers = new Map();
+    const calls = {
+        playChannel: [],
+        channelsList: [],
+        select: [],
+        loadProv: [],
+        settled: [],
+    };
+    const f = fixture({
+        Date: { now: () => now },
+        setTimeout(fn) {
+            const id = ++nextTimer;
+            timers.set(id, fn);
+            return id;
+        },
+        clearTimeout(id) {
+            timers.delete(id);
+        },
+        __ottCommandChannelLoad: {},
+        commandChannelsReady: true,
+        channels: {},
+        cats: {},
+        catsArray: [],
+        __ottActiveProviderDriver: { id: "a" },
+        ...host,
+    });
+    const instance = f.api.createPlay(f.w, {
+        providerIds: () => ["a", "b"],
+        isProviderAllowed: () => true,
+        selectProviderByIndex(index) {
+            calls.select.push(index);
+            if (ports.select) return ports.select(index);
+            f.w.__ottActiveProviderDriver = { id: ["a", "b"][index] };
+            f.w.__ottCommandChannelLoad = {};
+            f.w.commandChannelsReady = false;
+            return true;
+        },
+        loadProv: (id) => calls.loadProv.push(id),
+        playChannel(...args) {
+            calls.playChannel.push(args);
+            return ports.playChannel ? ports.playChannel(...args) : true;
+        },
+        channelsList(...args) {
+            calls.channelsList.push(args);
+        },
+        onSettled: (ok) => calls.settled.push(ok),
+    });
+    return {
+        ...f,
+        calls,
+        instance,
+        advance(ms = 0) {
+            now += ms;
+            const pending = [...timers.entries()];
+            timers.clear();
+            for (const [, fn] of pending) fn();
+        },
+        pending: () => timers.size,
+        now: () => now,
+    };
+}
+function liveRow(id, extra = {}) {
+    return { itemId: id, channel_name: id, ...extra };
+}
+test("provider play runs an item from the active provider immediately and rejects policy denials", () => {
+    const f = playFixture();
+    try {
+        f.w.channels = { c1: liveRow("a1") };
+        f.w.cats = { News: ["c1"] };
+        f.w.catsArray = ["News"];
+        assert.equal(
+            f.instance({ providerId: "a", itemId: "a1", kind: "live" }),
+            true
+        );
+        assert.equal(f.calls.playChannel.length, 1);
+        assert.equal(f.calls.playChannel[0][0], 0);
+        assert.equal(f.calls.playChannel[0][1], 0);
+        assert.equal(f.calls.playChannel[0][2], true);
+        assert.equal(typeof f.calls.playChannel[0][3], "function");
+        assert.equal(f.calls.select.length, 0);
+        // Invalid input and missing entries are refused.
+        assert.equal(f.instance(null), false);
+        assert.equal(f.instance({ providerId: "a", itemId: "" }), false);
+        assert.equal(f.instance({ providerId: "missing", itemId: "x" }), false);
+        assert.equal(f.instance({ providerId: "a", itemId: "missing" }), false);
+        // Standby and kiosk locks block playback.
+        f.w.__ottStandby = { blocked: () => true };
+        assert.equal(
+            f.instance({ providerId: "a", itemId: "a1", kind: "live" }),
+            false
+        );
+        delete f.w.__ottStandby;
+        f.w.__ottKiosk = { enabled: () => true, locked: () => false };
+        assert.equal(
+            f.instance({ providerId: "a", itemId: "a1", kind: "live" }),
+            false
+        );
+        f.w.__ottKiosk = { enabled: () => false, locked: () => true };
+        assert.equal(
+            f.instance({ providerId: "a", itemId: "a1", kind: "live" }),
+            false
+        );
+        delete f.w.__ottKiosk;
+        assert.equal(f.calls.playChannel.length, 1);
+    } finally {
+        f.dom.window.close();
+    }
+});
+test("provider play switches provider, waits for readiness and aborts stale loads", () => {
+    const f = playFixture();
+    try {
+        f.w.channels = { c1: liveRow("a1") };
+        f.w.cats = { News: ["c1"] };
+        f.w.catsArray = ["News"];
+        assert.equal(
+            f.instance({ providerId: "b", itemId: "b1", kind: "live" }),
+            true
+        );
+        assert.deepEqual(f.calls.select, [1]);
+        assert.equal(f.calls.playChannel.length, 0);
+        // Provider switched but catalogue is still loading.
+        f.advance(40);
+        assert.equal(f.calls.playChannel.length, 0);
+        f.w.channels = { c2: liveRow("b1") };
+        f.w.cats = { Films: ["c2"] };
+        f.w.catsArray = ["Films"];
+        f.w.commandChannelsReady = true;
+        f.advance(40);
+        assert.equal(f.calls.playChannel.length, 1);
+        assert.equal(f.calls.playChannel[0][0], 0);
+        assert.equal(f.calls.playChannel[0][1], 0);
+        assert.deepEqual(f.calls.settled, [true]);
+        // A newer provider load supersedes the pending handoff.
+        const stale = playFixture();
+        try {
+            stale.w.channels = { c2: liveRow("b1") };
+            stale.w.cats = { Films: ["c2"] };
+            stale.w.catsArray = ["Films"];
+            assert.equal(
+                stale.instance({ providerId: "b", itemId: "b1", kind: "live" }),
+                true
+            );
+            stale.w.__ottCommandChannelLoad = {};
+            stale.advance(40);
+            assert.equal(stale.calls.playChannel.length, 0);
+            assert.deepEqual(stale.calls.settled, [false]);
+        } finally {
+            stale.dom.window.close();
+        }
+    } finally {
+        f.dom.window.close();
+    }
+});
+test("provider play accepts the catalogue load published after asynchronous provider initialization", () => {
+    const f = playFixture(
+        {},
+        {
+            select() {
+                f.w.__ottActiveProviderDriver = null;
+                f.w.__ottCommandChannelLoad = {};
+                f.w.commandChannelsReady = false;
+                return true;
+            },
+        }
+    );
+    try {
+        f.w.channels = { c1: liveRow("a1") };
+        f.w.cats = { News: ["c1"] };
+        f.w.catsArray = ["News"];
+        assert.equal(
+            f.instance({ providerId: "b", itemId: "b1", kind: "live" }),
+            true
+        );
+        assert.deepEqual(f.calls.select, [1]);
+        // The async asset load mounts the driver, then providerReady starts
+        // loadChannels with a fresh token before readiness.
+        f.advance(40);
+        f.w.__ottActiveProviderDriver = { id: "b" };
+        f.w.__ottCommandChannelLoad = {};
+        f.w.channels = { c2: liveRow("b1") };
+        f.w.cats = { Films: ["c2"] };
+        f.w.catsArray = ["Films"];
+        f.advance(40);
+        assert.equal(f.calls.playChannel.length, 0);
+        assert.deepEqual(f.calls.settled, []);
+        f.w.commandChannelsReady = true;
+        f.advance(40);
+        assert.equal(f.calls.playChannel.length, 1);
+        assert.equal(f.calls.playChannel[0][0], 0);
+        assert.equal(f.calls.playChannel[0][1], 0);
+        assert.deepEqual(f.calls.settled, [true]);
+    } finally {
+        f.dom.window.close();
+    }
+});
+test("provider play waits for a parental PIN route, times out boundedly and falls back to browsing folders", () => {
+    const f = playFixture(
+        {
+            __ottParental: { needs: (kind) => kind === "providers" },
+        },
+        {
+            select(index) {
+                // Policy route opens the PIN dialog and returns false until granted.
+                f.calls.select.push(index);
+                return false;
+            },
+        }
+    );
+    try {
+        f.w.channels = { c2: liveRow("b1") };
+        f.w.cats = { Films: ["c2"] };
+        f.w.catsArray = ["Films"];
+        f.w.__ottActiveProviderDriver = { id: "a" };
+        assert.equal(
+            f.instance({ providerId: "b", itemId: "b1", kind: "live" }),
+            true
+        );
+        f.advance(40);
+        assert.equal(f.calls.playChannel.length, 0);
+        f.w.__ottActiveProviderDriver = { id: "b" };
+        f.w.commandChannelsReady = true;
+        f.advance(40);
+        assert.equal(f.calls.playChannel.length, 1);
+        // Without PIN completion the handoff ends at its deadline.
+        const timed = playFixture(
+            {
+                __ottParental: { needs: (kind) => kind === "providers" },
+            },
+            { select: () => false }
+        );
+        try {
+            assert.equal(
+                timed.instance({ providerId: "b", itemId: "b1", kind: "live" }),
+                true
+            );
+            timed.advance(31000);
+            assert.deepEqual(timed.calls.settled, [false]);
+            assert.equal(timed.calls.playChannel.length, 0);
+        } finally {
+            timed.dom.window.close();
+        }
+        // Non-playable media folders open the provider list at the item.
+        const folder = playFixture({}, { playChannel: () => false });
+        try {
+            folder.w.__ottActiveProviderDriver = { id: "a" };
+            folder.w.channels = {
+                c3: liveRow("a9", { __ottMediaItem: { name: "Folder" } }),
+            };
+            folder.w.cats = { Movies: ["c3"] };
+            folder.w.catsArray = ["Movies"];
+            assert.equal(
+                folder.instance({
+                    providerId: "a",
+                    itemId: "a9",
+                    kind: "media",
+                }),
+                true
+            );
+            assert.deepEqual(folder.calls.channelsList, [[0, 0]]);
+        } finally {
+            folder.dom.window.close();
+        }
+    } finally {
+        f.dom.window.close();
+    }
+});

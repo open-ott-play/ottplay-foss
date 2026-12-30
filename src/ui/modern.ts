@@ -329,7 +329,12 @@ function createModernInterface(w: any) {
         shelfSource: any = null,
         shelfGroups: any[] = [],
         shelfPositions: any = Object.create(null),
+        focusedShelfId: any = null,
+        hostShelfSelected: any = null,
         providerCatalog: any = null,
+        providerPreparing = false,
+        providerRepaintPending = false,
+        providerSignature = "",
         providerRailFocus = -1,
         shelfWheelAt = 0,
         shelfWheelEventAt = 0,
@@ -460,6 +465,23 @@ function createModernInterface(w: any) {
             ),
         };
     }
+    function projectProvider(ref: any, row: any): any {
+        var media = ref.kind === "media";
+        var providerLabel = text(row.providerLabel || row.providerId);
+        return {
+            backdrop: "",
+            channel: null,
+            eyebrow: providerLabel,
+            id: ref.itemId,
+            image: artwork(ref.logo),
+            media: media,
+            meta: providerLabel,
+            playing: false,
+            progress: null,
+            summary: "",
+            title: text(ref.title || ref.itemId),
+        };
+    }
     function label(value: string): string {
         if (typeof w._ !== "function") return value;
         if (value === "Menu") return w._("Menu");
@@ -513,6 +535,8 @@ function createModernInterface(w: any) {
     function removeShell(): void {
         bindShelfInput(null);
         artworkLoader?.reset();
+        providerPreparing = false;
+        providerRepaintPending = false;
         providerCatalog?.cancelPending?.();
         railFocus = -1;
         heroFocus = -1;
@@ -568,6 +592,17 @@ function createModernInterface(w: any) {
         heroFocus = -1;
         shellParent?.classList.remove("modern-rail-focused");
         syncRailFocus();
+        var focused = shelfGroups[shelfIndex()];
+        if (layout?.shelves && focused && focused.kind === "provider") {
+            var position = shelfPosition(focused, true);
+            var providerCard =
+                w.document.getElementById("modernProviderItem" + position) ||
+                w.document.getElementById(
+                    "modernProviderShelf" + shelfIndex() + "Item" + position
+                );
+            if (providerCard) providerCard.focus();
+            return;
+        }
         var selected = w.document.getElementById("it" + w.selIndex);
         if (selected) selected.focus();
     }
@@ -599,6 +634,46 @@ function createModernInterface(w: any) {
         }
         return 0;
     }
+    function providerShelvesSignature(): string {
+        var catalog = providerCatalog;
+        if (!catalog || typeof catalog.shelves !== "function") return "";
+        var list: any;
+        try {
+            list = catalog.shelves();
+        } catch (_) {
+            return "";
+        }
+        if (!Array.isArray(list)) return "";
+        var parts: string[] = [];
+        for (var i = 0; i < list.length && parts.length < 64; i++) {
+            var shelf = list[i];
+            if (
+                !shelf ||
+                typeof shelf.id !== "string" ||
+                !Array.isArray(shelf.items)
+            )
+                continue;
+            parts.push(
+                String(shelf.providerId || "") +
+                    "/" +
+                    shelf.id +
+                    "/" +
+                    shelf.items.length
+            );
+        }
+        return parts.join("|");
+    }
+    function providerCatalogChanged(): void {
+        if (!shell || !enabled() || !w.isListVisible) return;
+        var next = providerShelvesSignature();
+        if (next === providerSignature) return;
+        if (providerPreparing) {
+            providerRepaintPending = true;
+            return;
+        }
+        providerSignature = next;
+        if (typeof w.showPage === "function") w.showPage(true);
+    }
     function ensureProviderCatalog(): any {
         if (
             !providerCatalog &&
@@ -607,6 +682,7 @@ function createModernInterface(w: any) {
             providerCatalog = w.__ottModernProviders.create(w, {
                 onChange: function () {
                     if (shell && enabled()) syncProviderRail();
+                    providerCatalogChanged();
                 },
                 play: function (item: any) {
                     return typeof w.__ottModernPlayItem === "function"
@@ -830,7 +906,7 @@ function createModernInterface(w: any) {
                 !locked() &&
                 owner &&
                 owner.model.render === formatter &&
-                rows[Number(w.selIndex)] === item
+                heroItemCurrent(item)
             ) {
                 heroFocus = -1;
                 if (typeof action.run === "function") action.run();
@@ -1069,12 +1145,18 @@ function createModernInterface(w: any) {
                 ? text(captionText.slice(prefix.length))
                 : captionText;
         var count = shell!.querySelector(".modern-library-count")!;
-        count.textContent = rows.length
-            ? Math.min(rows.length, Math.max(0, Number(w.selIndex) || 0) + 1) +
-              " / " +
-              rows.length
-            : "";
+        count.textContent = shelfCountText();
         updateHero();
+    }
+    function shelfCountText(): string {
+        var provider = focusedProviderShelf();
+        if (provider)
+            return provider.position + 1 + " / " + provider.row.members.length;
+        return rows.length
+            ? Math.min(rows.length, Math.max(0, Number(w.selIndex) || 0) + 1) +
+                  " / " +
+                  rows.length
+            : "";
     }
     function updateHero(): void {
         if (!shell) return;
@@ -1082,23 +1164,29 @@ function createModernInterface(w: any) {
             formatter &&
             (formatter.__ottCatalog || formatter.__ottMediaRows)
         );
-        var row =
-            catalog && enabled() && w.selIndex >= 0 && w.selIndex < rows.length
-                ? project(rows[w.selIndex])
-                : null;
+        var providerFocus = focusedProviderShelf();
+        var row = providerFocus
+            ? projectProvider(providerFocus.item, providerFocus.row)
+            : catalog &&
+                enabled() &&
+                w.selIndex >= 0 &&
+                w.selIndex < rows.length
+              ? project(rows[w.selIndex])
+              : null;
         shellParent!.classList.toggle("modern-empty", catalog && !row);
         var hero = shell.querySelector("#modernHero") as HTMLElement;
         hero.hidden = !row;
         updateHeroActions(row);
         if (!row) return;
         shell.querySelector(".modern-library-count")!.textContent =
-            Math.max(0, Number(w.selIndex) || 0) + 1 + " / " + rows.length;
+            shelfCountText();
         shell.querySelector(".modern-eyebrow")!.textContent =
-            formatter.__ottCatalog?.kind === "mixed"
+            row.eyebrow ||
+            (formatter.__ottCatalog?.kind === "mixed"
                 ? label("Favorites")
                 : row.media
                   ? label("Media Library")
-                  : label("Channels");
+                  : label("Channels"));
         shell.querySelector(".modern-hero-title")!.textContent = row.title;
         shell.querySelector(".modern-hero-meta")!.textContent = row.meta;
         var heroProgress = shell.querySelector(
@@ -1154,23 +1242,54 @@ function createModernInterface(w: any) {
         if (!shell) return;
         var root = shell.querySelector(".modern-hero-actions") as HTMLElement;
         var owner = foreground();
-        var item = rows[Number(w.selIndex)];
-        var supplied =
-            row && (homeView() || !shapeGrid) && owner
-                ? typeof w.__ottModernSelectedActions === "function"
-                    ? w.__ottModernSelectedActions()
-                    : defaultSelectedActions()
+        var providerFocus = focusedProviderShelf();
+        var item: any, next: any[];
+        if (providerFocus) {
+            item = providerFocus.item;
+            next =
+                row && owner
+                    ? [
+                          {
+                              id: "play",
+                              label:
+                                  typeof w._ === "function"
+                                      ? w._("Play")
+                                      : "Play",
+                              run: function () {
+                                  var current = focusedProviderShelf();
+                                  if (
+                                      current &&
+                                      current.item === item &&
+                                      current.row === providerFocus.row &&
+                                      shelfCurrent(foreground())
+                                  )
+                                      activateProviderItem(
+                                          current.row,
+                                          current.position
+                                      );
+                              },
+                          },
+                      ]
+                    : [];
+        } else {
+            item = rows[Number(w.selIndex)];
+            var supplied =
+                row && (homeView() || !shapeGrid) && owner
+                    ? typeof w.__ottModernSelectedActions === "function"
+                        ? w.__ottModernSelectedActions()
+                        : defaultSelectedActions()
+                    : [];
+            next = Array.isArray(supplied)
+                ? supplied.filter(function (action) {
+                      return (
+                          action &&
+                          (action.id === "play" || action.id === "details") &&
+                          action.label &&
+                          !action.disabled
+                      );
+                  })
                 : [];
-        var next = Array.isArray(supplied)
-            ? supplied.filter(function (action) {
-                  return (
-                      action &&
-                      (action.id === "play" || action.id === "details") &&
-                      action.label &&
-                      !action.disabled
-                  );
-              })
-            : [];
+        }
         renderActionButtons(next, heroContext, owner, [root], true, item);
         if (heroFocus >= 0 && heroActions.length) focusHero(heroFocus);
         else heroFocus = -1;
@@ -1211,37 +1330,173 @@ function createModernInterface(w: any) {
     function shelves(): any {
         return homeView() && catalogShelves(formatter);
     }
+    function catalogShelfRows(capability: any): any[] {
+        // Membership arrays belong to the source. Only category descriptors are
+        // projected here; a repaint never walks/copies every media item.
+        return capability.groups
+            .filter(function (group: any) {
+                return (
+                    group &&
+                    typeof group.id === "string" &&
+                    group.id !== "system:favorites" &&
+                    Array.isArray(group.members) &&
+                    group.members.length > 0
+                );
+            })
+            .map(function (group: any) {
+                return {
+                    domId: group.id,
+                    group: group,
+                    groupId: group.id,
+                    id: group.id,
+                    kind: "catalog",
+                    members: group.members,
+                    name: group.name,
+                };
+            });
+    }
+    function providerShelfRows(catalogRows: any[]): any[] {
+        var catalog = providerCatalog;
+        if (!catalog || typeof catalog.shelves !== "function") return [];
+        var list: any;
+        try {
+            list = catalog.shelves();
+        } catch (_) {
+            return [];
+        }
+        if (!Array.isArray(list)) return [];
+
+        var activeId = w.__ottActiveProviderDriver?.id || "",
+            seen: any = Object.create(null),
+            rows: any[] = [];
+        for (var i = 0; i < list.length && rows.length < 64; i++) {
+            var shelf = list[i];
+            if (
+                !shelf ||
+                typeof shelf.id !== "string" ||
+                !shelf.id ||
+                typeof shelf.providerId !== "string" ||
+                !shelf.providerId ||
+                !Array.isArray(shelf.items) ||
+                !shelf.items.length
+            )
+                continue;
+            // The active provider's own catalogue is already shown as host rows.
+            if (catalogRows.length && activeId && shelf.providerId === activeId)
+                continue;
+            var id = "provider:" + shelf.id;
+            if (seen[id]) continue;
+            seen[id] = true;
+            var refs: any[] = [];
+            for (
+                var position = 0;
+                position < shelf.items.length && refs.length < 500;
+                position++
+            ) {
+                var ref = shelf.items[position];
+                if (
+                    ref &&
+                    typeof ref === "object" &&
+                    typeof ref.itemId === "string" &&
+                    ref.itemId &&
+                    typeof ref.providerId === "string" &&
+                    ref.providerId
+                )
+                    refs.push(ref);
+            }
+            if (!refs.length) continue;
+            var providerLabel = text(shelf.providerLabel || shelf.providerId),
+                category = text(shelf.label || shelf.categoryId || "");
+            rows.push({
+                categoryId: shelf.categoryId,
+                domId: shelf.id,
+                id: id,
+                kind: "provider",
+                members: refs,
+                name: providerLabel + (category ? " · " + category : ""),
+                providerId: shelf.providerId,
+                providerLabel: providerLabel,
+                shelf: shelf,
+            });
+        }
+        return rows;
+    }
     function prepareShelves(): boolean {
         var capability = shelves();
         if (!capability || !Array.isArray(capability.groups)) {
             shelfGroups = [];
+            focusedShelfId = null;
             return false;
         }
         if (shelfSource !== capability.source) {
             shelfSource = capability.source;
             shelfPositions = Object.create(null);
+            focusedShelfId = null;
+            hostShelfSelected = null;
             shelfWheelAt = shelfWheelEventAt = shelfWheelDelta = 0;
         }
-        // Membership arrays belong to the source. Only category descriptors are
-        // projected here; a repaint never walks/copies every media item.
-        shelfGroups = capability.groups.filter(function (group: any) {
-            return (
-                group &&
-                typeof group.id === "string" &&
-                group.id !== "system:favorites" &&
-                Array.isArray(group.members) &&
-                group.members.length > 0
-            );
-        });
-        return shelfGroups.some(function (group) {
-            return group.id === capability.selected;
+        var catalogRows = catalogShelfRows(capability);
+        var selected = capability.selected;
+        if (selected !== hostShelfSelected) {
+            hostShelfSelected = selected;
+            var matched = catalogRows.filter(function (row) {
+                return row.id === selected;
+            })[0];
+            if (matched) focusedShelfId = matched.id;
+        }
+        var providerRows = providerShelfRows(catalogRows);
+        shelfGroups = catalogRows.concat(providerRows);
+        var exists =
+            focusedShelfId != null &&
+            shelfGroups.some(function (row) {
+                return row.id === focusedShelfId;
+            });
+        if (!exists) {
+            var fallback =
+                catalogRows.filter(function (row) {
+                    return row.id === selected;
+                })[0] || shelfGroups[0];
+            focusedShelfId = fallback ? fallback.id : null;
+        }
+        return catalogRows.some(function (row) {
+            return row.id === selected;
         });
     }
     function shelfIndex(): number {
+        if (focusedShelfId != null) {
+            var focused = shelfGroups.findIndex(function (row) {
+                return row.id === focusedShelfId;
+            });
+            if (focused >= 0) return focused;
+        }
         var current = shelves();
-        return shelfGroups.findIndex(function (group) {
-            return group.id === current?.selected;
+        return shelfGroups.findIndex(function (row) {
+            return row.kind === "catalog" && row.groupId === current?.selected;
         });
+    }
+    function shelfPosition(row: any, active: boolean): number {
+        if (!row || !row.members.length) return 0;
+        var position =
+            row.kind === "provider"
+                ? Number(shelfPositions[row.id]) || 0
+                : active
+                  ? Math.max(0, Number(w.selIndex) || 0)
+                  : Number(shelfPositions[row.id]) || 0;
+        return Math.max(0, Math.min(row.members.length - 1, position));
+    }
+    function focusedProviderShelf(): any {
+        if (!layout?.shelves || !enabled()) return null;
+        var index = shelfIndex();
+        var row = index >= 0 ? shelfGroups[index] : null;
+        if (!row || row.kind !== "provider" || !row.members.length) return null;
+        var position = shelfPosition(row, true);
+        var item = row.members[position];
+        return item ? { item: item, position: position, row: row } : null;
+    }
+    function heroItemCurrent(item: any): boolean {
+        var provider = focusedProviderShelf();
+        if (provider) return provider.item === item;
+        return rows[Number(w.selIndex)] === item;
     }
     function shelfCurrent(owner: any): boolean {
         return !!(
@@ -1254,13 +1509,58 @@ function createModernInterface(w: any) {
             shelves()?.source === shelfSource
         );
     }
+    function activateProviderItem(row: any, position: number): void {
+        if (
+            !shelfCurrent(foreground()) ||
+            !row ||
+            row.kind !== "provider" ||
+            !providerCatalog
+        )
+            return;
+        if (position < 0 || position >= row.members.length || position % 1)
+            return;
+        var item = row.members[position];
+        if (!item || !item.providerId || !item.itemId) return;
+        // The browse model validates membership and hands the canonical
+        // { providerId, itemId, kind } reference to the host playback hook.
+        if (typeof providerCatalog.play === "function") {
+            providerCatalog.play(item.providerId, item.itemId, item.kind);
+            return;
+        }
+        if (typeof w.__ottModernPlayItem === "function")
+            w.__ottModernPlayItem({
+                itemId: item.itemId,
+                kind: item.kind === "media" ? "media" : "live",
+                providerId: item.providerId,
+            });
+    }
     function selectShelf(group: any, position: number, activate = false): void {
         var owner = foreground();
         if (!shelfCurrent(owner) || !group?.members.length) return;
+        var index = Math.max(0, Math.min(group.members.length - 1, position));
+        if (group.kind === "provider") {
+            var previous =
+                    typeof shelfPositions[group.id] === "number"
+                        ? shelfPositions[group.id]
+                        : 0,
+                previousFocused = focusedShelfId;
+            shelfPositions[group.id] = index;
+            focusedShelfId = group.id;
+            if (
+                (previous !== index || previousFocused !== group.id) &&
+                w.isListVisible &&
+                typeof w.showPage === "function"
+            )
+                w.showPage(true);
+            if (!shelfCurrent(foreground())) return;
+            focusContent();
+            if (activate) activateProviderItem(group, index);
+            return;
+        }
         var capability = shelves(),
             source = capability.source,
-            index = Math.max(0, Math.min(group.members.length - 1, position)),
             item = group.members[index];
+        focusedShelfId = group.id;
         shelfPositions[group.id] = index;
         // The host selects the occurrence, including its category and owned
         // detail/action callbacks. Modern never starts a decoder itself.
@@ -1275,6 +1575,8 @@ function createModernInterface(w: any) {
             w.selIndex !== index
         )
             return;
+        hostShelfSelected = next.selected;
+        focusedShelfId = group.id;
         focusContent();
         if (activate && typeof w._doKey === "function") w._doKey(w.keys.ENTER);
     }
@@ -1282,7 +1584,10 @@ function createModernInterface(w: any) {
         var current = shelfIndex();
         if (current < 0) return;
         var group = shelfGroups[current];
-        shelfPositions[group.id] = Math.max(0, Number(w.selIndex) || 0);
+        shelfPositions[group.id] =
+            group.kind === "provider"
+                ? shelfPosition(group, true)
+                : Math.max(0, Number(w.selIndex) || 0);
         if (horizontal) {
             var position = Math.max(
                 0,
@@ -1382,12 +1687,7 @@ function createModernInterface(w: any) {
         ) {
             var group = shelfGroups[g],
                 active = g === current,
-                position = Math.min(
-                    group.members.length - 1,
-                    active
-                        ? Math.max(0, Number(w.selIndex) || 0)
-                        : shelfPositions[group.id] || 0
-                ),
+                position = shelfPosition(group, active),
                 first = Math.floor(position / layout.columns) * layout.columns;
             shelfPositions[group.id] = position;
             var section = w.document.createElement("section"),
@@ -1412,8 +1712,44 @@ function createModernInterface(w: any) {
                 i++
             ) {
                 var card = w.document.createElement("div"),
-                    item = group.members[i],
-                    catalog = paintFormatter.__ottCatalog,
+                    item = group.members[i];
+                if (group.kind === "provider") {
+                    var liveItem = item.kind !== "media";
+                    card.id = active
+                        ? "modernProviderItem" + i
+                        : "modernProviderShelf" + g + "Item" + i;
+                    card.className =
+                        "modern-card" +
+                        (liveItem ? " modern-channel" : "") +
+                        (active ? " item" : "");
+                    card.setAttribute(
+                        "data-modern-kind",
+                        liveItem ? "channel" : "media"
+                    );
+                    card.setAttribute("data-modern-provider", group.providerId);
+                    card.setAttribute("role", "option");
+                    card.setAttribute("aria-posinset", String(i + 1));
+                    card.setAttribute(
+                        "aria-setsize",
+                        String(group.members.length)
+                    );
+                    card.setAttribute(
+                        "aria-selected",
+                        String(active && i === position)
+                    );
+                    card.setAttribute("data-modern-shelf", group.domId);
+                    card.setAttribute("data-modern-position", String(i));
+                    card.tabIndex = active && i === position ? 0 : -1;
+                    card.style.height = layout.cellHeight + "px";
+                    card.innerHTML = renderProviderCard(item, group, i) || "";
+                    card.classList.toggle(
+                        "ott-selected",
+                        active && i === position
+                    );
+                    track.appendChild(card);
+                    continue;
+                }
+                var catalog = paintFormatter.__ottCatalog,
                     channel = catalog?.row(item),
                     live = channel && !channel.__ottMediaItem;
                 card.id = active ? "it" + i : "modernShelf" + g + "Item" + i;
@@ -1432,7 +1768,7 @@ function createModernInterface(w: any) {
                     "aria-selected",
                     String(active && i === position)
                 );
-                card.setAttribute("data-modern-shelf", group.id);
+                card.setAttribute("data-modern-shelf", group.domId);
                 card.setAttribute("data-modern-position", String(i));
                 if (active) card.setAttribute("data-idx", String(i));
                 card.tabIndex = active && i === position ? 0 : -1;
@@ -1483,7 +1819,7 @@ function createModernInterface(w: any) {
         var id = node.getAttribute("data-modern-shelf"),
             position = Number(node.getAttribute("data-modern-position")),
             group = shelfGroups.find(function (row) {
-                return row.id === id;
+                return row.domId === id;
             });
         if (
             !group ||
@@ -1492,11 +1828,13 @@ function createModernInterface(w: any) {
             position % 1
         )
             return true;
-        selectShelf(
-            group,
-            position,
-            activate || (id === shelves().selected && position === w.selIndex)
-        );
+        var focused = shelfGroups[shelfIndex()],
+            selectedCard = !!(
+                focused &&
+                focused.id === group.id &&
+                position === shelfPosition(focused, true)
+            );
+        selectShelf(group, position, activate || selectedCard);
         return true;
     }
     function shelfWheel(event: any): boolean {
@@ -1582,8 +1920,15 @@ function createModernInterface(w: any) {
         var menu = !(render.__ottCatalog || render.__ottMediaRows);
         if (menu) providerCatalog?.cancelPending?.();
         else {
-            ensureProviderCatalog();
-            providerCatalog?.loadVisible?.();
+            providerPreparing = true;
+            try {
+                ensureProviderCatalog();
+                providerCatalog?.loadVisible?.();
+                providerSignature = providerShelvesSignature();
+            } finally {
+                providerPreparing = false;
+                providerRepaintPending = false;
+            }
         }
         // Choose one shape per source formatter, never from selection. Mixed
         // Favorites must not jump between rows and cards on page changes.
@@ -1766,6 +2111,34 @@ function createModernInterface(w: any) {
                 ? '<span class="modern-progress"><span id="pr' +
                   escape(item) +
                   '"></span></span>'
+                : "")
+        );
+    }
+    function renderProviderCard(ref: any, row: any, index: number): string {
+        var projected = projectProvider(ref, row);
+        var image = projected.image
+            ? '<img alt="" loading="lazy" decoding="async" data-modern-artwork="' +
+              escape(projected.image) +
+              '">'
+            : "";
+        var art =
+            '<span class="modern-art"><span class="modern-art-fallback" aria-hidden="true">' +
+            escape((projected.title || "?").slice(0, 1)) +
+            "</span>" +
+            image +
+            "</span>";
+        return (
+            '<span class="modern-number">' +
+            (index + 1) +
+            "</span>" +
+            art +
+            '<span class="modern-copy"><span class="modern-title">' +
+            escape(projected.title) +
+            '</span><span class="modern-meta">' +
+            escape(projected.meta) +
+            "</span></span>" +
+            (!projected.media
+                ? '<span class="modern-progress"><span></span></span>'
                 : "")
         );
     }
@@ -2030,6 +2403,24 @@ function createModernInterface(w: any) {
         }
         var selected = Math.max(0, Number(w.selIndex) || 0);
         if (shelfCurrent(owner)) {
+            var shelfRow = shelfGroups[shelfIndex()];
+            if (shelfRow && shelfRow.kind === "provider") {
+                if (command.id === "accept" || command.id === "play") {
+                    // Provider preview rows own their activation because the host
+                    // selection still points at the active catalogue occurrence.
+                    activateProviderItem(
+                        shelfRow,
+                        shelfPosition(shelfRow, true)
+                    );
+                    return true;
+                }
+                if (
+                    /^(info|picture-in-picture|stop|pause|guide|red|blue|yellow|tools|favorites)$/.test(
+                        command.id
+                    )
+                )
+                    return true;
+            }
             if (command.id === "up" && shelfIndex() === 0) {
                 if (providerRailAvailable()) {
                     focusProviderRail(activeProviderIndex());
@@ -2126,6 +2517,15 @@ function createModernInterface(w: any) {
         }
         reflowDetail();
     }
+    var previousFavoriteToggle = (w as any).__ottToggleKeyboardFavorite;
+    if (typeof previousFavoriteToggle === "function")
+        (w as any).__ottToggleKeyboardFavorite = function (): boolean {
+            var owner = foreground();
+            return (
+                (shelfCurrent(owner) && !!focusedProviderShelf()) ||
+                previousFavoriteToggle()
+            );
+        };
     return {
         beforeDetail: beforeDetail,
         decorate: decorate,
@@ -2133,6 +2533,8 @@ function createModernInterface(w: any) {
         hide: function (): void {
             bindShelfInput(null);
             artworkLoader?.reset();
+            providerPreparing = false;
+            providerRepaintPending = false;
             providerCatalog?.cancelPending?.();
             railFocus = -1;
             heroFocus = -1;

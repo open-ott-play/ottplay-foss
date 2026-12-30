@@ -173,37 +173,47 @@ items. Enter/OK activates the selected item through the same action as Classic.
 Back, category selection, search and context actions retain their existing
 behavior. Channel catalogues retain their linear navigation.
 
-Home uses the categories supplied by channel-backed media catalogues and Plex.
-Left/Right stay within the current category; Up/Down and the mouse wheel move
-between category rows. Returning to a row restores its previous position.
-Touch swipes follow the same row and card navigation. Clicking a different card
-selects its exact category occurrence; clicking the selected card or pressing
-Enter/OK activates the existing host action. No decoder is started merely by
-changing the presentation. Mixed global Favorites keeps its own shared list,
-and screens without a category projection retain the single-row Home view.
+Home uses the categories supplied by the active channel-backed media
+catalogue or Plex, followed by preview shelves from every other enabled
+provider on the same screen. Left/Right stay within the focused category or
+provider shelf; Up/Down and the mouse wheel move between all category and
+provider rows. Returning to a row restores its previous position. Touch swipes
+follow the same row and card navigation. Clicking a different card selects its
+exact occurrence; clicking the selected card or pressing Enter/OK activates
+it. For the active catalogue, activation runs the existing host action; for a
+provider preview row, Enter/OK or the hero Play action hands the canonical
+`{ providerId, itemId, kind }` reference to the host playback hook without
+visiting **Choose provider** / **Folders** first. No decoder is started merely
+by changing the presentation. Mixed global Favorites keeps its own shared
+list, and screens without a category projection retain the single-row Home
+view.
 
-Up from the first category shelf or grid row enters the provider folder rail
-when enabled folders are available. Left/Right move between folder chips and
-Enter/OK opens the focused folder through the policy-checked host provider
-selection route (parental, kiosk and distribution rules are not bypassed).
+The active provider catalogue is not duplicated as a preview row. Preview
+rows are bounded to 64 shelves and 500 items per shelf (and 2000 per provider
+in the browse model), and are read lazily with at most two concurrent loads.
+Each preview runs in an isolated temporary driver with memory-only storage, so
+reading another provider does not replace the active session. Leaving the
+screen, hiding Modern, switching to a menu or moving to Classic cancels queued
+and in-flight previews, and late results are ignored; preview updates repaint
+only when the shelf projection changes.
+
+Playing from a non-active provider first switches the active provider through
+the policy-checked host route (parental, kiosk and distribution rules are not
+bypassed). The handoff then waits boundedly for the new provider driver and
+channel catalogue to become ready (up to 15 seconds, or 30 seconds when a
+parental PIN route is pending), aborts when a newer load supersedes it, and
+falls back to opening the provider's folder list at the item when the entry is
+a non-playable folder. Standby, kiosk and provider-allowlist checks are
+re-validated before playback starts.
+
+Up from the first category shelf enters the provider folder rail when enabled
+folders are available. Left/Right move between folder chips and Enter/OK opens
+the focused folder through the policy-checked host provider selection route.
 Down or Back returns to the same catalogue content; Up from the folder rail
 reaches the Home actions or top navigation capsule. When no folder model is
-available, Up keeps the previous Home-actions/navigation path.
-
-Provider catalogue previews are read lazily with at most two concurrent
-loads. Each preview runs in an isolated temporary driver with memory-only
-storage, so reading another provider does not replace the active session.
-Leaving the screen, hiding Modern, switching to a menu or moving to Classic
-cancels queued and in-flight previews, and late results are ignored. The
-browse model keeps bounded shelves and items (64 shelves, 500 items per shelf
-and 2000 per provider by default), de-duplicates within a folder and exposes
-canonical `{ providerId, itemId, kind }` references plus a deferred playback
-hook. The current screen wiring renders the folder rail and opens the chosen
-folder; rendering shelves from several providers simultaneously and playing
-an item from another folder without switching the active provider remain the
-next integration step. When the folder rail is absent, Up from a catalogue
-screen still reaches the selected item's Play/Description actions and then the
-navigation capsule.
+available, Up from the first shelf keeps the previous Home-actions/navigation
+path; otherwise Up from a catalogue screen still reaches the selected item's
+Play/Description actions and then the navigation capsule.
 Down returns through the actions to the same selected catalogue item; Back
 returns directly to it. Home and Media library change presentation only;
 Favorites, search, category, provider and settings controls use the existing
