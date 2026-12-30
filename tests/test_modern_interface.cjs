@@ -2418,3 +2418,249 @@ test("category shelf capture precedes Classic row input and detaches when Classi
         f.dom.window.close();
     }
 });
+
+test("modern typography and surface tokens are shared by media cards, channels and hero", () => {
+    const css = fs.readFileSync(path.join(root, "styles/player.css"), "utf8");
+    const start = css.indexOf("body.interface-modern {");
+    const end = css.indexOf("/* Modern playback overlay.");
+    assert(start >= 0 && end > start);
+    const modern = css.slice(start, end);
+    for (const token of [
+        "--modern-font-family",
+        "--modern-type-hero-title",
+        "--modern-type-hero-title-home",
+        "--modern-type-hero-meta",
+        "--modern-type-hero-summary",
+        "--modern-type-card-title",
+        "--modern-type-card-meta",
+        "--modern-type-badge",
+        "--modern-type-shelf-title",
+        "--modern-card-surface",
+        "--modern-card-surface-selected",
+        "--modern-card-radius",
+        "--modern-card-shadow",
+        "--modern-card-shadow-selected",
+        "--modern-card-copy-padding",
+        "--modern-card-title-lines",
+        "--modern-shelf-gap",
+        "--modern-hero-art-radius",
+        "--modern-progress-height",
+    ]) {
+        assert(
+            modern.includes(token + ":"),
+            "design token " + token + " is declared"
+        );
+        assert(
+            (modern.match(new RegExp("var\\(" + token + "\\)", "g")) || [])
+                .length >= 1,
+            "design token " + token + " is used by modern rules"
+        );
+    }
+    assert.match(
+        modern,
+        /body\.interface-modern \{\n\s+font-family: var\(--modern-font-family\) !important;/
+    );
+    assert(modern.includes("--modern-card-title-lines: 2"));
+    assert(
+        modern.includes("var(--modern-type-card-title)") &&
+            modern.includes("var(--modern-type-card-meta)"),
+        "channel and media cards share title and meta type"
+    );
+    assert.equal(
+        modern.includes("#e7f1eb"),
+        false,
+        "channel cards no longer use a separate light selection surface"
+    );
+});
+
+test("live channel rows and media cards share unified card anatomy", () => {
+    const f = rendererFixture();
+    try {
+        f.w.selIndex = 0;
+        const liveFormatter = () => "Classic";
+        liveFormatter.__ottCatalog = {
+            row: (id) =>
+                id === "live"
+                    ? {
+                          channel_name: "Station",
+                          modernMeta: "12 / Evening news",
+                          modernTitle: "Station",
+                          name: "Evening news",
+                          time: 90,
+                          time_to: 110,
+                      }
+                    : {
+                          __ottMediaItem: {
+                              __ottMediaCollection: "Plex / Films",
+                              name: "Film",
+                          },
+                          channel_name: "Film",
+                      },
+        };
+        const liveLayout = f.api.prepare(["live"], liveFormatter, f.container);
+        assert.equal(liveLayout.grid, false);
+        assert(f.container.classList.contains("modern-live"));
+        f.container.innerHTML =
+            '<div id="it0">' + f.api.render("live", 0) + "</div>";
+        f.api.decorate(f.container, 0, 1);
+        const live = f.w.document.getElementById("it0");
+        assert(live.classList.contains("modern-card"));
+        assert(live.classList.contains("modern-channel"));
+        assert.equal(live.getAttribute("data-modern-kind"), "channel");
+        for (const selector of [
+            ".modern-number",
+            ".modern-art",
+            ".modern-copy",
+            ".modern-title",
+            ".modern-meta",
+            ".modern-progress",
+        ])
+            assert(live.querySelector(selector), selector);
+
+        const mediaFormatter = () => "Classic";
+        mediaFormatter.__ottCatalog = {
+            row: () => ({
+                __ottMediaItem: {
+                    __ottMediaCollection: "Plex / Films",
+                    name: "Film",
+                },
+                channel_name: "Film",
+            }),
+        };
+        const mediaLayout = f.api.prepare(
+            ["film"],
+            mediaFormatter,
+            f.container
+        );
+        assert.equal(mediaLayout.grid, true);
+        f.container.innerHTML =
+            '<div id="it0">' + f.api.render("film", 0) + "</div>";
+        f.api.decorate(f.container, 0, 1);
+        const media = f.w.document.getElementById("it0");
+        assert(media.classList.contains("modern-card"));
+        assert.equal(media.classList.contains("modern-channel"), false);
+        assert.equal(media.getAttribute("data-modern-kind"), "media");
+        for (const selector of [
+            ".modern-art",
+            ".modern-copy",
+            ".modern-title",
+            ".modern-meta",
+        ])
+            assert(media.querySelector(selector), selector);
+    } finally {
+        f.dom.window.close();
+    }
+});
+
+test("media and channel shelves share card classes, slots and shelf structure", () => {
+    const f = categoryShelfFixture(false, false, {
+        row: (id) =>
+            id === "first-1"
+                ? {
+                      channel_name: "Station",
+                      modernMeta: "7 / News",
+                      modernTitle: "Station",
+                      name: "News",
+                      time: 90,
+                      time_to: 110,
+                  }
+                : {
+                      __ottMediaItem: { name: id },
+                      channel_name: id,
+                  },
+    });
+    try {
+        const channelCard = f.container.querySelector(
+            '.modern-card[data-modern-kind="channel"]'
+        );
+        const mediaCard = f.container.querySelector(
+            '.modern-card[data-modern-kind="media"]'
+        );
+        assert(channelCard, "live channel shelf card is present");
+        assert(mediaCard, "media shelf card is present");
+        assert(channelCard.classList.contains("modern-channel"));
+        assert.equal(mediaCard.classList.contains("modern-channel"), false);
+        for (const card of [channelCard, mediaCard]) {
+            for (const selector of [
+                ".modern-art",
+                ".modern-copy",
+                ".modern-title",
+                ".modern-meta",
+            ])
+                assert(card.querySelector(selector), selector);
+        }
+        assert(channelCard.querySelector(".modern-number"));
+        assert(channelCard.querySelector(".modern-progress"));
+        const shelves = f.container.querySelectorAll(".modern-shelf");
+        assert(shelves.length > 0);
+        assert.equal(
+            f.container.querySelectorAll(".modern-shelf-heading").length,
+            shelves.length
+        );
+        assert.equal(
+            f.container.querySelectorAll(".modern-shelf-track").length,
+            shelves.length
+        );
+    } finally {
+        f.dom.window.close();
+    }
+});
+
+test("hero shares progress and artwork slot for channels and synopsis for media", () => {
+    const f = shellFixture();
+    try {
+        const now = Math.floor(Date.now() / 1000);
+        f.w.selIndex = 0;
+        const channelFormatter = () => "Classic";
+        channelFormatter.__ottCatalog = {
+            row: () => ({
+                channel_name: "Station",
+                name: "News",
+                time: now - 5,
+                time_to: now + 5,
+            }),
+        };
+        f.owner.model.render = channelFormatter;
+        f.api.prepare(["live"], channelFormatter, f.container);
+        const hero = f.doc.querySelector("#modernHero");
+        assert(hero.classList.contains("modern-hero-channel"));
+        const progress = hero.querySelector(".modern-hero-progress");
+        assert.equal(progress.hidden, false);
+        const progressWidth = parseFloat(
+            progress.querySelector("span").style.width
+        );
+        assert(
+            progressWidth > 0 && progressWidth <= 100,
+            "hero progress uses the shared EPG progress token"
+        );
+
+        const mediaFormatter = () => "Classic";
+        mediaFormatter.__ottCatalog = {
+            row: () => ({
+                __ottMediaItem: {
+                    description: "Synopsis",
+                    name: "Film",
+                },
+                channel_name: "Film",
+            }),
+        };
+        f.owner.model.render = mediaFormatter;
+        f.w.selIndex = 0;
+        f.api.prepare(["film"], mediaFormatter, f.container);
+        const mediaHero = f.doc.querySelector("#modernHero");
+        assert.equal(
+            mediaHero.classList.contains("modern-hero-channel"),
+            false
+        );
+        assert.equal(
+            mediaHero.querySelector(".modern-hero-progress").hidden,
+            true
+        );
+        assert.equal(
+            mediaHero.querySelector(".modern-hero-summary").textContent,
+            "Synopsis"
+        );
+    } finally {
+        f.dom.window.close();
+    }
+});

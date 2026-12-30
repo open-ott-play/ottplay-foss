@@ -404,6 +404,25 @@ function createModernInterface(w: any) {
         )
             summary =
                 synopsisOffset === -1 ? "" : summary.slice(synopsisOffset);
+        var channelProgress: number | null = null;
+        if (
+            !media &&
+            channel &&
+            typeof channel.time === "number" &&
+            typeof channel.time_to === "number" &&
+            isFinite(channel.time) &&
+            isFinite(channel.time_to) &&
+            channel.time_to > channel.time
+        )
+            channelProgress = Math.max(
+                0,
+                Math.min(
+                    100,
+                    ((Date.now() / 1000 - channel.time) /
+                        (channel.time_to - channel.time)) *
+                        100
+                )
+            );
         return {
             backdrop: artwork(
                 (media &&
@@ -430,6 +449,7 @@ function createModernInterface(w: any) {
                       : channel.modernMeta || channel.name || ""
             ),
             playing: !!(catalog && catalog.playing && catalog.playing(item)),
+            progress: channelProgress,
             summary: summary,
             title: text(
                 channel
@@ -573,7 +593,7 @@ function createModernInterface(w: any) {
             shell.innerHTML =
                 '<nav id="modernRail"><div class="modern-rail-actions"></div></nav>' +
                 '<nav class="modern-account-actions"></nav>' +
-                '<section id="modernHero"><div class="modern-hero-art"></div><div class="modern-hero-copy"><span class="modern-eyebrow"></span><h1 class="modern-hero-title"></h1><div class="modern-hero-meta"></div><div class="modern-hero-summary"></div><div class="modern-hero-actions"></div></div></section>' +
+                '<section id="modernHero"><div class="modern-hero-art"></div><div class="modern-hero-copy"><span class="modern-eyebrow"></span><h1 class="modern-hero-title"></h1><div class="modern-hero-meta"></div><div class="modern-hero-progress" hidden><span></span></div><div class="modern-hero-summary"></div><div class="modern-hero-actions"></div></div></section>' +
                 '<header id="modernLibraryHeading"><span class="modern-library-title"></span><div class="modern-library-actions"></div><span class="modern-library-count"></span></header>';
             shell
                 .querySelector("#modernRail")!
@@ -915,6 +935,17 @@ function createModernInterface(w: any) {
                   : label("Channels");
         shell.querySelector(".modern-hero-title")!.textContent = row.title;
         shell.querySelector(".modern-hero-meta")!.textContent = row.meta;
+        var heroProgress = shell.querySelector(
+            ".modern-hero-progress"
+        ) as HTMLElement | null;
+        if (heroProgress) {
+            var liveProgress = !row.media && row.progress != null;
+            heroProgress.hidden = !liveProgress;
+            var heroFill = heroProgress.querySelector("span");
+            if (heroFill)
+                heroFill.style.width = liveProgress ? row.progress + "%" : "0%";
+        }
+        hero.classList.toggle("modern-hero-channel", !row.media);
         var summary = shell.querySelector(".modern-hero-summary")!;
         // Use the shared, allowlisted description renderer. Provider formatting
         // is metadata, not literal title text or arbitrary executable HTML.
@@ -1214,9 +1245,20 @@ function createModernInterface(w: any) {
                 i < Math.min(first + layout.columns, group.members.length);
                 i++
             ) {
-                var card = w.document.createElement("div");
+                var card = w.document.createElement("div"),
+                    item = group.members[i],
+                    catalog = paintFormatter.__ottCatalog,
+                    channel = catalog?.row(item),
+                    live = channel && !channel.__ottMediaItem;
                 card.id = active ? "it" + i : "modernShelf" + g + "Item" + i;
-                card.className = "modern-card" + (active ? " item" : "");
+                card.className =
+                    "modern-card" +
+                    (live ? " modern-channel" : "") +
+                    (active ? " item" : "");
+                card.setAttribute(
+                    "data-modern-kind",
+                    live ? "channel" : "media"
+                );
                 card.setAttribute("role", "option");
                 card.setAttribute("aria-posinset", String(i + 1));
                 card.setAttribute("aria-setsize", String(group.members.length));
@@ -1229,10 +1271,6 @@ function createModernInterface(w: any) {
                 if (active) card.setAttribute("data-idx", String(i));
                 card.tabIndex = active && i === position ? 0 : -1;
                 card.style.height = layout.cellHeight + "px";
-                var item = group.members[i],
-                    catalog = paintFormatter.__ottCatalog,
-                    channel = catalog?.row(item),
-                    live = channel && !channel.__ottMediaItem;
                 // current() retains the first callback for this channel until
                 // showPage cancels the old page. Register before the formatter
                 // so duplicate visible occurrences share one guarded update.
@@ -1431,18 +1469,17 @@ function createModernInterface(w: any) {
         // Home keeps one landscape shelf below the hero. Library is a poster
         // grid; neither presentation changes the catalogue or current selection.
         var home = grid && homeView();
-        // The caption occupies two text lines plus its existing padding.
-        // Reserve that natural height rather than stretching a single poster
-        // row over the entire remaining viewport.
-        var captionHeight =
-            grid && !home
-                ? Math.max(52 * scale, (parseFloat(style?.fontSize) || 0) * 3.2)
-                : 52 * scale;
+        // The caption occupies two title lines plus one meta line and its
+        // padding. Reserve that shared height for media and channel cards
+        // rather than stretching a row over the remaining viewport.
+        var captionHeight = grid
+            ? Math.max(52 * scale, (parseFloat(style?.fontSize) || 0) * 4.4)
+            : 52 * scale;
         var preferredHeight = grid
             ? (cellWidth - (home ? 0 : 2)) * (home ? 0.5625 : 1.5) +
               captionHeight +
               (home ? 0 : 2)
-            : (menu ? 50 : 66) * Math.max(0.75, w.innerHeight / 720) * scale;
+            : (menu ? 50 : 84) * Math.max(0.75, w.innerHeight / 720) * scale;
         while (grid && !home && preferredHeight > height && columns < 8) {
             columns++;
             cellWidth = Math.max(
@@ -1465,11 +1502,17 @@ function createModernInterface(w: any) {
         if (grid && !home)
             cellHeight = Math.min(cellHeight, Math.ceil(preferredHeight));
         var shelfHeadingHeight = 32 * scale;
+        // Home shelves use the same landscape artwork and two-line caption
+        // budget as the library cards above.
+        var shelfCardHeight = Math.max(
+            110 * scale,
+            cellWidth * 0.5625 + captionHeight
+        );
         // The shared category heading still names this single visible shelf.
         // Give a short viewport to its cards instead of clipping them below a
         // duplicate heading, especially at the largest interface text scale.
         var compactShelf =
-            categoryShelves && height < shelfHeadingHeight + 110 * scale;
+            categoryShelves && height < shelfHeadingHeight + shelfCardHeight;
         if (compactShelf) shelfHeadingHeight = 0;
         var shelfCount = categoryShelves
             ? Math.max(
@@ -1479,7 +1522,7 @@ function createModernInterface(w: any) {
                       shelfGroups.length,
                       Math.floor(
                           (height + gap) /
-                              (110 * scale + shelfHeadingHeight + gap)
+                              (shelfCardHeight + shelfHeadingHeight + gap)
                       )
                   )
               )
@@ -1581,13 +1624,19 @@ function createModernInterface(w: any) {
             var element = w.document.getElementById("it" + index);
             var row = layout.menu ? null : project(rows[index]);
             if (!element || (!layout.menu && !row)) continue;
-            element.classList.add(
-                layout.menu
-                    ? "modern-option"
-                    : layout.grid
-                      ? "modern-card"
-                      : "modern-channel"
-            );
+            if (layout.menu) element.classList.add("modern-option");
+            else {
+                element.classList.add("modern-card");
+                element.classList.toggle(
+                    "modern-channel",
+                    !!(row && !row.media)
+                );
+                if (row)
+                    element.setAttribute(
+                        "data-modern-kind",
+                        row.media ? "media" : "channel"
+                    );
+            }
             element.classList.toggle("ott-playing", !!(row && row.playing));
             element.style.width = "100%";
             element.style.height = layout.cellHeight + "px";

@@ -51,9 +51,11 @@ card selection treatment and surface shapes.
   it preserves selection and does not reload the source or start playback.
   The old split-screen preview does not take space away from the catalogue;
   playback continues in the same session.
-- Live channel catalogues use larger rows with a number, channel identity,
-  logo when available, programme text and progress. The focused row and the
-  playing channel have distinct indicators.
+- Live channel catalogues use the same card and shelf components as media:
+  artwork slot for the channel logo, the same title/meta text block, number
+  badge, programme text and progress. Linear channel lists use landscape
+  cards with the logo contained in the shared artwork slot; focused and
+  playing cards use the same ring and badge as media cards.
 - Media catalogues and mixed Favorites share both views. Home cards use a
   landscape artwork frame; Media library uses 2:3 posters. A title, available
   collection metadata and distinct playing/focus indicators identify each
@@ -106,6 +108,53 @@ card selection treatment and surface shapes.
 This is a new presentation of the existing libraries, not a separate library
 or recommendation service. System file pickers and operating-system permission
 dialogs retain their native appearance.
+
+## Design system: Plex as the reference
+
+Modern uses one sans-serif family and one type scale for media and live
+channels alike. The family is `--modern-font-family`; it overrides the
+Classic font-family preference while Modern is active, so Liberation, Roboto
+and PTSansNarrow are never mixed inside a Modern screen. Classic keeps its
+existing font setting and styles unchanged.
+
+Typography tokens are declared on `body.interface-modern` and consumed by
+both card types and the shared hero:
+
+| Token | Role |
+| --- | --- |
+| `--modern-font-family` | one sans-serif stack for the whole Modern UI |
+| `--modern-type-hero-title`, `--modern-type-hero-title-home` | hero title and Home hero title |
+| `--modern-type-hero-meta`, `--modern-type-hero-summary` | hero metadata and synopsis/programme |
+| `--modern-type-card-title`, `--modern-type-card-meta` | media card and channel card title/meta |
+| `--modern-type-badge` | channel number, playing badge and play glyph |
+| `--modern-type-shelf-title`, `--modern-type-shelf-count` | shelf heading and counter |
+| `--modern-type-eyebrow`, `--modern-type-caption`, `--modern-type-action` | eyebrow, caption and action buttons |
+
+Shape, surface and focus tokens are shared by `.modern-card` (media/Plex) and
+`.modern-channel` (TV channels), which always appear together:
+
+| Token | Role |
+| --- | --- |
+| `--modern-card-surface`, `--modern-card-surface-selected`, `--modern-card-border` | card surface and border |
+| `--modern-card-radius`, `--modern-art-radius`, `--modern-badge-radius` | card, artwork and badge corners |
+| `--modern-card-shadow`, `--modern-card-shadow-selected` | resting and focused elevation and focus ring |
+| `--modern-card-copy-padding`, `--modern-card-title-line-height`, `--modern-card-meta-line-height` | text block metrics |
+| `--modern-card-title-lines`, `--modern-card-meta-lines` | title clamp (two lines) and single meta line |
+| `--modern-shelf-gap`, `--modern-hero-gap` | shelf and hero rhythm |
+| `--modern-hero-art-radius`, `--modern-hero-art-shadow` | shared hero artwork slot |
+| `--modern-progress-height` | EPG and hero progress bar |
+
+Both card kinds render the same DOM slots: `.modern-number`, `.modern-art`
+(logo or backdrop/poster), `.modern-copy` with `.modern-title` (clamped to
+two lines) and `.modern-meta`, plus `.modern-progress` for live channels.
+Shelves use the same `.modern-shelf`, `.modern-shelf-heading` and
+`.modern-shelf-track` for media and channels, with the same row height,
+caption budget, hover/focus ring and playing badge. The hero block is shared
+too: `#modernHero` holds the eyebrow, title, meta, progress bar, summary and
+actions for both Plex media (art/poster and synopsis) and channels (logo or
+banner, current programme and EPG progress). Sizes use `em`/`vh`/`vw` so
+both 1920x1080 and 1280x720 TV viewports keep readable proportions, and long
+titles wrap to at most two lines instead of overflowing the card.
 
 ## Navigation and shared state
 
