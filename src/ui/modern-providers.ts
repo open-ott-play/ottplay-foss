@@ -709,11 +709,291 @@ function createModernProviderNavigation(catalog: any) {
         },
     };
 }
+/** Activate a canonical item from any provider without a manual Folders step.
+ * Provider switching still goes through the host's policy-checked selection
+ * route; playback then runs through the canonical channel list. */
+function createModernProviderPlay(host: any, ports: any) {
+    ports = ports || {};
+    var pending: any = null;
+    function allowed(): boolean {
+        return !!(
+            host &&
+            !host.__ottStandby?.blocked?.() &&
+            !host.__ottKiosk?.enabled?.() &&
+            !host.__ottKiosk?.locked?.()
+        );
+    }
+    function providers(): any[] {
+        try {
+            var list =
+                typeof ports.providerIds === "function"
+                    ? ports.providerIds()
+                    : host.providerIds;
+            return Array.isArray(list) ? list : [];
+        } catch (_) {
+            return [];
+        }
+    }
+    function providerAllowed(id: string): boolean {
+        if (typeof ports.isProviderAllowed === "function") {
+            try {
+                if (ports.isProviderAllowed(id) !== true) return false;
+            } catch (_) {
+                return false;
+            }
+        }
+        return providers().indexOf(id) >= 0;
+    }
+    function canonical(item: any): any {
+        if (!item || typeof item !== "object") return null;
+        var providerId = item.providerId;
+        if (!modernProviderValidId(providerId)) return null;
+        var itemId = item.itemId == null ? "" : String(item.itemId);
+        if (!itemId || itemId.length > 256) return null;
+        return {
+            itemId: itemId,
+            kind: item.kind === "media" ? "media" : "live",
+            providerId: providerId,
+        };
+    }
+    function clear(): void {
+        if (pending && pending.timer != null) {
+            try {
+                if (typeof host.clearTimeout === "function")
+                    host.clearTimeout(pending.timer);
+            } catch (_) {}
+        }
+        if (pending) pending.cancelled = true;
+        pending = null;
+    }
+    function locate(target: any): any {
+        var channels = host.channels || {},
+            keys = Object.keys(channels),
+            found: any = null;
+        for (var i = 0; i < keys.length; i++) {
+            var key = keys[i],
+                channel = channels[key];
+            if (!channel) continue;
+            if (
+                String(channel.itemId) !== target.itemId &&
+                String(key) !== target.itemId
+            )
+                continue;
+            var media = !!channel.__ottMediaItem;
+            var entry = { channel: channel, key: key };
+            if ((target.kind === "media") === media) {
+                found = entry;
+                break;
+            }
+            if (!found) found = entry;
+        }
+        if (!found) return null;
+        var cats = host.cats || {},
+            order = Array.isArray(host.catsArray) ? host.catsArray : [];
+        for (var c = 0; c < order.length; c++) {
+            var list = cats[order[c]];
+            if (!Array.isArray(list)) continue;
+            for (var p = 0; p < list.length; p++) {
+                if (String(list[p]) === String(found.key))
+                    return {
+                        category: c,
+                        channel: found.channel,
+                        index: p,
+                        key: found.key,
+                    };
+            }
+        }
+        return null;
+    }
+    function playLocated(target: any, guard: () => boolean): boolean {
+        var found = locate(target);
+        if (!found || !allowed() || !guard()) return false;
+        var playChannel =
+            typeof ports.playChannel === "function"
+                ? ports.playChannel
+                : host.playChannel;
+        var channelsList =
+            typeof ports.channelsList === "function"
+                ? ports.channelsList
+                : host.channelsList;
+        var accepted: any = false;
+        try {
+            accepted = playChannel(found.category, found.index, true, guard);
+        } catch (_) {
+            accepted = false;
+        }
+        if (accepted === false) {
+            // A media folder or otherwise non-playable entry opens the
+            // provider's own list at the item instead of pretending to play.
+            if (!allowed() || !guard()) return false;
+            var now = locate(target);
+            if (
+                !now ||
+                now.key !== found.key ||
+                now.category !== found.category ||
+                now.index !== found.index
+            )
+                return false;
+            try {
+                if (typeof channelsList === "function")
+                    channelsList(found.category, found.index);
+                return true;
+            } catch (_) {
+                return false;
+            }
+        }
+        return accepted !== false;
+    }
+    function settle(ok: boolean): void {
+        if (typeof ports.onSettled === "function") {
+            try {
+                ports.onSettled(ok === true);
+            } catch (_) {}
+        }
+    }
+    function schedule(
+        target: any,
+        expectedLoad: any,
+        deadline: number,
+        guard: () => boolean
+    ): void {
+        if (!pending || pending.cancelled) return;
+        if (Date.now() > deadline) {
+            clear();
+            settle(false);
+            return;
+        }
+        if (typeof host.setTimeout !== "function") {
+            clear();
+            settle(false);
+            return;
+        }
+        pending.timer = host.setTimeout(function () {
+            step(target, expectedLoad, deadline, guard);
+        }, 40);
+    }
+    function step(
+        target: any,
+        expectedLoad: any,
+        deadline: number,
+        guard: () => boolean
+    ): void {
+        if (!pending || pending.cancelled) return;
+        pending.timer = null;
+        if (!allowed() || !providerAllowed(target.providerId) || !guard()) {
+            clear();
+            settle(false);
+            return;
+        }
+        var active = host.__ottActiveProviderDriver;
+        if (!active) {
+            schedule(target, expectedLoad, deadline, guard);
+            return;
+        }
+        if (active.id !== target.providerId) {
+            // A newer provider selection superseded this handoff.
+            if (expectedLoad && host.__ottCommandChannelLoad !== expectedLoad) {
+                clear();
+                settle(false);
+                return;
+            }
+            schedule(target, expectedLoad, deadline, guard);
+            return;
+        }
+        if (expectedLoad && host.__ottCommandChannelLoad !== expectedLoad) {
+            if (!pending.initializing || host.commandChannelsReady !== false) {
+                clear();
+                settle(false);
+                return;
+            }
+            pending.initializing = false;
+            expectedLoad = host.__ottCommandChannelLoad;
+        }
+        if (host.commandChannelsReady !== true) {
+            schedule(target, expectedLoad, deadline, guard);
+            return;
+        }
+        var ok = locate(target) ? playLocated(target, guard) : false;
+        clear();
+        settle(ok);
+    }
+    function play(item: any): boolean {
+        clear();
+        if (!allowed()) return false;
+        var target = canonical(item);
+        if (!target || !providerAllowed(target.providerId)) return false;
+        var guard = function (): boolean {
+            return allowed() && providerAllowed(target.providerId);
+        };
+        var active = host.__ottActiveProviderDriver;
+        if (active && active.id === target.providerId) {
+            if (locate(target)) return playLocated(target, guard);
+            if (host.commandChannelsReady === true || !host.setTimeout)
+                return false;
+            pending = { cancelled: false, initializing: false, timer: null };
+            schedule(
+                target,
+                host.__ottCommandChannelLoad,
+                Date.now() + 15000,
+                guard
+            );
+            return true;
+        }
+        if (typeof ports.selectProviderByIndex !== "function") return false;
+        var index = providers().indexOf(target.providerId);
+        if (index < 0) return false;
+        var pin = !!host.__ottParental?.needs?.("providers");
+        var before = host.__ottCommandChannelLoad;
+        var switched = false;
+        try {
+            switched = ports.selectProviderByIndex(index) === true;
+        } catch (_) {
+            return false;
+        }
+        if (!switched && !pin) return false;
+        var expectedLoad: any = null;
+        if (switched) {
+            expectedLoad = host.__ottCommandChannelLoad;
+            if (
+                expectedLoad === before &&
+                (!host.__ottActiveProviderDriver ||
+                    host.__ottActiveProviderDriver.id !== target.providerId) &&
+                typeof ports.loadProv === "function"
+            ) {
+                // The stored provider id already matched this folder, so the
+                // selection route returned without starting a load.
+                try {
+                    ports.loadProv(target.providerId);
+                } catch (_) {
+                    return false;
+                }
+                expectedLoad = host.__ottCommandChannelLoad;
+            }
+        }
+        pending = {
+            cancelled: false,
+            initializing:
+                switched &&
+                (!host.__ottActiveProviderDriver ||
+                    host.__ottActiveProviderDriver.id !== target.providerId),
+            timer: null,
+        };
+        schedule(
+            target,
+            expectedLoad,
+            Date.now() + (pin ? 30000 : 15000),
+            guard
+        );
+        return true;
+    }
+    return play;
+}
 if (typeof window !== "undefined") {
     (window as any).__ottModernProviders = {
         active: activeModernProviderFolders,
         create: createModernProviderCatalog,
         createNavigation: createModernProviderNavigation,
+        createPlay: createModernProviderPlay,
         discover: discoverModernProviderFolders,
         normalize: normalizeModernProviderFolders,
         order: orderModernProviderFolders,
