@@ -867,6 +867,14 @@ const NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE = Object.freeze({
 const STALE_FRAME_GUARD_ALLOWANCE = Object.freeze({
     entry: Object.freeze({ bytes: 768, gzipBytes: 0 }),
 });
+// Hosted artwork CSS mapping: classic channel logos and thumbnails map an
+// explicitly reviewed HTTP image directory to its same-origin hosted gateway.
+// Measured entry 1257430/384202 -> 1258241/384479 raw/gzip on Node 24.24.0
+// zlib level 9 (delta 811/277); allocate bounded headroom while retaining the
+// complete-payload and legacy gzip limits.
+const HOSTED_ARTWORK_CSS_ALLOWANCE = Object.freeze({
+    entry: Object.freeze({ bytes: 1024, gzipBytes: 384 }),
+});
 // M3U ClearKey DRM metadata and per-entry HTTP headers keep bounded parsing
 // and playback wiring in the shared entry. Entry-aligned chunk scanning for
 // media/generic/m3u playlists adds 1412 raw bytes on top of the earlier 11204,
@@ -1203,6 +1211,7 @@ const BUDGET = Object.freeze({
         LIVE_PLAYLIST_RESET_ALLOWANCE.entry.bytes +
         NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE.entry.bytes +
         STALE_FRAME_GUARD_ALLOWANCE.entry.bytes +
+        HOSTED_ARTWORK_CSS_ALLOWANCE.entry.bytes +
         1062760 +
         LOCAL_STALL_RECOVERY_ALLOWANCE.bytes +
         LOCAL_COMMAND_SESSION_ALLOWANCE.bytes +
@@ -1280,7 +1289,8 @@ const BUDGET = Object.freeze({
         LIVE_START_SINGLE_ALLOWANCE.entry.gzipBytes +
         LIVE_PLAYLIST_RESET_ALLOWANCE.entry.gzipBytes +
         NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE.entry.gzipBytes +
-        STALE_FRAME_GUARD_ALLOWANCE.entry.gzipBytes,
+        STALE_FRAME_GUARD_ALLOWANCE.entry.gzipBytes +
+        HOSTED_ARTWORK_CSS_ALLOWANCE.entry.gzipBytes,
 });
 // The SJCL repair changes only the entry; retain the previous per-provider caps.
 const PROVIDER_BUDGET = Object.freeze({ bytes: 863400, gzipBytes: 268490 });
@@ -1521,6 +1531,7 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
         LIVE_PLAYLIST_RESET_ALLOWANCE.entry.bytes +
         NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE.entry.bytes +
         STALE_FRAME_GUARD_ALLOWANCE.entry.bytes +
+        HOSTED_ARTWORK_CSS_ALLOWANCE.entry.bytes +
         LOCAL_STALL_RECOVERY_ALLOWANCE.bytes +
         LOCAL_COMMAND_SESSION_ALLOWANCE.bytes +
         LOCAL_STARTUP_PREVIEW_ALLOWANCE.bytes +
@@ -1613,7 +1624,8 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
         LIVE_START_SINGLE_ALLOWANCE.entry.gzipBytes +
         LIVE_PLAYLIST_RESET_ALLOWANCE.entry.gzipBytes +
         NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE.entry.gzipBytes +
-        STALE_FRAME_GUARD_ALLOWANCE.entry.gzipBytes,
+        STALE_FRAME_GUARD_ALLOWANCE.entry.gzipBytes +
+        HOSTED_ARTWORK_CSS_ALLOWANCE.entry.gzipBytes,
 });
 const OPTIONAL_BUDGET = Object.freeze({ bytes: 7800, gzipBytes: 3300 });
 // Optional hosted transport and remote settings retain independent feature caps.
@@ -1936,7 +1948,8 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         LIVE_START_SINGLE_ALLOWANCE.entry.bytes +
         LIVE_PLAYLIST_RESET_ALLOWANCE.entry.bytes +
         NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE.entry.bytes +
-        STALE_FRAME_GUARD_ALLOWANCE.entry.bytes,
+        STALE_FRAME_GUARD_ALLOWANCE.entry.bytes +
+        HOSTED_ARTWORK_CSS_ALLOWANCE.entry.bytes,
     gzipBytes:
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.gzipBytes +
         M3U_DRM_METADATA_ALLOWANCE.gzipBytes +
@@ -2066,7 +2079,8 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         LIVE_START_SINGLE_ALLOWANCE.entry.gzipBytes +
         LIVE_PLAYLIST_RESET_ALLOWANCE.entry.gzipBytes +
         NATIVE_EDITOR_MEDIA_SAVE_ALLOWANCE.entry.gzipBytes +
-        STALE_FRAME_GUARD_ALLOWANCE.entry.gzipBytes,
+        STALE_FRAME_GUARD_ALLOWANCE.entry.gzipBytes +
+        HOSTED_ARTWORK_CSS_ALLOWANCE.entry.gzipBytes,
 });
 // Reviewed net-new AVI/MKV behavior only. This does not allocate the relocated
 // Local UI or command runner a second copy of their existing payload allowance.
