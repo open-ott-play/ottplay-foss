@@ -1542,6 +1542,10 @@ test("Modern host navigation uses shared routing and rejects stale or covered ac
     const actions = get();
     assert.equal(host.__ottGlobalFavorites, undefined);
     assert(actions.some((action) => action.id === "favorites"));
+    assert.equal(
+        actions.find((action) => action.id === "providers").label,
+        "Folders"
+    );
     for (const action of actions) action.run();
     assert.deepEqual(calls, [
         "library",
@@ -2660,6 +2664,121 @@ test("hero shares progress and artwork slot for channels and synopsis for media"
             mediaHero.querySelector(".modern-hero-summary").textContent,
             "Synopsis"
         );
+    } finally {
+        f.dom.window.close();
+    }
+});
+
+test("Modern provider rail lists folders, navigates lazily and opens through the host hook", () => {
+    const f = categoryShelfFixture();
+    try {
+        const folders = [
+            { enabled: true, id: "plex", label: "Plex", visible: true },
+            { enabled: true, id: "m3u", label: "M3U playlist", visible: true },
+        ];
+        const statuses = {
+            m3u: { itemCount: 0, state: "idle" },
+            plex: { itemCount: 12, state: "ready" },
+        };
+        const opened = [];
+        const loads = [];
+        let cancelled = 0;
+        let visibleLoads = 0;
+        let options = null;
+        f.w.__ottModernProviders = {
+            create(_host, next) {
+                options = next;
+                return {
+                    active: () => folders,
+                    cancelPending: () => {
+                        cancelled++;
+                    },
+                    loadProvider: (id) => loads.push(id),
+                    loadVisible: () => {
+                        visibleLoads++;
+                    },
+                    status: (id) =>
+                        statuses[id] || { itemCount: 0, state: "idle" },
+                };
+            },
+            stateLabel: (state, count) =>
+                state === "ready"
+                    ? String(count)
+                    : state === "loading"
+                      ? "Loading…"
+                      : "Ready to load",
+        };
+        f.w.__ottActiveProviderDriver = { id: "plex" };
+        f.w.__ottModernOpenProvider = (id, folder) =>
+            opened.push([id, folder.label]);
+        f.repaint();
+        assert(visibleLoads > 0, "visible providers start loading lazily");
+        const rail = f.doc.getElementById("modernProviderRail");
+        assert(rail && rail.hidden === false);
+        let buttons = [...rail.querySelectorAll(".modern-provider-folder")];
+        assert.equal(buttons.length, 2);
+        assert.equal(buttons[0].getAttribute("role"), "tab");
+        assert.equal(buttons[0].getAttribute("aria-selected"), "true");
+        assert.equal(buttons[0].getAttribute("data-provider-state"), "ready");
+        assert.equal(
+            buttons[0].querySelector(".modern-provider-name").textContent,
+            "Plex"
+        );
+        assert.equal(
+            buttons[0].querySelector(".modern-provider-state").textContent,
+            "12"
+        );
+        assert.equal(
+            buttons[1].querySelector(".modern-provider-state").textContent,
+            "Ready to load"
+        );
+
+        // Up from the first category shelf enters the provider rail.
+        assert.equal(f.key("up"), true);
+        assert(
+            f.container.parentElement.classList.contains(
+                "modern-provider-focused"
+            )
+        );
+        buttons = [...rail.querySelectorAll(".modern-provider-folder")];
+        assert.equal(f.doc.activeElement, buttons[0]);
+        // Left/Right move between provider folders, not catalogue items.
+        assert.equal(f.key("right"), true);
+        buttons = [...rail.querySelectorAll(".modern-provider-folder")];
+        assert.equal(f.doc.activeElement, buttons[1]);
+        assert.equal(f.key("left"), true);
+        buttons = [...rail.querySelectorAll(".modern-provider-folder")];
+        assert.equal(f.doc.activeElement, buttons[0]);
+        // Accept opens the focused folder and asks the model to load it.
+        assert.equal(f.key("accept"), true);
+        assert.deepEqual(opened, [["plex", "Plex"]]);
+        assert.deepEqual(loads, ["plex"]);
+        assert.equal(
+            f.container.parentElement.classList.contains(
+                "modern-provider-focused"
+            ),
+            false
+        );
+        // Down/Back returns to the same catalogue content.
+        assert.equal(f.key("up"), true);
+        assert.equal(f.key("down"), true);
+        assert.equal(
+            f.container.parentElement.classList.contains(
+                "modern-provider-focused"
+            ),
+            false
+        );
+        // Loader changes repaint provider states without reloading the source.
+        statuses.m3u = { itemCount: 0, state: "loading" };
+        options.onChange();
+        buttons = [...rail.querySelectorAll(".modern-provider-folder")];
+        assert.equal(
+            buttons[1].querySelector(".modern-provider-state").textContent,
+            "Loading…"
+        );
+        // Leaving the screen cancels queued/preview loads.
+        f.api.hide();
+        assert(cancelled > 0);
     } finally {
         f.dom.window.close();
     }

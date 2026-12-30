@@ -40,8 +40,17 @@ card selection treatment and surface shapes.
 - The library fills the window, with a top navigation capsule for Home, the
   current library, Favorites and search. Provider and settings controls sit
   separately in the corner; category selection belongs to the catalogue
-  heading. Available navigation follows the same provider and access rules
-  as Classic.
+  heading. The provider control is labelled **Folders** and remains the
+  management route for sources, visibility, order and settings; it is no
+  longer described as a mandatory "Choose provider" step. Available navigation
+  follows the same provider and access rules as Classic.
+- Provider folders appear in a horizontal rail above catalogue content when
+  enabled folders are discovered from the host configuration
+  (configured M3U, Plex, Xtream, Stalker, VPortal, Torrent and Local profiles,
+  plus recent or active entries). Each folder shows its provider name and
+  lazy state: ready with item count, loading, empty, sign-in required,
+  offline or unavailable. Folder order can be provided by the host; disabled
+  or hidden folders are omitted.
 - Media catalogues open in **Home**: a large selected-item backdrop, title,
   collection and available description above horizontal category shelves. Each
   source category keeps its own row and position; the All row also includes
@@ -173,11 +182,30 @@ Enter/OK activates the existing host action. No decoder is started merely by
 changing the presentation. Mixed global Favorites keeps its own shared list,
 and screens without a category projection retain the single-row Home view.
 
-Up from the first visible grid row enters the top navigation. In Home it
-first reaches the selected item's Play/Description actions when available;
-another Up reaches the navigation capsule. Left/Right move between actions.
-Down returns through the Home actions to the same selected catalogue item;
-Back returns directly to it. Home and Media library change presentation only;
+Up from the first category shelf or grid row enters the provider folder rail
+when enabled folders are available. Left/Right move between folder chips and
+Enter/OK opens the focused folder through the policy-checked host provider
+selection route (parental, kiosk and distribution rules are not bypassed).
+Down or Back returns to the same catalogue content; Up from the folder rail
+reaches the Home actions or top navigation capsule. When no folder model is
+available, Up keeps the previous Home-actions/navigation path.
+
+Provider catalogue previews are read lazily with at most two concurrent
+loads. Each preview runs in an isolated temporary driver with memory-only
+storage, so reading another provider does not replace the active session.
+Leaving the screen, hiding Modern, switching to a menu or moving to Classic
+cancels queued and in-flight previews, and late results are ignored. The
+browse model keeps bounded shelves and items (64 shelves, 500 items per shelf
+and 2000 per provider by default), de-duplicates within a folder and exposes
+canonical `{ providerId, itemId, kind }` references plus a deferred playback
+hook. The current screen wiring renders the folder rail and opens the chosen
+folder; rendering shelves from several providers simultaneously and playing
+an item from another folder without switching the active provider remain the
+next integration step. When the folder rail is absent, Up from a catalogue
+screen still reaches the selected item's Play/Description actions and then the
+navigation capsule.
+Down returns through the actions to the same selected catalogue item; Back
+returns directly to it. Home and Media library change presentation only;
 Favorites, search, category, provider and settings controls use the existing
 host routes. An open text editor or confirmation dialog keeps input ownership
 until it closes; covered navigation cannot change the provider behind it.

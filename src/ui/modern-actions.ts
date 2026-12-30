@@ -45,7 +45,7 @@ export function createModernActions(host: any, ports: any) {
                 host.__ottChannelSearch.open();
             });
         if (ports.providersAvailable())
-            add("providers", host._("Choose provider"), "◫", ports.providers);
+            add("providers", host._("Folders"), "◫", ports.providers);
         add("settings", host._("Settings"), "⚙", ports.settings);
         return actions;
     };

@@ -372,7 +372,9 @@ import {
     loadChannels,
     loadProv,
     optionsList,
+    providerIds,
     restart,
+    selectProviderByIndex,
     showProviderSelection,
     toggleProviderSelectionVisibility,
     toggleProviderSettingsVisibility,
@@ -6157,6 +6159,13 @@ window.optionsList = optionsList;
     },
     settings: optionsList,
 });
+// The Modern provider rail opens a folder through the same policy-checked
+// provider selection route as Classic; it does not write provider storage
+// itself or bypass parental/kiosk checks.
+(window as any).__ottModernOpenProvider = function (id: string): boolean {
+    var index = providerIds.indexOf(id);
+    return index >= 0 ? selectProviderByIndex(index) : false;
+};
 window.restart = restart;
 window.formatSeekOffset = formatSeekOffset;
 window.noop = noop;

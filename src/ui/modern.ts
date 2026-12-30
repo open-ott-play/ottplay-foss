@@ -329,6 +329,8 @@ function createModernInterface(w: any) {
         shelfSource: any = null,
         shelfGroups: any[] = [],
         shelfPositions: any = Object.create(null),
+        providerCatalog: any = null,
+        providerRailFocus = -1,
         shelfWheelAt = 0,
         shelfWheelEventAt = 0,
         shelfWheelDelta = 0;
@@ -511,8 +513,10 @@ function createModernInterface(w: any) {
     function removeShell(): void {
         bindShelfInput(null);
         artworkLoader?.reset();
+        providerCatalog?.cancelPending?.();
         railFocus = -1;
         heroFocus = -1;
+        providerRailFocus = -1;
         actions = [];
         heroActions = [];
         actionContext = {};
@@ -530,7 +534,8 @@ function createModernInterface(w: any) {
                 "modern-has-controls",
                 "modern-has-shelves",
                 "modern-view-home",
-                "modern-view-library"
+                "modern-view-library",
+                "modern-provider-focused"
             );
         shell = shellParent = null;
         shellFormatter = null;
@@ -579,6 +584,165 @@ function createModernInterface(w: any) {
             w._doKey(action.key, event);
         else if (typeof action.run === "function") action.run();
     }
+    function providerRailAvailable(): boolean {
+        var catalog = providerCatalog;
+        // A single provider needs no switcher; keeping the rail out of the
+        // focus path preserves the existing first-row Up navigation.
+        return !!(catalog && catalog.active().length > 1);
+    }
+    function activeProviderIndex(): number {
+        if (!providerRailAvailable()) return -1;
+        var folders = providerCatalog.active(),
+            activeId = w.__ottActiveProviderDriver?.id || "";
+        for (var i = 0; i < folders.length; i++) {
+            if (folders[i].id === activeId) return i;
+        }
+        return 0;
+    }
+    function ensureProviderCatalog(): any {
+        if (
+            !providerCatalog &&
+            typeof w.__ottModernProviders?.create === "function"
+        ) {
+            providerCatalog = w.__ottModernProviders.create(w, {
+                onChange: function () {
+                    if (shell && enabled()) syncProviderRail();
+                },
+                play: function (item: any) {
+                    return typeof w.__ottModernPlayItem === "function"
+                        ? w.__ottModernPlayItem(item) === true
+                        : false;
+                },
+            });
+        }
+        return providerCatalog;
+    }
+    function providerStateText(state: string, count: number): string {
+        var labelFn =
+            w.__ottModernProviders && w.__ottModernProviders.stateLabel;
+        if (typeof labelFn === "function") return labelFn(state, count);
+        return state;
+    }
+    function syncProviderRail(): void {
+        if (!shell) return;
+        var nav = shell.querySelector(
+            "#modernProviderRail"
+        ) as HTMLElement | null;
+        if (!nav) return;
+        var catalog = providerCatalog;
+        var showingCatalog = !!(
+            formatter &&
+            (formatter.__ottCatalog || formatter.__ottMediaRows)
+        );
+        if (!catalog || locked() || !showingCatalog) {
+            nav.hidden = true;
+            nav.textContent = "";
+            providerRailFocus = -1;
+            shellParent?.classList.remove("modern-provider-focused");
+            return;
+        }
+        var folders = catalog.active();
+        if (folders.length <= 1) {
+            nav.hidden = true;
+            nav.textContent = "";
+            providerRailFocus = -1;
+            shellParent?.classList.remove("modern-provider-focused");
+            return;
+        }
+        nav.hidden = false;
+        nav.setAttribute(
+            "aria-label",
+            typeof w._ === "function" ? w._("Folders") : "Folders"
+        );
+        if (providerRailFocus >= folders.length)
+            providerRailFocus = folders.length - 1;
+        var activeId = w.__ottActiveProviderDriver?.id || "";
+        nav.textContent = "";
+        folders.forEach(function (folder: any, index: number) {
+            var status = catalog.status(folder.id);
+            var button = w.document.createElement(
+                "button"
+            ) as HTMLButtonElement;
+            button.type = "button";
+            button.className = "modern-provider-folder";
+            button.setAttribute("data-modern-provider", folder.id);
+            button.setAttribute("data-provider-state", status.state);
+            button.setAttribute("role", "tab");
+            button.setAttribute(
+                "aria-selected",
+                String(folder.id === activeId)
+            );
+            button.setAttribute("aria-label", folder.label);
+            button.tabIndex = providerRailFocus === index ? 0 : -1;
+            if (providerRailFocus === index)
+                button.classList.add("modern-provider-selected");
+            var glyph = w.document.createElement("span");
+            glyph.className = "modern-provider-icon";
+            glyph.setAttribute("aria-hidden", "true");
+            glyph.innerHTML = icon("providers");
+            var copy = w.document.createElement("span");
+            copy.className = "modern-provider-copy";
+            var name = w.document.createElement("span");
+            name.className = "modern-provider-name";
+            name.textContent = folder.label;
+            var state = w.document.createElement("span");
+            state.className = "modern-provider-state";
+            state.textContent = providerStateText(
+                status.state,
+                status.itemCount
+            );
+            copy.appendChild(name);
+            copy.appendChild(state);
+            button.appendChild(glyph);
+            button.appendChild(copy);
+            button.onclick = function (event: Event) {
+                event.preventDefault();
+                event.stopPropagation();
+                focusProviderRail(index);
+                openProviderFolder(index);
+            };
+            nav!.appendChild(button);
+        });
+        if (providerRailFocus >= 0) {
+            var focused = nav.querySelectorAll(".modern-provider-folder")[
+                providerRailFocus
+            ] as HTMLElement | undefined;
+            if (focused && w.document.activeElement !== focused)
+                focused.focus();
+        }
+    }
+    function focusProviderRail(index: number): void {
+        if (!shell || !providerRailAvailable() || locked()) return;
+        var folders = providerCatalog.active();
+        providerRailFocus = Math.max(0, Math.min(folders.length - 1, index));
+        railFocus = -1;
+        heroFocus = -1;
+        shellParent?.classList.add("modern-provider-focused");
+        shellParent?.classList.remove("modern-rail-focused");
+        syncProviderRail();
+        var buttons = shell.querySelectorAll(".modern-provider-folder");
+        if (buttons[providerRailFocus])
+            (buttons[providerRailFocus] as HTMLElement).focus();
+    }
+    function openProviderFolder(index: number): void {
+        if (!providerRailAvailable()) return;
+        var folder = providerCatalog.active()[index];
+        if (!folder) return;
+        providerRailFocus = -1;
+        shellParent?.classList.remove("modern-provider-focused");
+        providerCatalog.loadProvider(folder.id);
+        if (typeof w.__ottModernOpenProvider === "function") {
+            w.__ottModernOpenProvider(folder.id, folder);
+        } else if (
+            typeof w.selectProviderByIndex === "function" &&
+            Array.isArray(w.providerIds)
+        ) {
+            var position = w.providerIds.indexOf(folder.id);
+            if (position >= 0) w.selectProviderByIndex(position);
+        }
+        syncProviderRail();
+        focusContent();
+    }
     function makeShell(): boolean {
         var parent = w.document.getElementById("list");
         if (!enabled() || !parent) {
@@ -594,7 +758,8 @@ function createModernInterface(w: any) {
                 '<nav id="modernRail"><div class="modern-rail-actions"></div></nav>' +
                 '<nav class="modern-account-actions"></nav>' +
                 '<section id="modernHero"><div class="modern-hero-art"></div><div class="modern-hero-copy"><span class="modern-eyebrow"></span><h1 class="modern-hero-title"></h1><div class="modern-hero-meta"></div><div class="modern-hero-progress" hidden><span></span></div><div class="modern-hero-summary"></div><div class="modern-hero-actions"></div></div></section>' +
-                '<header id="modernLibraryHeading"><span class="modern-library-title"></span><div class="modern-library-actions"></div><span class="modern-library-count"></span></header>';
+                '<header id="modernLibraryHeading"><span class="modern-library-title"></span><div class="modern-library-actions"></div><span class="modern-library-count"></span></header>' +
+                '<nav id="modernProviderRail" class="modern-provider-rail" role="tablist" hidden></nav>';
             shell
                 .querySelector("#modernRail")!
                 .setAttribute("aria-label", label("Menu"));
@@ -882,6 +1047,7 @@ function createModernInterface(w: any) {
             shellFormatter = formatter;
         }
         syncActions();
+        syncProviderRail();
         syncControls();
         var title = w.document.getElementById("listCaption");
         var heading = shell!.querySelector(".modern-library-title")!;
@@ -1414,6 +1580,11 @@ function createModernInterface(w: any) {
         }
         bindShelfInput(container);
         var menu = !(render.__ottCatalog || render.__ottMediaRows);
+        if (menu) providerCatalog?.cancelPending?.();
+        else {
+            ensureProviderCatalog();
+            providerCatalog?.loadVisible?.();
+        }
         // Choose one shape per source formatter, never from selection. Mixed
         // Favorites must not jump between rows and cards on page changes.
         if (!menu && shapeFormatter !== render) {
@@ -1778,6 +1949,38 @@ function createModernInterface(w: any) {
             locked()
         )
             return false;
+        if (providerRailFocus >= 0 && shell && providerRailAvailable()) {
+            if (command.id === "left" || command.id === "right") {
+                focusProviderRail(
+                    providerRailFocus + (command.id === "left" ? -1 : 1)
+                );
+                return true;
+            }
+            if (command.id === "accept") {
+                openProviderFolder(providerRailFocus);
+                return true;
+            }
+            if (command.id === "up") {
+                providerRailFocus = -1;
+                shellParent?.classList.remove("modern-provider-focused");
+                if (heroActions.length) focusHero(0);
+                else focusRail(0);
+                syncProviderRail();
+                return true;
+            }
+            if (
+                command.id === "down" ||
+                command.id === "back" ||
+                command.id === "exit"
+            ) {
+                providerRailFocus = -1;
+                shellParent?.classList.remove("modern-provider-focused");
+                syncProviderRail();
+                focusContent();
+                return true;
+            }
+            return false;
+        }
         if (heroFocus >= 0 && shell) {
             if (command.id === "left" || command.id === "right") {
                 focusHero(heroFocus + (command.id === "left" ? -1 : 1));
@@ -1828,6 +2031,10 @@ function createModernInterface(w: any) {
         var selected = Math.max(0, Number(w.selIndex) || 0);
         if (shelfCurrent(owner)) {
             if (command.id === "up" && shelfIndex() === 0) {
+                if (providerRailAvailable()) {
+                    focusProviderRail(activeProviderIndex());
+                    return true;
+                }
                 if (heroActions.length) focusHero(0);
                 else focusRail(0);
                 return true;
@@ -1872,7 +2079,9 @@ function createModernInterface(w: any) {
             ? firstVisibleRow
             : selected === 0;
         if (shell && actions.length && command.id === "up" && navigationEdge) {
-            if (homeView() && heroActions.length) focusHero(0);
+            if (providerRailAvailable())
+                focusProviderRail(activeProviderIndex());
+            else if (homeView() && heroActions.length) focusHero(0);
             else {
                 var active = actions
                     .map(function (action) {
@@ -1924,9 +2133,14 @@ function createModernInterface(w: any) {
         hide: function (): void {
             bindShelfInput(null);
             artworkLoader?.reset();
+            providerCatalog?.cancelPending?.();
             railFocus = -1;
             heroFocus = -1;
-            shellParent?.classList.remove("modern-rail-focused");
+            providerRailFocus = -1;
+            shellParent?.classList.remove(
+                "modern-rail-focused",
+                "modern-provider-focused"
+            );
         },
         moveTouch: shelfTouch.moveTouch,
         navigation: navigation,

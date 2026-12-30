@@ -76,6 +76,7 @@ const CLASSIC_MODULES = [
     "build/ui/accessibility.js",
     "build/ui/live-recovery.js",
     "build/ui/interface-mode.js",
+    "build/ui/modern-providers.js",
     "build/ui/modern-actions.js",
     "build/ui/playback-info.js",
     "build/ui/modern-player.js",
@@ -322,6 +323,7 @@ const CLASSIC_OPTIONAL_BUNDLES = Object.freeze({
         "build/ui/modern-artwork.js",
         "build/ui/playback-info.js",
         "build/ui/modern-player.js",
+        "build/ui/modern-providers.js",
         "build/ui/modern.js",
     ],
 
@@ -566,6 +568,9 @@ const CLASSIC_PRIVATE_MODULES = Object.freeze({
     "build/ui/menu-registry.js": Object.freeze(["window.__ottMenuRegistry"]),
     "build/ui/modern-player.js": Object.freeze([
         "window.__ottModernPlayerFactory",
+    ]),
+    "build/ui/modern-providers.js": Object.freeze([
+        "window.__ottModernProviders",
     ]),
     "build/ui/modern.js": Object.freeze([
         "window.__ottModernPlayer",

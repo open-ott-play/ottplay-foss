@@ -165,6 +165,8 @@ const latestOptionalBundles = CLASSIC_OPTIONAL_BUNDLES;
             "SHARED_CORE_APP_DOMAIN_ALLOWANCE",
             "LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE",
             "MODERN_UNIFIED_DESIGN_ALLOWANCE",
+            "MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE",
+            "MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
         ],
         true
     );
@@ -314,6 +316,8 @@ function capsWithoutAllowances(names) {
         "SHARED_CORE_APP_DOMAIN_ALLOWANCE",
         "LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE",
         "MODERN_UNIFIED_DESIGN_ALLOWANCE",
+        "MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE",
+        "MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
         ...names,
     ]);
 }
@@ -452,6 +456,8 @@ function capsWithoutAllowances(names) {
         "SHARED_CORE_APP_DOMAIN_ALLOWANCE",
         "LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE",
         "MODERN_UNIFIED_DESIGN_ALLOWANCE",
+        "MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE",
+        "MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
     ];
     const actual = projectCapsWithoutAllowances(names);
     const before = capsWithoutAllowances(names);
@@ -638,6 +644,8 @@ function capsWithoutAllowances(names) {
             "SHARED_CORE_APP_DOMAIN_ALLOWANCE",
             "LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE",
             "MODERN_UNIFIED_DESIGN_ALLOWANCE",
+            "MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE",
+            "MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
         ],
         true
     );
@@ -657,6 +665,8 @@ function capsWithoutAllowances(names) {
             "SHARED_CORE_APP_DOMAIN_ALLOWANCE",
             "LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE",
             "MODERN_UNIFIED_DESIGN_ALLOWANCE",
+            "MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE",
+            "MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
         ],
         true
     );
