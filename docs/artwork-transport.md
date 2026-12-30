@@ -75,7 +75,8 @@ bridge and retain a normal placeholder on denied or unavailable artwork.
 
 ## Hosted image-directory mappings
 
-The Modern frontend accepts deployment-owned mappings in
+The Modern frontend and the classic CSS artwork path (`metadataCssUrl`) both
+accept deployment-owned mappings in
 `window.__OTTPLAY_HOSTED__.artwork.routes` when the deployment has `version: 1`:
 
 ```json

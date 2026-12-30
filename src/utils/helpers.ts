@@ -532,8 +532,74 @@ export function metadataImageUrl(value: any): string {
     return url;
 }
 
+/**
+ * Map an explicitly approved hosted HTTP artwork directory to its same-origin
+ * HTTPS gateway before escaping the CSS URL.
+ */
 export function metadataCssUrl(value: any): string {
-    return metadataImageUrl(value).replace(/["'\\()\r\n\f]/g, function (c) {
+    var url = metadataImageUrl(value);
+    if (/^http:\/\//i.test(url) && typeof window !== "undefined") {
+        var deployment = (window as any).__OTTPLAY_HOSTED__;
+        var routes =
+            deployment && deployment.artwork && deployment.artwork.routes;
+        if (
+            deployment &&
+            deployment.version === 1 &&
+            Array.isArray(routes) &&
+            routes.length &&
+            typeof URL === "function"
+        ) {
+            var selected = "";
+            try {
+                var target = new URL(url);
+                if (
+                    !target.username &&
+                    !target.password &&
+                    !target.search &&
+                    !target.hash
+                ) {
+                    for (var i = 0; i < routes.length; i++) {
+                        var route = routes[i];
+                        try {
+                            var upstream = new URL(route.upstream);
+                            if (
+                                upstream.username ||
+                                upstream.password ||
+                                upstream.search ||
+                                upstream.hash ||
+                                !/^https?:$/.test(upstream.protocol) ||
+                                upstream.pathname.slice(-1) !== "/" ||
+                                upstream.pathname === "/" ||
+                                upstream.origin !== target.origin ||
+                                target.pathname.indexOf(upstream.pathname) !== 0
+                            )
+                                continue;
+                            var suffix = target.pathname.slice(
+                                upstream.pathname.length
+                            );
+                            if (
+                                selected ||
+                                suffix.indexOf("..") !== -1 ||
+                                !/^[a-z0-9][a-z0-9_.-]*\.(?:png|jpe?g|gif|webp)$/i.test(
+                                    suffix
+                                ) ||
+                                typeof route.path !== "string" ||
+                                !/^\/vportal\/artwork\/[a-z0-9-]+(?:\/[a-z0-9-]+)+\/$/.test(
+                                    route.path
+                                )
+                            ) {
+                                selected = "";
+                                break;
+                            }
+                            selected = route.path + suffix;
+                        } catch (_routeError) {}
+                    }
+                }
+            } catch (_urlError) {}
+            if (selected) url = selected;
+        }
+    }
+    return url.replace(/["'\\()\r\n\f]/g, function (c) {
         return "%" + c.charCodeAt(0).toString(16).toUpperCase();
     });
 }
