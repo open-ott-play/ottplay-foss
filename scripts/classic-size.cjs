@@ -545,16 +545,16 @@ const LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE = Object.freeze({
     gzipBytes: 32,
 });
 // webOS live playback policy, explicit hls.js live tolerances, adaptive live
-// playlist refresh, PiP live recovery, per-session Auto fallback cache and
-// duplicate frag.sn/live-reset diagnostics grow the classic entry. CI Node 22
-// measures dist/player.js at 1262842 raw / 387071 gzip against the previous
-// caps (1258529 raw / 386674 gzip); the sibling artifacts measure 1262804 raw.
-// Allocate the measured +4313 raw / +397 gzip with 4608 raw / 512 gzip once in
-// the entry, legacy-total and complete caps; providers and optional assets are
-// unchanged.
+// playlist refresh, PiP live recovery, per-session Auto fallback cache,
+// buffered-fragment confirmation and duplicate frag.sn/live-reset diagnostics
+// grow the classic entry. CI Node 22 measures dist/player.js at 1263859 raw /
+// 387259 gzip against the previous caps (1258529 raw / 386674 gzip); the
+// sibling artifacts measure 1263821 raw. Allocate the measured +5330 raw /
+// +585 gzip with 5632 raw / 640 gzip once in the entry, legacy-total and
+// complete caps; providers and optional assets are unchanged.
 const WEBOS_LIVE_PLAYBACK_ENTRY_ALLOWANCE = Object.freeze({
-    bytes: 4608,
-    gzipBytes: 512,
+    bytes: 5632,
+    gzipBytes: 640,
 });
 // Optional visibility of the two virtual category rows adds 1505 raw / 415 gzip
 // bytes in paired Node22.23.4 entry builds. Preserve the previous headroom;
