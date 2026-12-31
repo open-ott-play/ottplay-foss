@@ -743,6 +743,16 @@ const MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE = Object.freeze({
     bytes: 12800,
     gzipBytes: 4096,
 });
+// Modern Media library provider-folder selector: an All chip, provider folder
+// filtering of the host category shelves and rail focus restoration add
+// 764 raw / 5 gzip bytes to the lazy Modern renderer in local Node 24 and CI
+// Node 22 builds (93025/29099 against the previous 92261/29094 cap). Allocate
+// bounded 1024 raw / 128 gzip headroom once in the Modern optional and complete
+// caps; classic entry, legacy totals and provider caps stay unchanged.
+const MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE = Object.freeze({
+    bytes: 1024,
+    gzipBytes: 128,
+});
 
 // Modern all-provider shelves and canonical play: shelf rows and catalog
 // grouping from every enabled provider are rendered lazily in the Modern
@@ -1732,6 +1742,7 @@ const OPTIONAL_BUDGETS = Object.freeze({
             MODERN_INFO_INTERACTION_ALLOWANCE.renderer.bytes +
             MODERN_UNIFIED_DESIGN_ALLOWANCE.bytes +
             MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.bytes +
+            MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.bytes +
             MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE.bytes +
             MODERN_INTERFACE_OPTIONAL_ALLOWANCE.bytes +
             MODERN_PLAYER_OPTIONAL_ALLOWANCE.bytes +
@@ -1745,6 +1756,7 @@ const OPTIONAL_BUDGETS = Object.freeze({
             MODERN_INFO_INTERACTION_ALLOWANCE.renderer.gzipBytes +
             MODERN_UNIFIED_DESIGN_ALLOWANCE.gzipBytes +
             MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.gzipBytes +
+            MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.gzipBytes +
             MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE.gzipBytes +
             MODERN_INTERFACE_OPTIONAL_ALLOWANCE.gzipBytes +
             MODERN_PLAYER_OPTIONAL_ALLOWANCE.gzipBytes +
@@ -1909,6 +1921,7 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         MEDIA_COMPANION_SETTINGS_ALLOWANCE.bytes +
         MODERN_UNIFIED_DESIGN_ALLOWANCE.bytes +
         MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.bytes +
+        MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.bytes +
         MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE.bytes +
         MODERN_INTERFACE_OPTIONAL_ALLOWANCE.bytes +
         MODERN_PLAYER_OPTIONAL_ALLOWANCE.bytes +
@@ -2042,6 +2055,7 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         MEDIA_COMPANION_SETTINGS_ALLOWANCE.gzipBytes +
         MODERN_UNIFIED_DESIGN_ALLOWANCE.gzipBytes +
         MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.gzipBytes +
+        MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.gzipBytes +
         MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE.gzipBytes +
         MODERN_INTERFACE_OPTIONAL_ALLOWANCE.gzipBytes +
         MODERN_PLAYER_OPTIONAL_ALLOWANCE.gzipBytes +
@@ -2331,6 +2345,8 @@ function saveBundleReport(root, optimizer, modules, measured, sets) {
             MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE,
         modernProviderFoldersOptionalAllowance:
             MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
+        modernMediaProviderFoldersOptionalAllowance:
+            MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
         modernProviderShelvesEntryAllowance:
             MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE,
         modernProviderShelvesOptionalAllowance:
@@ -2723,6 +2739,8 @@ function writeBuildBundleReport(
                 MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE,
             modernProviderFoldersOptionalAllowance:
                 MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
+            modernMediaProviderFoldersOptionalAllowance:
+                MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
             modernProviderShelvesEntryAllowance:
                 MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE,
             modernProviderShelvesOptionalAllowance:
@@ -2881,6 +2899,7 @@ module.exports = {
     MODERN_REPAINT_OPTIONAL_ALLOWANCE,
     MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE,
     MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
+    MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
     MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE,
     MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE,
     MODERN_UNIFIED_DESIGN_ALLOWANCE,

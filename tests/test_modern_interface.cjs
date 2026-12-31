@@ -2790,6 +2790,222 @@ test("Modern provider rail lists folders, navigates lazily and opens through the
     }
 });
 
+test("Modern media library provider folders reveal provider categories without switching the active provider", () => {
+    const f = categoryShelfFixture();
+    const shelf = (providerId, providerLabel, categoryId, items) => ({
+        categoryId,
+        id: `${providerId}/${categoryId}`,
+        items: items.map(([itemId, kind, title]) => ({
+            categoryId,
+            itemId,
+            kind,
+            logo: "",
+            providerId,
+            title,
+        })),
+        label: categoryId,
+        providerId,
+        providerLabel,
+    });
+    const liveShelves = [
+        shelf("plex", "Plex", "Movies", [["p1", "media", "Plex Film"]]),
+        shelf("m3u", "M3U", "News", [["m1", "live", "M1 TV"]]),
+        shelf("vportal", "VPortal", "Films", [["v1", "media", "Portal"]]),
+    ];
+    const folders = [
+        { enabled: true, id: "plex", label: "Plex", visible: true },
+        { enabled: true, id: "m3u", label: "M3U", visible: true },
+        { enabled: true, id: "vportal", label: "VPortal", visible: true },
+    ];
+    const opened = [];
+    const loads = [];
+    const played = [];
+    const hookCalls = [];
+    let options = null;
+    f.w.__ottModernActions = () => [
+        {
+            id: "favorites",
+            label: "Favorites",
+            run: () => f.effects.push("favorites"),
+        },
+        {
+            id: "search",
+            label: "Search",
+            run: () => f.effects.push("search"),
+        },
+        {
+            id: "settings",
+            label: "Settings",
+            run: () => f.effects.push("settings"),
+        },
+    ];
+    f.w.__ottActiveProviderDriver = { id: "plex" };
+    f.w.selectProviderByIndex = () => {
+        opened.push("index");
+        return true;
+    };
+    f.w.__ottModernOpenProvider = (id) => opened.push(id);
+    f.w.__ottModernPlayItem = (item) => {
+        hookCalls.push(item);
+        return true;
+    };
+    f.w.__ottModernProviders = {
+        create(_host, next) {
+            options = next;
+            return {
+                active: () => folders,
+                cancelPending: () => {},
+                loadProvider: (id) => loads.push(id),
+                loadVisible: () => [],
+                play(providerId, itemId, kind) {
+                    played.push([providerId, itemId, kind]);
+                    let found = null;
+                    liveShelves.forEach((entry) =>
+                        entry.items.forEach((item) => {
+                            if (
+                                item.providerId === providerId &&
+                                item.itemId === itemId &&
+                                (item.kind === "media" ? "media" : "live") ===
+                                    (kind === "media" ? "media" : "live")
+                            )
+                                found = item;
+                        })
+                    );
+                    return !!(
+                        found &&
+                        typeof options.play === "function" &&
+                        options.play(found) !== false
+                    );
+                },
+                shelves: () => liveShelves,
+                status: () => ({ itemCount: 1, state: "ready" }),
+            };
+        },
+        stateLabel: (state, count) =>
+            state === "ready" ? String(count) : state,
+    };
+    try {
+        f.repaint();
+        assert(f.list.classList.contains("modern-view-home"));
+        // Media library is a poster grid of the same catalogue.
+        f.doc.querySelector('[data-modern-action="library"]').click();
+        assert(f.list.classList.contains("modern-view-library"));
+        const rail = () => f.doc.getElementById("modernProviderRail");
+        let buttons = [...rail().querySelectorAll(".modern-provider-folder")];
+        assert.deepEqual(
+            buttons.map((button) =>
+                button.getAttribute("data-modern-provider")
+            ),
+            ["", "plex", "m3u", "vportal"],
+            "library adds All before the provider folders"
+        );
+        assert.equal(
+            buttons[0].querySelector(".modern-provider-name").textContent,
+            "All"
+        );
+        assert.equal(buttons[0].getAttribute("aria-selected"), "true");
+        // Up from the first grid row enters the rail on the selected All folder.
+        assert.equal(f.key("up"), true);
+        assert.equal(
+            f.doc.activeElement.getAttribute("data-modern-provider"),
+            ""
+        );
+        assert.equal(f.key("right"), true);
+        assert.equal(f.key("right"), true);
+        assert.equal(
+            f.doc.activeElement.getAttribute("data-modern-provider"),
+            "m3u"
+        );
+        assert.equal(f.key("accept"), true);
+        assert.deepEqual(loads, ["m3u"], "only the category preview loads");
+        assert.deepEqual(
+            opened,
+            [],
+            "choosing a library folder never switches the active provider"
+        );
+        assert.equal(f.w.__ottActiveProviderDriver.id, "plex");
+        // The chosen provider's categories are revealed as shelves.
+        assert(f.container.classList.contains("modern-shelves"));
+        const headings = () =>
+            [...f.container.querySelectorAll(".modern-shelf-heading")].map(
+                (node) => node.textContent
+            );
+        assert(headings().some((value) => value.includes("M3U · News")));
+        assert(
+            !headings().some((value) => value.includes("Plex · Movies")),
+            "other provider categories stay filtered out"
+        );
+        const selected = f.container.querySelector(".modern-card.ott-selected");
+        assert.equal(selected.getAttribute("data-modern-provider"), "m3u");
+        assert.equal(selected.getAttribute("data-modern-shelf"), "m3u/News");
+        // Starting the M3U channel uses the canonical handoff and leaves the
+        // host's active provider untouched until playback resolves it.
+        assert.equal(f.key("accept"), true);
+        assert.deepEqual(played, [["m3u", "m1", "live"]]);
+        assert.deepEqual(hookCalls, [
+            {
+                categoryId: "News",
+                itemId: "m1",
+                kind: "live",
+                logo: "",
+                providerId: "m3u",
+                title: "M1 TV",
+            },
+        ]);
+        assert.deepEqual(opened, []);
+        assert.equal(f.w.__ottActiveProviderDriver.id, "plex");
+        // Global search and Favorites remain available across all providers.
+        for (const id of ["favorites", "search"]) {
+            const action = f.doc.querySelector(
+                '#modernRail [data-modern-action="' + id + '"]'
+            );
+            assert(action, id + " action stays in the rail");
+            assert.equal(action.disabled, false);
+            action.click();
+        }
+        assert.deepEqual(f.effects, ["favorites", "search"]);
+        // Up returns to the rail on the selected m3u folder; All restores the grid.
+        assert.equal(f.key("up"), true);
+        assert.equal(
+            f.doc.activeElement.getAttribute("data-modern-provider"),
+            "m3u"
+        );
+        assert.equal(f.key("left"), true);
+        assert.equal(f.key("left"), true);
+        assert.equal(
+            f.doc.activeElement.getAttribute("data-modern-provider"),
+            ""
+        );
+        assert.equal(f.key("accept"), true);
+        assert(
+            !f.container.classList.contains("modern-shelves"),
+            "All returns to the host media grid"
+        );
+        buttons = [...rail().querySelectorAll(".modern-provider-folder")];
+        assert.equal(buttons.length, 4);
+        assert.equal(buttons[0].getAttribute("aria-selected"), "true");
+        // Leaving the library resets the filter and keeps Home's folder rail.
+        f.doc.querySelector('[data-modern-action="home"]').click();
+        assert(f.list.classList.contains("modern-view-home"));
+        buttons = [...rail().querySelectorAll(".modern-provider-folder")];
+        assert.deepEqual(
+            buttons.map((button) =>
+                button.getAttribute("data-modern-provider")
+            ),
+            ["plex", "m3u", "vportal"],
+            "Home keeps the existing provider folder rail without All"
+        );
+        assert.equal(buttons[0].getAttribute("aria-selected"), "true");
+        // A single provider needs no library folder switcher.
+        folders.splice(1);
+        f.repaint();
+        assert.equal(rail().hidden, true);
+        assert.deepEqual(opened, []);
+    } finally {
+        f.dom.window.close();
+    }
+});
+
 test("Modern favorite toggle delegates when no provider preview is focused", () => {
     const calls = [];
     const f = shellFixture({

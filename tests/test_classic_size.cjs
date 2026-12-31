@@ -172,6 +172,7 @@ const latestOptionalBundles = CLASSIC_OPTIONAL_BUNDLES;
             "MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE",
             "MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE",
             "MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
+            "MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
         ],
         true
     );
@@ -328,6 +329,7 @@ function capsWithoutAllowances(names) {
         "MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE",
         "MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE",
         "MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
+        "MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
         ...names,
     ]);
 }
@@ -472,6 +474,7 @@ function capsWithoutAllowances(names) {
         "MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE",
         "MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE",
         "MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
+        "MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
     ];
     const actual = projectCapsWithoutAllowances(names);
     const before = capsWithoutAllowances(names);
@@ -665,6 +668,7 @@ function capsWithoutAllowances(names) {
             "MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE",
             "MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE",
             "MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
+            "MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
         ],
         true
     );
@@ -691,6 +695,7 @@ function capsWithoutAllowances(names) {
             "MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE",
             "MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE",
             "MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
+            "MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE",
         ],
         true
     );
