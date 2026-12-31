@@ -4578,6 +4578,124 @@ test("frozen playlist does not reset archive playback", () => {
     assert.equal(players.length, 1);
     w.stbStop();
 });
+test("webOS live HLS uses explicit timeouts, watchdog tolerances and buffer profile", () => {
+    const { w, players } = liveResetFixture();
+    w.ott_device = "lg/webos";
+    w.stbPlay("https://source.invalid/live.m3u8");
+    const config = players[0].config;
+    assert.equal(config.manifestLoadingTimeOut, 15000);
+    assert.equal(config.levelLoadingTimeOut, 20000);
+    assert.equal(config.fragLoadingTimeOut, 25000);
+    assert.equal(config.maxBufferHole, 0.5);
+    assert.equal(config.nudgeOffset, 0.2);
+    assert.equal(config.nudgeMaxRetry, 5);
+    assert.equal(config.highBufferWatchdogPeriod, 3);
+    assert.equal(config.liveSyncDurationCount, 2);
+    assert.equal(config.liveMaxLatencyDurationCount, 4);
+    assert.equal(config.liveMaxUnchangedPlaylistRefresh, 4);
+    assert.equal(config.maxBufferSize, 40000000);
+    assert.equal(config.backBufferLength, 18);
+    assert.equal(config.maxBufferLength, 20);
+    assert.equal(config.maxMaxBufferLength, 36);
+    w.stbStop();
+});
+test("live playlist unchanged threshold relaxes before the first frame", () => {
+    const { w, players } = liveResetFixture();
+    w.stbPlay("https://source.invalid/live.m3u8");
+    const hls = players[0];
+    const update = (targetduration, misses = 1) =>
+        hls.events.levelUpdated(null, {
+            details: { misses, targetduration },
+        });
+    update(2);
+    assert.equal(hls.config.liveMaxUnchangedPlaylistRefresh, 8);
+    update(1);
+    assert.equal(hls.config.liveMaxUnchangedPlaylistRefresh, 12);
+    update(16);
+    assert.equal(hls.config.liveMaxUnchangedPlaylistRefresh, 4);
+    hls.config.liveMaxUnchangedPlaylistRefresh = 7;
+    hls.events.levelUpdated(null, { details: { misses: 1 } });
+    assert.equal(
+        hls.config.liveMaxUnchangedPlaylistRefresh,
+        8,
+        "unknown target duration uses a conservative startup limit"
+    );
+    w.video.readyState = 4;
+    w.video.currentTime = 12;
+    update(2, 0);
+    assert.equal(
+        hls.config.liveMaxUnchangedPlaylistRefresh,
+        4,
+        "once a frame is shown the library threshold applies"
+    );
+    w.stbStop();
+});
+test("live HLS waits ten nudges before resetting before the first frame", () => {
+    const { w, players, timers } = liveResetFixture();
+    w.stbPlay("https://source.invalid/live.m3u8");
+    w.video.readyState = 0;
+    w.video.currentTime = 0;
+    liveResetError(players, "playlistUnchangedError", false);
+    let guard = 0;
+    while (players[0].destroyCalls === 0 && guard++ < 50) nextRetry(timers)();
+    assert.equal(players[0].levelController.startLoadCalls, 10);
+    assert.equal(players[0].destroyCalls, 1);
+    assert.equal(guard, 11);
+    w.stbStop();
+});
+test("HLS PiP live config and fatal errors recover within a bounded budget", () => {
+    const { w, players } = fixture();
+    const timers = new Map();
+    const delays = [];
+    let sequence = 0;
+    w.setTimeout = (callback, delay) => {
+        const id = ++sequence;
+        timers.set(id, callback);
+        delays.push(delay);
+        return id;
+    };
+    w.clearTimeout = (id) => timers.delete(id);
+    w.ott_device = "lg/webos";
+    w.playerMode = 1;
+    w.stbPlayPip("https://source.invalid/pip.m3u8");
+    assert.equal(players.length, 1);
+    const config = players[0].config;
+    assert.equal(config.liveSyncDurationCount, 2);
+    assert.equal(config.liveMaxLatencyDurationCount, 4);
+    assert.equal(config.liveMaxUnchangedPlaylistRefresh, 4);
+    assert.equal(config.fragLoadingTimeOut, 25000);
+    assert.equal(config.maxBufferSize, 20000000);
+    let mediaRecoveries = 0;
+    players[0].recoverMediaError = () => {
+        mediaRecoveries++;
+    };
+    const fatal = () =>
+        players.at(-1).events.error(null, {
+            details: "bufferAppendError",
+            fatal: true,
+            type: "media",
+        });
+    fatal();
+    assert.equal(mediaRecoveries, 1);
+    assert.equal(players[0].destroyCalls, 0);
+    fatal();
+    assert.equal(players[0].destroyCalls, 1);
+    assert.equal(timers.size, 1);
+    assert.equal(delays.at(-1), 500);
+    nextRetry(timers)();
+    assert.equal(players.length, 2);
+    fatal();
+    assert.equal(players[1].destroyCalls, 1);
+    assert.equal(timers.size, 1);
+    assert.equal(delays.at(-1), 1000);
+    nextRetry(timers)();
+    assert.equal(players.length, 3);
+    fatal();
+    assert.equal(players[2].destroyCalls, 1);
+    assert.equal(timers.size, 0, "PiP recovery is bounded");
+    assert.equal(players.length, 3);
+    w.stbStopPip();
+});
 (async () => {
     let failures = 0;
     for (const [name, fn] of cases) {

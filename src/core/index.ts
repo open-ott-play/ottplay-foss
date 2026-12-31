@@ -221,6 +221,9 @@ var _corePauseRevision = 0;
 var _coreArchiveEnded = 0;
 var _coreAutoCancel: ReturnType<typeof watchAutoNativePlayback> | null = null;
 var _coreAutoHlsUsed = false;
+/** Per-session webOS Auto decisions; plain object keeps ES5 mode free of Map/Set. */
+var _coreAutoEngineCache: any = null;
+var _coreAutoEngineCacheKeys: string[] = [];
 var _corePlaybackMode = 0;
 /** A temporary diagnostic owns the main decoder, independently of the Demo provider. */
 var _coreTransientPlayback = false;
@@ -286,6 +289,58 @@ function cancelCoreAutoPlayback(modeChange?: boolean): void {
     }
 }
 
+/**
+ * webOS Auto remembers a successful hls.js fallback for the same host/channel
+ * during this page session, avoiding another silent native attempt and proxy
+ * session. Other platforms never consult this cache.
+ */
+function coreAutoEngineKey(url: string): string {
+    if ((window as any).ott_device !== "lg/webos") return "";
+    var match = /^https?:\/\/([^/?#]+)/i.exec(String(url || ""));
+    if (!match) return "";
+    var channel = "";
+    try {
+        var playback = (window as any).__ottClassicPlayback;
+        var state =
+            playback && typeof playback.snapshot === "function"
+                ? playback.snapshot()
+                : null;
+        var target = state && state.target;
+        if (
+            target &&
+            target.channelId !== undefined &&
+            target.channelId !== null &&
+            target.sourceId !== undefined &&
+            target.sourceId !== null
+        )
+            channel = String(target.sourceId) + ":" + String(target.channelId);
+    } catch (_) {}
+    if (!channel)
+        channel =
+            String(url || "")
+                .replace(/^https?:\/\/[^/?#]+/i, "")
+                .split(/[?#]/)[0] || "/";
+    return "k:" + match[1].toLowerCase() + "|" + channel;
+}
+function coreAutoEngineCached(url: string): boolean {
+    var key = coreAutoEngineKey(url);
+    return (
+        !!key && !!_coreAutoEngineCache && _coreAutoEngineCache[key] === "hls"
+    );
+}
+function coreRememberAutoEngineHls(url: string): void {
+    var key = coreAutoEngineKey(url);
+    if (!key) return;
+    if (!_coreAutoEngineCache) _coreAutoEngineCache = {};
+    if (!_coreAutoEngineCache[key]) {
+        _coreAutoEngineCacheKeys.push(key);
+        while (_coreAutoEngineCacheKeys.length > 32) {
+            var oldest = _coreAutoEngineCacheKeys.shift();
+            if (oldest) delete _coreAutoEngineCache[oldest];
+        }
+    }
+    _coreAutoEngineCache[key] = "hls";
+}
 function coreAutoMode(url: string, media: HTMLVideoElement | null): number {
     return (window as any).OttPlayCore.classicPlaybackAutoMode(
         url,
@@ -392,6 +447,53 @@ function coreLiveSyncCount(shown: number): number {
     return shown > 0 ? 1 : 2;
 }
 
+/**
+ * Unchanged-playlist threshold for hls.js. Before the first frame a slow
+ * proxy can legitimately repeat the live playlist while the decoder warms up,
+ * so allow roughly 16 seconds of target durations instead of a fixed 4.
+ */
+function coreLiveUnchangedPlaylistLimit(
+    targetDuration: any,
+    shown: boolean
+): number {
+    if (shown) return 4;
+    var td = Number(targetDuration);
+    if (!isFinite(td) || td <= 0) return 8;
+    return Math.max(4, Math.min(12, Math.ceil(16 / td)));
+}
+
+/** webOS needs its own live tolerances; others retain established policies. */
+function coreWebOSDevice(): boolean {
+    if (typeof window === "undefined") return false;
+    if ((window as any).ott_device === "lg/webos") return true;
+    try {
+        return /webos|web0s/i.test(navigator.userAgent || "");
+    } catch (_) {
+        return false;
+    }
+}
+
+/** Explicit live fragment/playlist tolerances instead of hls.js defaults. */
+function coreLiveHlsParams(config: any): any {
+    config.manifestLoadingTimeOut = 15000;
+    config.levelLoadingTimeOut = 20000;
+    config.fragLoadingTimeOut = 25000;
+    config.maxBufferHole = 0.5;
+    config.nudgeOffset = 0.2;
+    config.nudgeMaxRetry = 5;
+    config.highBufferWatchdogPeriod = 3;
+    return config;
+}
+
+/** Optional debug event; never creates a dependency on the debug module. */
+function coreDebugEvent(cat: string, msg: string, data?: any): void {
+    try {
+        var debug = (window as any).__ottDebug;
+        if (debug && debug.enabled && typeof debug.push === "function")
+            debug.push(cat, msg, data);
+    } catch (_) {}
+}
+
 /** hls.js startLoad position for an in-place live recovery. */
 function coreRecoveryStartPosition(shown: number): number {
     // Argument-less startLoad() re-applies the live sync position.
@@ -477,6 +579,17 @@ function playCoreMediaWhenReady(
     // start anyway at the deadline and let the recovery ladder own the failure.
     var deadline: any = setTimeout(function (): void {
         deadline = null;
+        try {
+            var debug = (window as any).__ottDebug;
+            if (debug && debug.enabled && typeof debug.push === "function")
+                debug.push("video", "startGate deadline", {
+                    bufferAhead: coreBufferedAhead(media),
+                    currentTime: media.currentTime,
+                    deadlineMs: deadlineMs,
+                    readyState: media.readyState,
+                    session: session,
+                });
+        } catch (_) {}
         play();
     }, deadlineMs);
     var events = ["progress", "loadeddata", "canplay", "timeupdate", "playing"];
@@ -720,6 +833,7 @@ var hlsPipInstance: any = null;
 var initialPipHlsBufferPolicy: any = null;
 var _corePipSession = 0;
 var _corePipAutoCancel: ((restoreNative?: boolean) => void) | null = null;
+var _corePipRecoveryTimer: any = null;
 /** Whether the player is currently in fullscreen mode. */
 var isFullscreen = true;
 /**
@@ -1429,6 +1543,8 @@ interface CoreStreamAttempt {
     progress(resetRetryBudget?: boolean): void;
     resume(): boolean;
     state(): {
+        livePlayed: number;
+        liveResets: number;
         pending: boolean;
         terminal: boolean;
     };
@@ -1771,7 +1887,12 @@ function createCoreStreamAttempt(
             return true;
         },
         state: function () {
-            return { pending: pending, terminal: ended };
+            return {
+                livePlayed: livePlayed,
+                liveResets: liveResets,
+                pending: pending,
+                terminal: ended,
+            };
         },
         wantsReconnect: function () {
             return (
@@ -1850,7 +1971,7 @@ function startCoreEngine(
         nativeFallbacks: 0,
         streamRetries: 0,
     };
-    _coreAutoHlsUsed = false;
+    _coreAutoHlsUsed = coreAutoEngineCached(url);
     cancelCoreSourcePreparation();
     cancelCoreAutoPlayback();
     cancelCoreNativeHls();
@@ -2768,11 +2889,18 @@ function startCorePlayback(
                 hlsConfig.liveSyncDurationCount = coreLiveSyncCount(liveShown);
                 hlsConfig.liveMaxLatencyDurationCount = 4;
             }
-            // hls.js reports a live playlist that stopped advancing only when this
-            // threshold is finite; its default Infinity never fires, so a frozen
-            // playlist would keep reloading the same stale level details.
-            if (coreLive && !_isArchive)
+            if (coreLive && !_isArchive) {
+                if (hlsConfig.liveSyncDurationCount === undefined)
+                    hlsConfig.liveSyncDurationCount =
+                        coreLiveSyncCount(liveShown);
+                hlsConfig.liveMaxLatencyDurationCount = 4;
+                if (coreWebOSDevice()) coreLiveHlsParams(hlsConfig);
+                // hls.js reports a live playlist that stopped advancing only when
+                // this threshold is finite; its default Infinity never fires, so a
+                // frozen playlist would keep reloading the same stale level details.
+                // Startup before the first frame relaxes it on LEVEL_UPDATED.
                 hlsConfig.liveMaxUnchangedPlaylistRefresh = 4;
+            }
             hlsInstance = new Hls(coreHlsConfig(hlsConfig, originalUrl));
             hlsInstance.__ottPerfErrors = true;
             initialHlsBufferPolicy =
@@ -2801,18 +2929,44 @@ function startCorePlayback(
             var failHls = function (
                 kind: string,
                 status?: number,
-                position?: number
+                position?: number,
+                reason?: string
             ): void {
+                if (kind === "live-reset") {
+                    var attemptState = coreStreamAttempt
+                        ? coreStreamAttempt.state()
+                        : null;
+                    coreDebugEvent("hls", "live-reset", {
+                        currentTime:
+                            video && isFinite(video.currentTime)
+                                ? video.currentTime
+                                : undefined,
+                        livePlayed: attemptState
+                            ? attemptState.livePlayed
+                            : undefined,
+                        liveResets: attemptState
+                            ? attemptState.liveResets
+                            : undefined,
+                        reason: reason || "unknown",
+                        status: status,
+                    });
+                }
                 // Failure observers can synchronously stop or replace this source.
                 coreStreamFailure(kind, status, position);
                 detachHls();
+            };
+            var liveFrameShown = function (): boolean {
+                return (
+                    liveShown > 0 ||
+                    !!(video && video.readyState >= 2 && video.currentTime > 0)
+                );
             };
             var scheduleLivePlaylistNudge = function (): void {
                 livePlaylistTimer = setTimeout(function (): void {
                     livePlaylistTimer = null;
                     if (!currentHls() || livePlaylistNudges < 0) return;
                     if (
-                        livePlaylistNudges >= 6 ||
+                        livePlaylistNudges >= (liveFrameShown() ? 6 : 10) ||
                         (video &&
                             !video.paused &&
                             video.readyState < 3 &&
@@ -2820,7 +2974,12 @@ function startCorePlayback(
                             !coreBufferedAtCursor(video))
                     ) {
                         clearLivePlaylistWait();
-                        failHls("live-reset");
+                        failHls(
+                            "live-reset",
+                            undefined,
+                            undefined,
+                            "playlistUnchangedError"
+                        );
                         return;
                     }
                     livePlaylistNudges++;
@@ -2839,7 +2998,12 @@ function startCorePlayback(
                             );
                     } catch (_) {
                         clearLivePlaylistWait();
-                        failHls("live-reset");
+                        failHls(
+                            "live-reset",
+                            undefined,
+                            undefined,
+                            "playlistUnchangedError"
+                        );
                         return;
                     }
                     scheduleLivePlaylistNudge();
@@ -2864,6 +3028,13 @@ function startCorePlayback(
                 function (_event: any, data: any) {
                     if (!currentHls()) return;
                     var details = data && data.details;
+                    if (coreLive && !_isArchive && details) {
+                        playbackHls.config.liveMaxUnchangedPlaylistRefresh =
+                            coreLiveUnchangedPlaylistLimit(
+                                details.targetduration,
+                                liveFrameShown()
+                            );
+                    }
                     if (details && details.misses === 0)
                         clearLivePlaylistWait();
                 }
@@ -3046,7 +3217,7 @@ function startCorePlayback(
                             (det === "levelParsingError" ||
                                 det === "levelEmptyError")
                         ) {
-                            failHls("live-reset", httpStatus);
+                            failHls("live-reset", httpStatus, undefined, det);
                         } else if (
                             // startLoad resumes level/fragment controllers, but cannot
                             // fetch a manifest that never loaded. Let the bounded outer
@@ -3304,6 +3475,7 @@ function startCorePlayback(
                         fallback: function () {
                             _coreAutoCancel = null;
                             _coreAutoHlsUsed = true;
+                            coreRememberAutoEngineHls(originalUrl || url);
                             var nextPosition = resumePosition();
                             // Native may already have shown the live edge. A
                             // fresh hls.js start two target durations back
@@ -4073,6 +4245,10 @@ function startCorePipEngine(
     // Loading an optional engine is part of this same lease, not another play.
     // Advancing twice makes the original lease unable to pause or dispose it.
     var session = engineLoaded ? _corePipSession : ++_corePipSession;
+    if (_corePipRecoveryTimer !== null) {
+        clearTimeout(_corePipRecoveryTimer);
+        _corePipRecoveryTimer = null;
+    }
     var normalized = coreNormalizedMse(url) || !!coreCompat(url);
     var requestedMode = normalized
         ? 1
@@ -4128,20 +4304,25 @@ function startCorePipEngine(
             : auto
               ? coreAutoMode(url, videoPip)
               : playerMode;
+    var pipHlsResets = 0;
+    var pipMediaRecovered = 0;
     var startHls = function (playbackUrl: string): void {
-        var pipHls = new Hls(
-            coreHlsConfig(
-                coreBufferPolicy(
-                    window,
-                    url,
-                    url,
-                    coreBufferPreference(),
-                    true,
-                    true
-                ).hls,
-                url
-            )
+        var pipConfig = coreHlsConfig(
+            coreBufferPolicy(
+                window,
+                url,
+                url,
+                coreBufferPreference(),
+                true,
+                true
+            ).hls,
+            url
         );
+        if (coreWebOSDevice()) coreLiveHlsParams(pipConfig);
+        pipConfig.liveSyncDurationCount = coreLiveSyncCount(0);
+        pipConfig.liveMaxLatencyDurationCount = 4;
+        pipConfig.liveMaxUnchangedPlaylistRefresh = 4;
+        var pipHls = new Hls(pipConfig);
         hlsPipInstance = pipHls;
         initialPipHlsBufferPolicy = snapshotInitialHlsBufferPolicy(pipHls);
         reportCorePerformance();
@@ -4150,10 +4331,38 @@ function startCorePipEngine(
                 playCoreMedia(videoPip!);
         });
         pipHls.on(Hls.Events.ERROR, function (_event: any, data: any) {
-            if (data && data.fatal && _p) {
+            if (!data || !data.fatal) return;
+            if (session !== _corePipSession || hlsPipInstance !== pipHls)
+                return;
+            if (_p) {
                 _p.cancel();
                 _p = null;
             }
+            if (
+                Hls.ErrorTypes &&
+                data.type === Hls.ErrorTypes.MEDIA_ERROR &&
+                pipMediaRecovered < 1 &&
+                typeof pipHls.recoverMediaError === "function"
+            ) {
+                pipMediaRecovered++;
+                pipHls.recoverMediaError();
+                return;
+            }
+            // Recreate the PiP engine a bounded number of times instead of
+            // leaving the overlay permanently dead after one fatal error.
+            hlsPipInstance = null;
+            initialPipHlsBufferPolicy = null;
+            try {
+                pipHls.destroy();
+            } catch (_) {}
+            if (pipHlsResets >= 2) return;
+            pipHlsResets++;
+            if (_corePipRecoveryTimer !== null)
+                clearTimeout(_corePipRecoveryTimer);
+            _corePipRecoveryTimer = setTimeout(function (): void {
+                _corePipRecoveryTimer = null;
+                if (session === _corePipSession) playHls();
+            }, 500 * pipHlsResets);
         });
         pipHls.loadSource(playbackUrl);
         pipHls.attachMedia(videoPip);
@@ -4247,6 +4456,10 @@ function stopCorePipEngine(): void {
     corePipNativeAttached = false;
     videoPip!.loop = false;
     _corePipSession++;
+    if (_corePipRecoveryTimer !== null) {
+        clearTimeout(_corePipRecoveryTimer);
+        _corePipRecoveryTimer = null;
+    }
     if (_corePipAutoCancel) _corePipAutoCancel();
     _corePipAutoCancel = null;
     videoPip!.pause();
