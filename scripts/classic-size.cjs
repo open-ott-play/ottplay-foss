@@ -549,12 +549,13 @@ const LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE = Object.freeze({
 // buffered-fragment confirmation and duplicate frag.sn/live-reset diagnostics
 // grow the classic entry. CI Node 22 measures dist/player.js at 1263859 raw /
 // 387259 gzip against the previous caps (1258529 raw / 386674 gzip); the
-// sibling artifacts measure 1263821 raw. Allocate the measured +5330 raw /
-// +585 gzip with 5632 raw / 640 gzip once in the entry, legacy-total and
-// complete caps; providers and optional assets are unchanged.
+// sibling artifacts measure 1263821 raw / 387317 gzip on Windows Node 22.
+// Allocate the measured +5330 raw / +643 gzip with 5632 raw / 768 gzip once in
+// the entry, legacy-total and complete caps; providers and optional assets are
+// unchanged.
 const WEBOS_LIVE_PLAYBACK_ENTRY_ALLOWANCE = Object.freeze({
     bytes: 5632,
-    gzipBytes: 640,
+    gzipBytes: 768,
 });
 // Optional visibility of the two virtual category rows adds 1505 raw / 415 gzip
 // bytes in paired Node22.23.4 entry builds. Preserve the previous headroom;
