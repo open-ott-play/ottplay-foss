@@ -4643,6 +4643,41 @@ test("live HLS waits ten nudges before resetting before the first frame", () => 
     assert.equal(guard, 11);
     w.stbStop();
 });
+test("HLS PiP nudges an unchanged live playlist and stops after the budget", () => {
+    const { w, players } = fixture();
+    const timers = new Map();
+    let sequence = 0;
+    w.setTimeout = (callback, delay) => {
+        const id = ++sequence;
+        timers.set(id, callback);
+        return id;
+    };
+    w.clearTimeout = (id) => timers.delete(id);
+    w.playerMode = 1;
+    w.stbPlayPip("https://source.invalid/pip.m3u8");
+    const hls = players[0];
+    const unchanged = () =>
+        hls.events.error(null, {
+            details: "playlistUnchangedError",
+            fatal: false,
+            type: "network",
+        });
+    unchanged();
+    assert.equal(hls.destroyCalls, 0);
+    assert.equal(timers.size, 1);
+    nextRetry(timers)();
+    assert.equal(hls.levelController.startLoadCalls, 1);
+    hls.events.levelUpdated(null, { details: { misses: 0 } });
+    for (let i = 0; i < 10; i++) {
+        unchanged();
+        nextRetry(timers)();
+    }
+    assert.equal(hls.levelController.startLoadCalls, 11);
+    unchanged();
+    assert.equal(timers.size, 0, "playlist nudges are bounded");
+    assert.equal(hls.destroyCalls, 0);
+    w.stbStopPip();
+});
 test("HLS PiP live config and fatal errors recover within a bounded budget", () => {
     const { w, players } = fixture();
     const timers = new Map();

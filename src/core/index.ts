@@ -224,6 +224,9 @@ var _coreAutoHlsUsed = false;
 /** Per-session webOS Auto decisions; plain object keeps ES5 mode free of Map/Set. */
 var _coreAutoEngineCache: any = null;
 var _coreAutoEngineCacheKeys: string[] = [];
+/** Auto fallback is cached only after hls.js actually buffers a fragment. */
+var _coreAutoPendingKey = "";
+var _coreAutoPendingSession = 0;
 var _corePlaybackMode = 0;
 /** A temporary diagnostic owns the main decoder, independently of the Demo provider. */
 var _coreTransientPlayback = false;
@@ -834,6 +837,7 @@ var initialPipHlsBufferPolicy: any = null;
 var _corePipSession = 0;
 var _corePipAutoCancel: ((restoreNative?: boolean) => void) | null = null;
 var _corePipRecoveryTimer: any = null;
+var _corePipPlaylistTimer: any = null;
 /** Whether the player is currently in fullscreen mode. */
 var isFullscreen = true;
 /**
@@ -3023,6 +3027,15 @@ function startCorePlayback(
             );
             hlsInstance.on(Hls.Events.FRAG_BUFFERED, function () {
                 if (!currentHls()) return;
+                if (
+                    _coreAutoPendingKey &&
+                    _coreAutoPendingSession === session &&
+                    _coreAutoPendingKey ===
+                        coreAutoEngineKey(originalUrl || url)
+                ) {
+                    coreRememberAutoEngineHls(originalUrl || url);
+                    _coreAutoPendingKey = "";
+                }
                 var gateCheck = (window as any).__ottCoreStartGateCheck;
                 if (gateCheck) gateCheck();
             });
@@ -3478,7 +3491,12 @@ function startCorePlayback(
                         fallback: function () {
                             _coreAutoCancel = null;
                             _coreAutoHlsUsed = true;
-                            coreRememberAutoEngineHls(originalUrl || url);
+                            // Do not cache a fallback that may still fail:
+                            // remember it only after HLS buffers a fragment.
+                            _coreAutoPendingKey = coreAutoEngineKey(
+                                originalUrl || url
+                            );
+                            _coreAutoPendingSession = session;
                             var nextPosition = resumePosition();
                             // Native may already have shown the live edge. A
                             // fresh hls.js start two target durations back
@@ -4252,6 +4270,10 @@ function startCorePipEngine(
         clearTimeout(_corePipRecoveryTimer);
         _corePipRecoveryTimer = null;
     }
+    if (_corePipPlaylistTimer !== null) {
+        clearTimeout(_corePipPlaylistTimer);
+        _corePipPlaylistTimer = null;
+    }
     var normalized = coreNormalizedMse(url) || !!coreCompat(url);
     var requestedMode = normalized
         ? 1
@@ -4309,6 +4331,7 @@ function startCorePipEngine(
               : playerMode;
     var pipHlsResets = 0;
     var pipMediaRecovered = 0;
+    var pipPlaylistNudges = 0;
     var startHls = function (playbackUrl: string): void {
         var pipConfig = coreHlsConfig(
             coreBufferPolicy(
@@ -4333,10 +4356,51 @@ function startCorePipEngine(
             if (session === _corePipSession && hlsPipInstance === pipHls)
                 playCoreMedia(videoPip!);
         });
+        if (Hls.Events.LEVEL_UPDATED) {
+            pipHls.on(
+                Hls.Events.LEVEL_UPDATED,
+                function (_event: any, data: any) {
+                    var details = data && data.details;
+                    if (details && details.misses === 0) pipPlaylistNudges = 0;
+                }
+            );
+        }
         pipHls.on(Hls.Events.ERROR, function (_event: any, data: any) {
-            if (!data || !data.fatal) return;
+            if (!data) return;
             if (session !== _corePipSession || hlsPipInstance !== pipHls)
                 return;
+            var pipDetail = String(data.details || "");
+            // A frozen live playlist is reported non-fatally and hls.js never
+            // reloads it. Nudge the playlist a bounded number of times so PiP
+            // recovers when the provider resumes instead of draining silently.
+            if (!data.fatal) {
+                if (
+                    pipDetail !== "playlistUnchangedError" ||
+                    pipPlaylistNudges >= 10 ||
+                    _corePipPlaylistTimer !== null
+                )
+                    return;
+                pipPlaylistNudges++;
+                _corePipPlaylistTimer = setTimeout(function (): void {
+                    _corePipPlaylistTimer = null;
+                    if (
+                        session !== _corePipSession ||
+                        hlsPipInstance !== pipHls
+                    )
+                        return;
+                    try {
+                        var level = pipHls.levelController;
+                        if (level && typeof level.startLoad === "function")
+                            level.startLoad();
+                        else pipHls.startLoad();
+                    } catch (_) {}
+                }, 2000);
+                return;
+            }
+            if (_corePipPlaylistTimer !== null) {
+                clearTimeout(_corePipPlaylistTimer);
+                _corePipPlaylistTimer = null;
+            }
             if (_p) {
                 _p.cancel();
                 _p = null;
@@ -4462,6 +4526,10 @@ function stopCorePipEngine(): void {
     if (_corePipRecoveryTimer !== null) {
         clearTimeout(_corePipRecoveryTimer);
         _corePipRecoveryTimer = null;
+    }
+    if (_corePipPlaylistTimer !== null) {
+        clearTimeout(_corePipPlaylistTimer);
+        _corePipPlaylistTimer = null;
     }
     if (_corePipAutoCancel) _corePipAutoCancel();
     _corePipAutoCancel = null;

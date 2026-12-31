@@ -126,6 +126,7 @@ function fixture(options = {}) {
     Hls.Events = {
         AUDIO_TRACKS_UPDATED: "audio",
         ERROR: "error",
+        FRAG_BUFFERED: "fragBuffered",
         FRAG_PARSING_INIT_SEGMENT: "tracks",
         MANIFEST_PARSED: "manifest",
     };
@@ -1641,19 +1642,32 @@ test("webOS Auto reuses an HLS fallback for the same session source", () => {
     f.advance(0);
     assert.equal(f.players.length, 1);
     assert.equal(f.players[0].url, url);
+    f.players[0].emit("manifest");
     f.w.stbPlay(url);
     assert.equal(
         f.players.length,
-        2,
-        "the cached fallback skips a silent native attempt"
+        1,
+        "an unconfirmed HLS fallback is not cached"
     );
-    assert.equal(f.players[1].url, url);
+    assert.equal(f.w.video.src, url, "native is still considered");
+    f.w.video.error = { code: 3 };
+    f.w.video.emit("error");
+    f.advance(0);
+    assert.equal(f.players.length, 2);
+    f.players[1].emit("fragBuffered");
+    f.w.stbPlay(url);
+    assert.equal(
+        f.players.length,
+        3,
+        "the successful fallback skips a silent native attempt"
+    );
+    assert.equal(f.players[2].url, url);
     f.w.stbStop();
     const other = "https://other.test/live/channel.m3u8";
     f.w.stbPlay(other);
     assert.equal(
         f.players.length,
-        2,
+        3,
         "another host still considers native playback"
     );
     assert.equal(f.w.video.src, other);
