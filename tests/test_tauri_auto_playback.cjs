@@ -1671,6 +1671,14 @@ test("webOS Auto reuses an HLS fallback for the same session source", () => {
         "another host still considers native playback"
     );
     assert.equal(f.w.video.src, other);
+    const queryVariant = "https://proxy.test/live/channel.m3u8?channel=2";
+    f.w.stbPlay(queryVariant);
+    assert.equal(
+        f.players.length,
+        3,
+        "a different channel-selecting query still considers native playback"
+    );
+    assert.equal(f.w.video.src, queryVariant);
 });
 
 test("webOS routes DASH through Shaka even with native HLS and retains unsupported-library fallback", () => {

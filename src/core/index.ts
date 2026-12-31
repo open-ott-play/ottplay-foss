@@ -322,7 +322,7 @@ function coreAutoEngineKey(url: string): string {
         channel =
             String(url || "")
                 .replace(/^https?:\/\/[^/?#]+/i, "")
-                .split(/[?#]/)[0] || "/";
+                .split("#")[0] || "/";
     return "k:" + match[1].toLowerCase() + "|" + channel;
 }
 function coreAutoEngineCached(url: string): boolean {
