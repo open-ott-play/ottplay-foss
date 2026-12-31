@@ -1971,7 +1971,10 @@ function startCoreEngine(
         nativeFallbacks: 0,
         streamRetries: 0,
     };
-    _coreAutoHlsUsed = coreAutoEngineCached(url);
+    _coreAutoHlsUsed =
+        typeof coreAutoEngineCached === "function"
+            ? coreAutoEngineCached(url)
+            : false;
     cancelCoreSourcePreparation();
     cancelCoreAutoPlayback();
     cancelCoreNativeHls();
