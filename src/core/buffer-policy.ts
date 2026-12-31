@@ -8,6 +8,7 @@ export interface BufferPolicyInput {
     pip?: boolean;
     seconds?: any;
     url?: string;
+    webos?: boolean;
 }
 
 /** Only actual AceStream protocol/engine endpoints identify this transport. */
@@ -26,30 +27,46 @@ export function createBufferPolicy(input: BufferPolicyInput): any {
         input.lowMemoryDevice === true ||
         (isFinite(memory) && memory > 0 && memory <= 2);
     var mobile = !!input.android;
+    var webos = input.webos === true;
     var ace =
         isAceStreamSource(input.originalUrl) || isAceStreamSource(input.url);
     var live = input.live !== false;
     var seconds = Number(input.seconds);
     // 0 is the existing automatic setting. Positive values are seconds, not MB.
     var explicit = isFinite(seconds) && seconds > 0 && seconds <= 120;
-    var forward = ace
-        ? lowMemory
-            ? 45
-            : 60
-        : live
-          ? lowMemory
-              ? 20
-              : 30
-          : lowMemory
-            ? 30
-            : 60;
+    var forward;
+    var behind;
+    var bytes;
+    var ceiling;
+    if (webos) {
+        // LG webOS has no navigator.deviceMemory hint and a small media cache.
+        // Keep a bounded forward window (15-25 s) and a 32-48 MB buffer so a
+        // slow proxy segment cannot double the memory footprint.
+        forward = ace ? 24 : live ? 20 : 22;
+        behind = 18;
+        bytes = 40000000;
+        ceiling = Math.max(forward, 36);
+    } else {
+        forward = ace
+            ? lowMemory
+                ? 45
+                : 60
+            : live
+              ? lowMemory
+                  ? 20
+                  : 30
+              : lowMemory
+                ? 30
+                : 60;
+        behind = lowMemory ? 15 : mobile ? 30 : 60;
+        bytes = lowMemory ? 32000000 : mobile ? 64000000 : 120000000;
+        // AceStream gets more jitter tolerance, without the previous 600-second ceiling.
+        ceiling = Math.max(forward, ace ? 120 : live ? 60 : 120);
+    }
     if (explicit) forward = seconds;
-    var behind = lowMemory ? 15 : mobile ? 30 : 60;
     if (input.pip) behind = 0;
-    var bytes = lowMemory ? 32000000 : mobile ? 64000000 : 120000000;
     if (input.pip) bytes = Math.floor(bytes / 2);
-    // AceStream gets more jitter tolerance, without the previous 600-second ceiling.
-    var ceiling = Math.max(forward, ace ? 120 : live ? 60 : 120);
+    if (webos) ceiling = Math.max(forward, 36);
     return {
         explicit: explicit,
         hls: {
@@ -59,7 +76,13 @@ export function createBufferPolicy(input: BufferPolicyInput): any {
             maxMaxBufferLength: ceiling,
         },
         profile:
-            (lowMemory ? "low-memory" : mobile ? "android" : "standard") +
+            (webos
+                ? "webos"
+                : lowMemory
+                  ? "low-memory"
+                  : mobile
+                    ? "android"
+                    : "standard") +
             "/" +
             (ace ? "acestream" : live ? "live" : "vod"),
         shaka: {
@@ -83,6 +106,11 @@ export function coreBufferPolicy(
     var android =
         w.ott_device === "android" ||
         /\bAndroid\b/i.test(navigator.userAgent || "");
+    // webOS browsers omit navigator.deviceMemory and identify themselves both
+    // through the device adapter and the Web0S/webOS user-agent token.
+    var webos =
+        w.ott_device === "lg/webos" ||
+        /webos|web0s/i.test(navigator.userAgent || "");
     return createBufferPolicy({
         android: android,
         deviceMemory: navigator.deviceMemory,
@@ -92,6 +120,7 @@ export function coreBufferPolicy(
         pip: pip,
         seconds: seconds,
         url: url,
+        webos: webos,
     });
 }
 

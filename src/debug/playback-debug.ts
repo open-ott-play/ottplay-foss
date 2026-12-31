@@ -81,6 +81,11 @@ var _ottDbgRecoverCount = 0;
 var _ottDbgSampleBufAhead = -1;
 var _ottDbgSampleBw = -1;
 var _ottDbgSampleLevel = -1;
+var _ottDbgLastFragSn = "";
+var _ottDbgDupFragSn = 0;
+var _ottDbgDupFragRun = 0;
+var _ottDbgLiveResets = 0;
+var _ottDbgLivePlayed = 0;
 var _ottDbgLocal = false;
 var _ottDbgGeneration = 0;
 var _ottDbgCleanup: (() => void)[] = [];
@@ -291,6 +296,18 @@ function ottDebugPush(cat: OttDebugCat, msg: string, data?: any): void {
         t: Date.now(),
     });
     if (data !== undefined) ev.data = ottDebugRedact(data);
+    if (
+        cat === "hls" &&
+        msg === "live-reset" &&
+        ev.data &&
+        typeof ev.data === "object"
+    ) {
+        var liveData = ev.data as Record<string, unknown>;
+        if (typeof liveData.liveResets === "number")
+            _ottDbgLiveResets = liveData.liveResets;
+        if (typeof liveData.livePlayed === "number")
+            _ottDbgLivePlayed = liveData.livePlayed;
+    }
     if (!ottDebugStore(ev)) return;
     if (_ottDbgLocal) _ottDbgPending.push(ev);
     ottDebugDeliver(ev);
@@ -341,6 +358,11 @@ function ottDebugClear(): void {
     _ottDbgLastDroppedFrames = 0;
     _ottDbgLastDroppedDelta = 0;
     _ottDbgLastFps = 0;
+    _ottDbgLastFragSn = "";
+    _ottDbgDupFragSn = 0;
+    _ottDbgDupFragRun = 0;
+    _ottDbgLiveResets = 0;
+    _ottDbgLivePlayed = 0;
 }
 
 function ottDebugSetHud(on: boolean): void {
@@ -578,12 +600,16 @@ function ottDebugCounters(): any {
     return {
         bufferAhead: _ottDbgSampleBufAhead,
         bwEstimate: _ottDbgSampleBw,
+        dupFragRun: _ottDbgDupFragRun,
+        dupFragSn: _ottDbgDupFragSn,
         errorCount: _ottDbgErrorCount,
         input: (window as any).__ottDebugInput
             ? (window as any).__ottDebugInput()
             : "",
         lastStallMs: _ottDbgLastStallMs,
         level: _ottDbgSampleLevel,
+        livePlayed: _ottDbgLivePlayed,
+        liveResets: _ottDbgLiveResets,
         recoverCount: _ottDbgRecoverCount,
         stallCount: _ottDbgStallCount,
         stallMaxMs: _ottDbgStallMaxMs,
@@ -1293,6 +1319,8 @@ function ottDebugAttachHls(hls: any): void {
     if (!_ottDbgEnabled || !hls || hls === _ottDbgHls) return;
     ottDebugDetachHls();
     if (typeof hls.on !== "function" || typeof hls.off !== "function") return;
+    _ottDbgLastFragSn = "";
+    _ottDbgDupFragRun = 0;
     _ottDbgHls = hls;
     var HlsRef = typeof Hls !== "undefined" ? Hls : (window as any).Hls;
     if (!HlsRef || !HlsRef.Events) return;
@@ -1374,14 +1402,27 @@ function ottDebugAttachHls(hls: any): void {
         var frag = data && data.frag;
         var stats =
             data && ((data.part && data.part.stats) || (frag && frag.stats));
+        var sn = frag && frag.sn;
+        var snKey =
+            sn === undefined || sn === null
+                ? ""
+                : String(frag.level) + ":" + String(sn);
+        if (snKey && snKey === _ottDbgLastFragSn) {
+            _ottDbgDupFragRun++;
+            _ottDbgDupFragSn++;
+        } else {
+            _ottDbgLastFragSn = snKey;
+            _ottDbgDupFragRun = 0;
+        }
         ottDebugPush("hls", "FRAG_LOADED", {
+            dupFragRun: _ottDbgDupFragRun,
             level: frag && frag.level,
             loadMs:
                 stats && stats.loading
                     ? stats.loading.end - stats.loading.start
                     : undefined,
             size: stats && (stats.total || stats.loaded),
-            sn: frag && frag.sn,
+            sn: sn,
         });
     });
 
@@ -1390,10 +1431,25 @@ function ottDebugAttachHls(hls: any): void {
     });
 
     listen(Ev.LEVEL_LOADED, function (_e: any, data: any) {
+        var details = data && data.details;
+        var mediaSequence =
+            details && details.mediaSequence !== undefined
+                ? details.mediaSequence
+                : details
+                  ? details.startSN
+                  : undefined;
         ottDebugPush("hls", "LEVEL_LOADED", {
-            details:
-                data && data.details ? { live: data.details.live } : undefined,
+            details: details
+                ? {
+                      live: details.live,
+                      mediaSequence: mediaSequence,
+                      misses: details.misses,
+                      startSN: details.startSN,
+                      targetduration: details.targetduration,
+                  }
+                : undefined,
             level: data && data.level,
+            mediaSequence: mediaSequence,
         });
     });
 

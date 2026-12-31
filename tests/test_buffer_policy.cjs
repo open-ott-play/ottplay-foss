@@ -62,6 +62,49 @@ assert(Object.values(unavailable).every((value) => value === null));
 assert.equal(desktop.hls.maxBufferLength, 30);
 assert.equal(desktop.hls.maxBufferSize, 120000000);
 assert.equal(desktop.hls.maxMaxBufferLength, 60);
+const webos = policy({ webos: true });
+assert.equal(webos.profile, "webos/live");
+assert.equal(webos.hls.maxBufferSize, 40000000);
+assert.equal(webos.hls.backBufferLength, 18);
+assert.equal(webos.hls.maxBufferLength, 20);
+assert.equal(webos.hls.maxMaxBufferLength, 36);
+assert.equal(policy({ live: false, webos: true }).profile, "webos/vod");
+assert.equal(policy({ live: false, webos: true }).hls.maxBufferLength, 22);
+assert.equal(
+    policy({ url: "acestream://id", webos: true }).profile,
+    "webos/acestream"
+);
+assert.equal(
+    policy({ url: "acestream://id", webos: true }).hls.maxBufferLength,
+    24
+);
+assert.equal(policy({ pip: true, webos: true }).hls.maxBufferSize, 20000000);
+assert.equal(policy({ pip: true, webos: true }).hls.backBufferLength, 0);
+assert.equal(
+    policy({ deviceMemory: 8, webos: true }).hls.maxBufferSize,
+    40000000,
+    "a desktop memory hint must not enlarge the TV buffer budget"
+);
+assert.equal(
+    coreBufferPolicy(
+        { navigator: { userAgent: "Mozilla/5.0 (Web0S; Linux/SmartTV)" } },
+        "live.m3u8",
+        "live.m3u8",
+        0,
+        true
+    ).profile,
+    "webos/live"
+);
+assert.equal(
+    coreBufferPolicy(
+        { navigator: { userAgent: "test" }, ott_device: "lg/webos" },
+        "live.m3u8",
+        "live.m3u8",
+        0,
+        true
+    ).profile,
+    "webos/live"
+);
 const low = policy({ android: true, deviceMemory: 2 });
 assert.equal(low.profile, "low-memory/live");
 assert.equal(low.hls.maxBufferSize, 32000000);
