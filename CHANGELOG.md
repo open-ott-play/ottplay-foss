@@ -1,6 +1,22 @@
 # Changelog
 
-## [1.2.0] - Unreleased
+## [1.2.1] - Unreleased
+
+### Changed
+
+- ci: render the toolkit pin at fce928da (#1438)
+- feat(playback): harden webOS live HLS and diagnostics (#1435)
+- Modern: filter media library categories by provider folder (#1436)
+
+### Upgrade
+
+TODO(release-owner)
+
+### Security
+
+TODO(release-owner)
+
+## [1.2.0] - 2026-12-31
 
 ### Changed
 
