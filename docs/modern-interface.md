@@ -60,6 +60,12 @@ card selection treatment and surface shapes.
   it preserves selection and does not reload the source or start playback.
   The old split-screen preview does not take space away from the catalogue;
   playback continues in the same session.
+- In **Media library** the provider rail starts with an **All** chip followed
+  by the enabled provider folders. Choosing a folder reveals only that
+  provider's categories (for example `M3U · News`) without switching the
+  active provider; **All** restores the full grid. Home keeps its provider
+  folder rail without **All**. Global search and Favorites stay available
+  across all providers while a library folder is selected.
 - Live channel catalogues use the same card and shelf components as media:
   artwork slot for the channel logo, the same title/meta text block, number
   badge, programme text and progress. Linear channel lists use landscape

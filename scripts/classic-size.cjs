@@ -544,6 +544,19 @@ const LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE = Object.freeze({
     bytes: 64,
     gzipBytes: 32,
 });
+// webOS live playback policy, explicit hls.js live tolerances, adaptive live
+// playlist refresh, PiP live recovery, per-session Auto fallback cache,
+// buffered-fragment confirmation and duplicate frag.sn/live-reset diagnostics
+// grow the classic entry. CI Node 22 measures dist/player.js at 1263859 raw /
+// 387259 gzip against the previous caps (1258529 raw / 386674 gzip); the
+// sibling artifacts measure 1263821 raw / 387317 gzip on Windows Node 22.
+// Allocate the measured +5330 raw / +643 gzip with 5632 raw / 768 gzip once in
+// the entry, legacy-total and complete caps; providers and optional assets are
+// unchanged.
+const WEBOS_LIVE_PLAYBACK_ENTRY_ALLOWANCE = Object.freeze({
+    bytes: 5632,
+    gzipBytes: 768,
+});
 // Optional visibility of the two virtual category rows adds 1505 raw / 415 gzip
 // bytes in paired Node22.23.4 entry builds. Preserve the previous headroom;
 // count this entry-only change once in each aggregate, with no provider or
@@ -729,6 +742,16 @@ const MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE = Object.freeze({
 const MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE = Object.freeze({
     bytes: 12800,
     gzipBytes: 4096,
+});
+// Modern Media library provider-folder selector: an All chip, provider folder
+// filtering of the host category shelves and rail focus restoration add
+// 764 raw / 5 gzip bytes to the lazy Modern renderer in local Node 24 and CI
+// Node 22 builds (93025/29099 against the previous 92261/29094 cap). Allocate
+// bounded 1024 raw / 128 gzip headroom once in the Modern optional and complete
+// caps; classic entry, legacy totals and provider caps stay unchanged.
+const MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE = Object.freeze({
+    bytes: 1024,
+    gzipBytes: 128,
 });
 
 // Modern all-provider shelves and canonical play: shelf rows and catalog
@@ -1227,7 +1250,8 @@ const BUDGET = Object.freeze({
         EMBED_INSTANCE_ENTRY_ALLOWANCE.bytes +
         SHARED_CORE_APP_DOMAIN_ALLOWANCE.bytes +
         HLS_RELAY_ENTRY_ALLOWANCE.bytes +
-        LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE.bytes,
+        LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE.bytes +
+        WEBOS_LIVE_PLAYBACK_ENTRY_ALLOWANCE.bytes,
     gzipBytes:
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.gzipBytes +
         M3U_DRM_METADATA_ALLOWANCE.gzipBytes +
@@ -1285,6 +1309,7 @@ const BUDGET = Object.freeze({
         SHARED_CORE_APP_DOMAIN_ALLOWANCE.gzipBytes +
         HLS_RELAY_ENTRY_ALLOWANCE.gzipBytes +
         LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE.gzipBytes +
+        WEBOS_LIVE_PLAYBACK_ENTRY_ALLOWANCE.gzipBytes +
         EDEM_PROVIDER_SETTINGS_ALLOWANCE.entry.gzipBytes +
         LIVE_START_SINGLE_ALLOWANCE.entry.gzipBytes +
         LIVE_PLAYLIST_RESET_ALLOWANCE.entry.gzipBytes +
@@ -1547,7 +1572,8 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
         EMBED_INSTANCE_ENTRY_ALLOWANCE.bytes +
         SHARED_CORE_APP_DOMAIN_ALLOWANCE.bytes +
         HLS_RELAY_ENTRY_ALLOWANCE.bytes +
-        LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE.bytes,
+        LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE.bytes +
+        WEBOS_LIVE_PLAYBACK_ENTRY_ALLOWANCE.bytes,
     gzipBytes:
         M3U_DRM_METADATA_ALLOWANCE.gzipBytes +
         MODERN_CATALOG_ENTRY_ALLOWANCE.gzipBytes +
@@ -1619,6 +1645,7 @@ const LEGACY_TOTAL_BUDGET = Object.freeze({
         SHARED_CORE_APP_DOMAIN_ALLOWANCE.gzipBytes +
         HLS_RELAY_ENTRY_ALLOWANCE.gzipBytes +
         LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE.gzipBytes +
+        WEBOS_LIVE_PLAYBACK_ENTRY_ALLOWANCE.gzipBytes +
         STATS_FOR_NERDS_ENTRY_ALLOWANCE.gzipBytes +
         EDEM_PROVIDER_SETTINGS_ALLOWANCE.entry.gzipBytes +
         LIVE_START_SINGLE_ALLOWANCE.entry.gzipBytes +
@@ -1715,6 +1742,7 @@ const OPTIONAL_BUDGETS = Object.freeze({
             MODERN_INFO_INTERACTION_ALLOWANCE.renderer.bytes +
             MODERN_UNIFIED_DESIGN_ALLOWANCE.bytes +
             MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.bytes +
+            MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.bytes +
             MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE.bytes +
             MODERN_INTERFACE_OPTIONAL_ALLOWANCE.bytes +
             MODERN_PLAYER_OPTIONAL_ALLOWANCE.bytes +
@@ -1728,6 +1756,7 @@ const OPTIONAL_BUDGETS = Object.freeze({
             MODERN_INFO_INTERACTION_ALLOWANCE.renderer.gzipBytes +
             MODERN_UNIFIED_DESIGN_ALLOWANCE.gzipBytes +
             MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.gzipBytes +
+            MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.gzipBytes +
             MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE.gzipBytes +
             MODERN_INTERFACE_OPTIONAL_ALLOWANCE.gzipBytes +
             MODERN_PLAYER_OPTIONAL_ALLOWANCE.gzipBytes +
@@ -1892,6 +1921,7 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         MEDIA_COMPANION_SETTINGS_ALLOWANCE.bytes +
         MODERN_UNIFIED_DESIGN_ALLOWANCE.bytes +
         MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.bytes +
+        MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.bytes +
         MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE.bytes +
         MODERN_INTERFACE_OPTIONAL_ALLOWANCE.bytes +
         MODERN_PLAYER_OPTIONAL_ALLOWANCE.bytes +
@@ -1944,6 +1974,7 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         SHARED_CORE_APP_DOMAIN_ALLOWANCE.bytes +
         HLS_RELAY_ENTRY_ALLOWANCE.bytes +
         LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE.bytes +
+        WEBOS_LIVE_PLAYBACK_ENTRY_ALLOWANCE.bytes +
         EDEM_PROVIDER_SETTINGS_ALLOWANCE.entry.bytes +
         LIVE_START_SINGLE_ALLOWANCE.entry.bytes +
         LIVE_PLAYLIST_RESET_ALLOWANCE.entry.bytes +
@@ -2024,6 +2055,7 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         MEDIA_COMPANION_SETTINGS_ALLOWANCE.gzipBytes +
         MODERN_UNIFIED_DESIGN_ALLOWANCE.gzipBytes +
         MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.gzipBytes +
+        MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE.gzipBytes +
         MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE.gzipBytes +
         MODERN_INTERFACE_OPTIONAL_ALLOWANCE.gzipBytes +
         MODERN_PLAYER_OPTIONAL_ALLOWANCE.gzipBytes +
@@ -2074,6 +2106,7 @@ const BASE_TOTAL_BUDGET = Object.freeze({
         SHARED_CORE_APP_DOMAIN_ALLOWANCE.gzipBytes +
         HLS_RELAY_ENTRY_ALLOWANCE.gzipBytes +
         LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE.gzipBytes +
+        WEBOS_LIVE_PLAYBACK_ENTRY_ALLOWANCE.gzipBytes +
         PLAYER_PRESENCE_TRANSPORT_ALLOWANCE.gzipBytes +
         EDEM_PROVIDER_SETTINGS_ALLOWANCE.entry.gzipBytes +
         LIVE_START_SINGLE_ALLOWANCE.entry.gzipBytes +
@@ -2312,6 +2345,8 @@ function saveBundleReport(root, optimizer, modules, measured, sets) {
             MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE,
         modernProviderFoldersOptionalAllowance:
             MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
+        modernMediaProviderFoldersOptionalAllowance:
+            MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
         modernProviderShelvesEntryAllowance:
             MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE,
         modernProviderShelvesOptionalAllowance:
@@ -2327,6 +2362,7 @@ function saveBundleReport(root, optimizer, modules, measured, sets) {
         optionalBudgets: OPTIONAL_BUDGETS,
         hlsRelayEntryAllowance: HLS_RELAY_ENTRY_ALLOWANCE,
         liveDecodeRecoveryEntryAllowance: LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE,
+        webosLivePlaybackEntryAllowance: WEBOS_LIVE_PLAYBACK_ENTRY_ALLOWANCE,
         playerPresenceEntryAllowance: PLAYER_PRESENCE_ENTRY_ALLOWANCE,
         playerPresenceTransportAllowance: PLAYER_PRESENCE_TRANSPORT_ALLOWANCE,
         plexArtworkAllowance: PLEX_ARTWORK_ALLOWANCE,
@@ -2703,6 +2739,8 @@ function writeBuildBundleReport(
                 MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE,
             modernProviderFoldersOptionalAllowance:
                 MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
+            modernMediaProviderFoldersOptionalAllowance:
+                MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
             modernProviderShelvesEntryAllowance:
                 MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE,
             modernProviderShelvesOptionalAllowance:
@@ -2711,6 +2749,8 @@ function writeBuildBundleReport(
             hlsRelayEntryAllowance: HLS_RELAY_ENTRY_ALLOWANCE,
             liveDecodeRecoveryEntryAllowance:
                 LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE,
+            webosLivePlaybackEntryAllowance:
+                WEBOS_LIVE_PLAYBACK_ENTRY_ALLOWANCE,
             playerPresenceEntryAllowance: PLAYER_PRESENCE_ENTRY_ALLOWANCE,
             playerPresenceTransportAllowance:
                 PLAYER_PRESENCE_TRANSPORT_ALLOWANCE,
@@ -2819,6 +2859,7 @@ module.exports = {
     EMBED_INSTANCE_ENTRY_ALLOWANCE,
     HLS_RELAY_ENTRY_ALLOWANCE,
     LIVE_DECODE_RECOVERY_ENTRY_ALLOWANCE,
+    WEBOS_LIVE_PLAYBACK_ENTRY_ALLOWANCE,
     EPG_PRESENTATION_ENTRY_ALLOWANCE,
     FAVORITES_CATEGORY_PERSISTENCE_ALLOWANCE,
     FAVORITES_RECOVERY_ENTRY_ALLOWANCE,
@@ -2858,6 +2899,7 @@ module.exports = {
     MODERN_REPAINT_OPTIONAL_ALLOWANCE,
     MODERN_PROVIDER_FOLDERS_ENTRY_ALLOWANCE,
     MODERN_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
+    MODERN_MEDIA_PROVIDER_FOLDERS_OPTIONAL_ALLOWANCE,
     MODERN_PROVIDER_SHELVES_ENTRY_ALLOWANCE,
     MODERN_PROVIDER_SHELVES_OPTIONAL_ALLOWANCE,
     MODERN_UNIFIED_DESIGN_ALLOWANCE,
