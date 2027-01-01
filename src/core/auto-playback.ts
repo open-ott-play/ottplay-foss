@@ -318,6 +318,16 @@ export function watchAutoNativePlayback(
         nativeStartTimeout = 0;
         if (!current() || decided || probing) return;
         if (media.currentTime > 0 || media.readyState >= 2) return;
+        try {
+            var debug = (window as any).__ottDebug;
+            if (debug && debug.enabled && typeof debug.push === "function")
+                debug.push("sys", "Auto fallback", {
+                    currentTime: media.currentTime,
+                    nativeStartTimeoutMs: nativeDeadline,
+                    readyState: media.readyState,
+                    reason: "nativeStartTimeout",
+                });
+        } catch (_) {}
         finish(true);
     }, nativeDeadline);
     var watcher = cancel as typeof cancel & { pending: () => boolean };

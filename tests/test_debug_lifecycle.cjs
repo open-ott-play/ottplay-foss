@@ -682,6 +682,55 @@ test("fragment statistics come from the pinned HLS owner and buffer gaps are not
     }
 });
 
+test("duplicate fragment sequence and live-reset counters are observable", () => {
+    const f = fixture();
+    try {
+        const events = [];
+        const release = f.w.__ottDebug.capture((event) => events.push(event));
+        const { hls } = fakeHls();
+        f.w.__ottDebug.attachHls(hls);
+        const frag = (sn) =>
+            hls.emit("frag-loaded", { frag: { level: 0, sn } });
+        frag(10);
+        frag(11);
+        frag(11);
+        frag(11);
+        frag(12);
+        const fragments = events.filter((e) => e.msg === "FRAG_LOADED");
+        assert.deepEqual(
+            fragments.map((e) => e.data.dupFragRun),
+            [0, 0, 1, 2, 0]
+        );
+        hls.emit("level-loaded", {
+            details: {
+                live: true,
+                misses: 1,
+                startSN: 42,
+                targetduration: 2,
+            },
+            level: 0,
+        });
+        const level = events.filter((e) => e.msg === "LEVEL_LOADED").at(-1);
+        assert.equal(level.data.mediaSequence, 42);
+        assert.equal(level.data.details.targetduration, 2);
+        assert.equal(level.data.details.misses, 1);
+        f.w.__ottDebug.push("hls", "live-reset", {
+            currentTime: 12,
+            livePlayed: 31.5,
+            liveResets: 2,
+            reason: "playlistUnchangedError",
+        });
+        f.tick();
+        const stats = events.filter((e) => e.msg === "stats").at(-1);
+        assert.equal(stats.data.dupFragSn, 2);
+        assert.equal(stats.data.liveResets, 2);
+        assert.equal(stats.data.livePlayed, 31.5);
+        release();
+    } finally {
+        f.close();
+    }
+});
+
 (async () => {
     let failed = 0;
     for (const { body, name } of tests) {

@@ -126,6 +126,7 @@ function fixture(options = {}) {
     Hls.Events = {
         AUDIO_TRACKS_UPDATED: "audio",
         ERROR: "error",
+        FRAG_BUFFERED: "fragBuffered",
         FRAG_PARSING_INIT_SEGMENT: "tracks",
         MANIFEST_PARSED: "manifest",
     };
@@ -1625,6 +1626,59 @@ test("webOS native decode failure switches to HLS once without changing the save
     assert.equal(f.players.length, 1);
     assert.equal(f.w.playerMode, 3);
     assert.equal(f.preferences.sPlayers, "0");
+});
+
+test("webOS Auto reuses an HLS fallback for the same session source", () => {
+    const f = fixture({
+        device: "lg/webos",
+        savedPlayerMode: 0,
+        tauri: false,
+    });
+    const url = "https://proxy.test/live/channel.m3u8";
+    f.w.stbPlay(url);
+    assert.equal(f.w.video.src, url, "the first attempt probes native HLS");
+    f.w.video.error = { code: 3 };
+    f.w.video.emit("error");
+    f.advance(0);
+    assert.equal(f.players.length, 1);
+    assert.equal(f.players[0].url, url);
+    f.players[0].emit("manifest");
+    f.w.stbPlay(url);
+    assert.equal(
+        f.players.length,
+        1,
+        "an unconfirmed HLS fallback is not cached"
+    );
+    assert.equal(f.w.video.src, url, "native is still considered");
+    f.w.video.error = { code: 3 };
+    f.w.video.emit("error");
+    f.advance(0);
+    assert.equal(f.players.length, 2);
+    f.players[1].emit("fragBuffered");
+    f.w.stbPlay(url);
+    assert.equal(
+        f.players.length,
+        3,
+        "the successful fallback skips a silent native attempt"
+    );
+    assert.equal(f.players[2].url, url);
+    f.w.stbStop();
+    const other = "https://other.test/live/channel.m3u8";
+    f.w.stbPlay(other);
+    assert.equal(
+        f.players.length,
+        3,
+        "another host still considers native playback"
+    );
+    assert.equal(f.w.video.src, other);
+    const queryVariant = "https://proxy.test/live/channel.m3u8?channel=2";
+    f.w.stbPlay(queryVariant);
+    assert.equal(
+        f.players.length,
+        3,
+        "a different channel-selecting query still considers native playback"
+    );
+    assert.equal(f.w.video.src, queryVariant);
 });
 
 test("webOS routes DASH through Shaka even with native HLS and retains unsupported-library fallback", () => {

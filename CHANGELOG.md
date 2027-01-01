@@ -1,6 +1,22 @@
 # Changelog
 
-## [1.2.0] - Unreleased
+## [1.2.1] - Unreleased
+
+### Changed
+
+- ci: render the toolkit pin at fce928da (#1438)
+- feat(playback): harden webOS live HLS and diagnostics (#1435)
+- Modern: filter media library categories by provider folder (#1436)
+
+### Upgrade
+
+TODO(release-owner)
+
+### Security
+
+TODO(release-owner)
+
+## [1.2.0] - 2026-12-31
 
 ### Changed
 
@@ -11,14 +27,33 @@
 - fix(playback): hide stale video frame while a new stream loads (#1416)
 - test(local): give Windows background filesystem waits more headroom (#1415)
 - fix(m3u): give hosted playlists a 30s direct fetch timeout (#1414)
+- fix(channel-list): leave programme empty when no EPG (#1423)
+- fix(access): keep parental PIN pad horizontal under Tauri CSP (#1424)
+- fix(hosted): normalize public HTTP EPG aliases to the server source (#1425)
+- Modern: unify Plex and channel presentation with shared design tokens (#1427)
+- Modern: provider folder rail and lazy provider previews (#1428)
+- Modern: show shelves from all enabled providers and play across providers (#1429)
+- ci: render the toolkit pin at 08f11af7 (#1431)
 
 ### Upgrade
 
-TODO(release-owner)
+Modern gains multi-provider browsing: shelves aggregate content from all
+enabled providers with cross-provider playback, a provider folder rail with
+lazy previews, and unified Plex and channel presentation on shared design
+tokens. Settings, provider credentials, playlists, history, and archives keep
+their format; no storage migration is required. Hosted playlists keep
+working — public HTTP EPG aliases normalize to the server source and hosted
+M3U fetches now time out after 30 seconds. Keep the previous installer for
+rollback; this release does not deploy devices or establish physical-TV
+acceptance.
 
 ### Security
 
-TODO(release-owner)
+No new external service or credential storage is introduced. Multi-provider
+aggregation reuses existing provider credentials and trust policy; parental
+PIN entry remains enforced, and its pad now stays horizontal under the Tauri
+CSP. Dependency lockfile refreshes retain pinned integrity. Package and unit
+checks do not establish live device, account, or hardware acceptance.
 
 ## [1.1.82] - 2026-12-28
 
